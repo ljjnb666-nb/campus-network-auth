@@ -51,7 +51,7 @@ try {
         $build = (New-Item -ItemType Directory -Path (Join-Path $base ("build-" + $label))).FullName
         $output = Join-Path $base ("release-" + $label)
         $exe = Join-Path $build 'VelopackFixture.exe'
-        $args = @('/nologo', '/platform:x64', '/target:winexe', "/out:$exe", '/r:System.Windows.Forms.dll', '/r:System.Security.dll', "/r:", "/r:")
+        $args = @('/nologo', '/platform:x64', '/target:winexe', "/out:$exe", '/r:System.Windows.Forms.dll', '/r:System.Security.dll', ("/r:" + $VelopackAssembly), ("/r:" + $JsonAssembly))
         if ($label -eq 'B') { $args += '/define:VERSION_B' }
         $args += (Join-Path $PSScriptRoot 'VelopackFixture.cs')
         Invoke-Cli $csc $args
