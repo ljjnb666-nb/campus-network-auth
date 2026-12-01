@@ -3,6 +3,8 @@
 param(
     [Parameter(Mandatory)][string] $Dotnet,
     [Parameter(Mandatory)][string] $Vpk,
+    [Parameter(Mandatory)][string] $VelopackAssembly,
+    [Parameter(Mandatory)][string] $JsonAssembly,
     [Parameter(Mandatory)][string] $EvidenceRoot
 )
 $ErrorActionPreference = 'Stop'
@@ -49,13 +51,14 @@ try {
         $build = (New-Item -ItemType Directory -Path (Join-Path $base ("build-" + $label))).FullName
         $output = Join-Path $base ("release-" + $label)
         $exe = Join-Path $build 'VelopackFixture.exe'
-        $args = @('/nologo', '/platform:x64', '/target:winexe', "/out:$exe", '/r:System.Windows.Forms.dll', '/r:System.Security.dll')
+        $args = @('/nologo', '/platform:x64', '/target:winexe', "/out:$exe", '/r:System.Windows.Forms.dll', '/r:System.Security.dll', "/r:", "/r:")
         if ($label -eq 'B') { $args += '/define:VERSION_B' }
         $args += (Join-Path $PSScriptRoot 'VelopackFixture.cs')
         Invoke-Cli $csc $args
+        Copy-Item -LiteralPath $VelopackAssembly, $JsonAssembly -Destination $build
         $version = if ($label -eq 'A') { '1.0.0' } else { '1.1.0' }
         Invoke-Cli $Dotnet @($Vpk, 'pack', '--packId', $identity, '--packVersion', $version, '--packDir', $build,
-            '--mainExe', 'VelopackFixture.exe', '--outputDir', $output)
+            '--mainExe', 'VelopackFixture.exe', '--runtime', 'win-x64', '--outputDir', $output)
     }
     $a = Join-Path $base 'release-A'
     $b = Join-Path $base 'release-B'

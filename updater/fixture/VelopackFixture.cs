@@ -3,6 +3,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
+using Velopack;
 
 internal static class VelopackFixture
 {
@@ -15,11 +16,14 @@ internal static class VelopackFixture
     [STAThread]
     private static int Main(string[] args)
     {
+        VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
         // Installer hooks must never initialize fixture user data.
         if (args.Length != 1 || args[0] != "--m10b-fixture") return 0;
         string root = Environment.GetEnvironmentVariable("CHEZHI_M10B_FIXTURE_DATA");
         if (String.IsNullOrEmpty(root) || !Directory.Exists(root)) return 10;
-        if (Version == "B" && Environment.GetEnvironmentVariable("CHEZHI_M10B_FIXTURE_FAIL_B") == "1") return 21;
+#if VERSION_B
+        if (Environment.GetEnvironmentVariable("CHEZHI_M10B_FIXTURE_FAIL_B") == "1") return 21;
+#endif
         using (var window = new Form()) {
             var state = Path.Combine(root, "fixture.dpapi");
             if (Version == "A" && !File.Exists(state)) {

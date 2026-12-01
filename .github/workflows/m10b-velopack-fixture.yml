@@ -37,6 +37,16 @@ jobs:
           $archive = Join-Path $tools.FullName 'vpk.1.2.161.nupkg'
           if ((Get-FileHash $archive).Hash.ToLowerInvariant() -ne '2b56ce117f803fc70c103cb423bd040e395e40370f6ff6e10818e9ff9c26a323') { throw 'Vpk digest mismatch' }
           [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, (Join-Path $tools.FullName 'vpk'))
+          gh release download 1.2.161 -R velopack/velopack -p 'Velopack.1.2.161.nupkg' -D $tools.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sdk = Join-Path $tools.FullName 'Velopack.1.2.161.nupkg'
+          if ((Get-FileHash $sdk).Hash.ToLowerInvariant() -ne '6eea6cb720651fca0e28eae7567a4e228ed977a1b42ab4fdda748b47756d7cbc') { throw 'Velopack SDK digest mismatch' }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($sdk, (Join-Path $tools.FullName 'sdk'))
+          gh release download 13.0.4 -R JamesNK/Newtonsoft.Json -p 'Json130r4.zip' -D $tools.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $json = Join-Path $tools.FullName 'Json130r4.zip'
+          if ((Get-FileHash $json).Hash.ToLowerInvariant() -ne '838078652a64d96dff911fda42d0dcc66411b3cffb621a48c4b56beb01251400') { throw 'Newtonsoft.Json digest mismatch' }
+          Expand-Archive -LiteralPath $json -DestinationPath (Join-Path $tools.FullName 'json')
       - name: Install A, apply B and explicitly restore A with DPAPI intact
         shell: pwsh
         run: |
@@ -46,4 +56,4 @@ jobs:
           $entry = $config.DotNetCliTool.Commands.Command.EntryPoint
           if ($entry -notmatch '^[A-Za-z0-9_.-]+\.dll$') { throw 'Unexpected Vpk entrypoint' }
           $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-fixture"
-          & ./updater/fixture/Test-VelopackInstall.ps1 -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -EvidenceRoot $evidence.FullName
+          & ./updater/fixture/Test-VelopackInstall.ps1 -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName
