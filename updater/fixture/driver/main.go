@@ -114,6 +114,13 @@ func (f fixture) newIdentity() velopackbundle.Identity {
 }
 
 func (f *fixture) Apply() error {
+	if f.scenario == "crash-current-gap" {
+		if err := os.Rename(filepath.Join(f.base, "installation", "current"), filepath.Join(f.base, "gap-original-current")); err != nil {
+			f.releaseLease()
+			return err
+		}
+		os.Exit(75)
+	}
 	if f.scenario == "tampered-engine" {
 		engine := filepath.Join(f.base, "installation", "Update.exe")
 		if err := os.Rename(engine, engine+".verified-fixture"); err != nil {
@@ -286,7 +293,7 @@ func run() error {
 		return nil
 	}
 	if scenario != "healthy" && scenario != "unhealthy" && scenario != "wrong-receipt" &&
-		scenario != "crash" && scenario != "crash-after-receipt" && scenario != "tampered-engine" {
+		scenario != "crash" && scenario != "crash-after-receipt" && scenario != "tampered-engine" && scenario != "crash-current-gap" {
 		return errors.New("invalid scenario")
 	}
 	original, err := os.ReadFile(filepath.Join(base, "data", "identity.txt"))
@@ -298,7 +305,7 @@ func run() error {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			return errors.New("fixture transaction directory already exists")
 		}
-	} else if action != "recover" || scenario != "crash" && scenario != "crash-after-receipt" && scenario != "tampered-engine" {
+	} else if action != "recover" || scenario == "healthy" || scenario == "unhealthy" || scenario == "wrong-receipt" {
 		return errors.New("invalid action")
 	}
 	installation, err := desktopinstall.Open(filepath.Join(base, "installation"), path)

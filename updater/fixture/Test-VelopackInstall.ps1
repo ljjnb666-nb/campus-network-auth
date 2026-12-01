@@ -37,6 +37,20 @@ function Invoke-WorkerAssay([string] $Phase) {
     }
 }
 
+function Invoke-OfflineRecovery([string] $Case) {
+    if (!$workerFixtureRunner) {
+        Invoke-Cli $TransactionDriver @($base, $Case, 'recover')
+        return
+    }
+    $env:CHEZHI_TEST_TRANSACTION_FIXTURE = $base
+    $env:CHEZHI_TEST_RECOVERY_SCENARIO = $Case
+    try {
+        Invoke-Cli $workerFixtureRunner @('-test.run', '^TestOfflineRestoreReopensRetainedDesktop$', '-test.v')
+    } finally {
+        Remove-Item Env:CHEZHI_TEST_TRANSACTION_FIXTURE, Env:CHEZHI_TEST_RECOVERY_SCENARIO -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-Installer {
     param([string] $Binary, [string[]] $Arguments)
     $info = [Diagnostics.ProcessStartInfo]::new()
@@ -199,17 +213,12 @@ try {
     Invoke-Cli $TransactionDriver @($base, 'wrong-receipt', 'install')
     & $TransactionDriver $base 'crash' 'install'
     if ($LASTEXITCODE -ne 73) { throw 'Expected intentional transaction process exit' }
-    $recoveryTest = if ($SignedHandoffFixture) { $SignedHandoffFixture } else { $TransactionEntryFixture }
-    if ($recoveryTest) {
-        $env:CHEZHI_TEST_TRANSACTION_FIXTURE = $base
-        try {
-            Invoke-Cli $recoveryTest @('-test.run', '^TestOfflineRestoreReopensRetainedDesktop$', '-test.v')
-        } finally {
-            Remove-Item Env:CHEZHI_TEST_TRANSACTION_FIXTURE -ErrorAction SilentlyContinue
-        }
-    } else {
-        Invoke-Cli $TransactionDriver @($base, 'crash', 'recover')
+    Invoke-OfflineRecovery 'crash'
+    & $TransactionDriver $base 'crash-current-gap' 'install'
+    if ($LASTEXITCODE -ne 75 -or (Test-Path -LiteralPath (Join-Path $root 'current'))) {
+        throw 'Expected an interrupted directory exchange with current missing'
     }
+    Invoke-OfflineRecovery 'crash-current-gap'
     & $TransactionDriver $base 'crash-after-receipt' 'install'
     if ($LASTEXITCODE -ne 74) { throw 'Expected intentional exit after startup receipt' }
     Invoke-Cli $TransactionDriver @($base, 'crash-after-receipt', 'recover')

@@ -13,6 +13,24 @@ import (
 
 var ErrUpdaterMismatch = errors.New("installed Velopack engine differs from the retained engine")
 
+// RecoveryManifest returns only the validated version manifest from a retained
+// package. Velopack needs it to locate an installation after a directory gap.
+func RecoveryManifest(src io.ReaderAt, size int64, want Identity) ([]byte, error) {
+	if err := ValidateArchive(src, size, want); err != nil {
+		return nil, err
+	}
+	reader, err := zip.NewReader(src, size)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range reader.File {
+		if entry.Name == "lib/app/sq.version" {
+			return manifest(entry, want)
+		}
+	}
+	return nil, errors.New("full package lacks the recovery manifest")
+}
+
 // VerifyUpdater checks the actual opened Update.exe against the engine in
 // an already authenticated full package, including before a rollback.
 func VerifyUpdater(src io.ReaderAt, size int64, want Identity, updater io.Reader) error {

@@ -124,7 +124,11 @@ func TestOfflineRestoreReopensRetainedDesktop(t *testing.T) {
 	if err := tx.lock(); err != nil {
 		t.Fatal(err)
 	}
-	journal := filepath.Join(base, "journal-crash")
+	scenario := os.Getenv("CHEZHI_TEST_RECOVERY_SCENARIO")
+	if scenario != "crash" && scenario != "crash-current-gap" {
+		t.Fatal("unsupported recovery fixture case")
+	}
+	journal := filepath.Join(base, "journal-"+scenario)
 	worker := filepath.Join(base, "build-A", workerExe)
 	if err := verifyRecoveryWorker(journal, worker, tx.old); err != nil {
 		t.Fatal("retained rollback package did not authorize the recovery worker")
@@ -137,6 +141,32 @@ func TestOfflineRestoreReopensRetainedDesktop(t *testing.T) {
 		t.Fatal("recovery accepted substituted worker")
 	}
 	t.Log("FIXTURE_OFFLINE_RECOVERY_WORKER_PIN_PASS")
+	if scenario == "crash-current-gap" {
+		current := filepath.Join(tx.root, "current")
+		if _, err := os.Lstat(current); !os.IsNotExist(err) {
+			t.Fatal("crash fixture did not leave a directory gap")
+		}
+		if err := os.Mkdir(current, 0700); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(current, "unexpected.txt")
+		if err := os.WriteFile(sentinel, []byte("preserve this unrecognized directory"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.recover(journal); err == nil {
+			t.Fatal("recovery must not replace an existing directory without a manifest")
+		}
+		if actual, err := os.ReadFile(sentinel); err != nil || string(actual) != "preserve this unrecognized directory" {
+			t.Fatal("recovery changed an unrecognized current directory")
+		}
+		if _, err := os.Lstat(filepath.Join(current, "sq.version")); !os.IsNotExist(err) {
+			t.Fatal("recovery seeded an existing directory")
+		}
+		if err := os.Rename(current, filepath.Join(base, "gap-foreign-current")); err != nil {
+			t.Fatal(err)
+		}
+		t.Log("FIXTURE_RECOVERY_PRESERVES_UNRECOGNIZED_DIRECTORY_PASS")
+	}
 	if err := tx.recover(journal); err != nil {
 		t.Fatal(err)
 	}
@@ -148,4 +178,7 @@ func TestOfflineRestoreReopensRetainedDesktop(t *testing.T) {
 		t.Fatal("restored desktop did not complete startup")
 	}
 	t.Log("FIXTURE_OFFLINE_RECOVERY_REOPENED_A_PASS")
+	if scenario == "crash-current-gap" {
+		t.Log("FIXTURE_VELOPACK_CURRENT_DIRECTORY_GAP_RECOVERED_PASS")
+	}
 }

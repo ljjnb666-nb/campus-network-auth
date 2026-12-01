@@ -17,6 +17,7 @@ import (
 	"chezhi.local/windowsupdater/installtxn"
 	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/velopackbundle"
+	"golang.org/x/sys/windows"
 )
 
 type Installation struct {
@@ -134,6 +135,12 @@ func (i *Installation) run(bundle *os.File, old velopackbundle.Identity, next *v
 		if err := velopackbundle.VerifyUpdater(bundle, info.Size(), *next, engine); err != nil {
 			return err
 		}
+	} else if err := i.restoreMissingManifest(retained, info.Size(), old); err != nil {
+		return err
+	}
+	closeCurrent, err := wintransaction.LeaseDirectories(filepath.Join(i.root, "current"))
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -141,10 +148,60 @@ func (i *Installation) run(bundle *os.File, old velopackbundle.Identity, next *v
 	cmd.Dir = i.root
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Start(); err != nil {
+		closeCurrent()
 		return err
 	}
+	closeCurrent()
 	_ = engine.Close()
 	return cmd.Wait()
+}
+
+// Velopack can be interrupted between moving away the old current directory
+// and publishing the new one. Its apply command needs current/sq.version even
+// when it is restoring a full package. Publish only a verified manifest and
+// let Velopack do the installation and registration work.
+func (i *Installation) restoreMissingManifest(retained io.ReaderAt, size int64, old velopackbundle.Identity) error {
+	target := filepath.Join(i.root, "current")
+	if _, err := os.Lstat(target); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	pending, err := installtxn.NeedsRecovery(i.journal)
+	if err != nil {
+		return err
+	}
+	if !pending {
+		return errors.New("missing current directory without a pending rollback")
+	}
+	manifest, err := velopackbundle.RecoveryManifest(retained, size, old)
+	if err != nil {
+		return err
+	}
+	staged, err := os.MkdirTemp(i.root, ".recovery-current-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged)
+	path := filepath.Join(staged, "sq.version")
+	defer os.Remove(path)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(manifest)
+	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	source, err := windows.UTF16PtrFromString(staged)
+	if err != nil {
+		return err
+	}
+	destination, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(source, destination, windows.MOVEFILE_WRITE_THROUGH)
 }
 
 func (i *Installation) VerifyApplied(path string, candidate velopackbundle.Identity) error {
