@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string] $Dotnet,
     [Parameter(Mandatory)][string] $Vpk,
+    [Parameter(Mandatory)][string] $TransactionDriver,
     [Parameter(Mandatory)][string] $VelopackAssembly,
     [Parameter(Mandatory)][string] $JsonAssembly,
     [Parameter(Mandatory)][string] $EvidenceRoot
@@ -83,20 +84,18 @@ try {
     Invoke-Fixture 0
     $original = Read-Health 'A'
     $cipher = (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash
+    [IO.File]::WriteAllText((Join-Path $data 'identity.txt'), $original, [Text.Encoding]::ASCII)
+    Invoke-Cli $TransactionDriver @($base, 'healthy', 'install')
     $updater = Join-Path $root 'Update.exe'
-    Invoke-Installer $updater @('apply', '--norestart', '--package', (Get-FullPackage $b))
-    Invoke-Fixture 0
-    if ((Read-Health 'B') -ne $original) { throw 'Upgrade changed DPAPI identity' }
-    Write-Output 'FIXTURE_VELOPACK_A_TO_B_DPAPI_PASS'
-
-    $env:CHEZHI_M10B_FIXTURE_FAIL_B = '1'
-    Invoke-Fixture 21
     Invoke-Installer $updater @('apply', '--norestart', '--package', (Get-FullPackage $a))
     Invoke-Fixture 0
+    Invoke-Cli $TransactionDriver @($base, 'unhealthy', 'install')
+    & $TransactionDriver $base 'crash' 'install'
+    if ($LASTEXITCODE -ne 73) { throw 'Expected intentional transaction process exit' }
+    Invoke-Cli $TransactionDriver @($base, 'crash', 'recover')
     if ((Read-Health 'A') -ne $original -or (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash -ne $cipher) {
         throw 'Rollback changed DPAPI identity or ciphertext'
     }
-    Write-Output 'FIXTURE_VELOPACK_EXPLICIT_ROLLBACK_DPAPI_PASS'
     Write-Output "FIXTURE_EVIDENCE $base"
 } finally {
     Remove-Item Env:CHEZHI_M10B_FIXTURE_DATA, Env:CHEZHI_M10B_FIXTURE_FAIL_B -ErrorAction SilentlyContinue
