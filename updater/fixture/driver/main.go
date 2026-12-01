@@ -20,17 +20,14 @@ import (
 
 type fixture struct {
 	base, scenario string
+	journal        string
 	original       []byte
 	newPackage     string
 }
 
-func (f fixture) updater(label string) error {
+func (f fixture) updater(pkg string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	pkg := filepath.Join(f.base, "bundle-"+label+".nupkg")
-	if label == "B" && f.newPackage != "" {
-		pkg = f.newPackage
-	}
 	c := exec.CommandContext(ctx, filepath.Join(f.base, "installation", "Update.exe"), "apply", "--norestart", "--package", pkg)
 	c.Dir = f.base
 	c.Stdout = os.Stdout
@@ -64,16 +61,64 @@ func (f fixture) health(label string, fail bool) error {
 	return nil
 }
 
-func (f fixture) Preflight() error { return f.VerifyOld() }
-func (f fixture) Apply() error     { return f.updater("B") }
+func (f fixture) oldIdentity() velopackbundle.Identity {
+	return velopackbundle.Identity{ID: filepath.Base(f.base), Version: "1.0.0", MainExe: "VelopackFixture.exe"}
+}
+
+func (f fixture) Preflight() error {
+	if err := f.health("A", false); err != nil {
+		return err
+	}
+	installed := filepath.Join(f.base, "installation")
+	source, err := os.Open(filepath.Join(installed, "packages", f.oldIdentity().ID+"-1.0.0-full.nupkg"))
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	if err := installtxn.RetainRollback(f.journal, source, f.oldIdentity(), os.DirFS(installed)); err != nil {
+		return err
+	}
+	fmt.Println("FIXTURE_INSTALLED_ROLLBACK_PACKAGE_MATCH_PASS")
+	return nil
+}
+
+func (f fixture) Apply() error {
+	pkg := f.newPackage
+	if pkg == "" {
+		pkg = filepath.Join(f.base, "bundle-B.nupkg")
+	}
+	return f.updater(pkg)
+}
 func (f fixture) VerifyNew() error {
 	if f.scenario == "crash" {
 		os.Exit(73)
 	}
 	return f.health("B", f.scenario == "unhealthy")
 }
-func (f fixture) Restore() error   { return f.updater("A") }
-func (f fixture) VerifyOld() error { return f.health("A", false) }
+func (f fixture) Restore() error {
+	old, err := installtxn.OpenRollback(f.journal, os.Open)
+	if err != nil {
+		return err
+	}
+	defer old.Close()
+	return f.updater(old.Name())
+}
+
+func (f fixture) VerifyOld() error {
+	old, err := installtxn.OpenRollback(f.journal, os.Open)
+	if err != nil {
+		return err
+	}
+	defer old.Close()
+	info, err := old.Stat()
+	if err != nil {
+		return err
+	}
+	if err := velopackbundle.VerifyInstalled(old, info.Size(), f.oldIdentity(), os.DirFS(filepath.Join(f.base, "installation"))); err != nil {
+		return err
+	}
+	return f.health("A", false)
+}
 
 func extractFixtureBundle(base, label string) error {
 	release := filepath.Join(base, "release-"+label)
@@ -171,7 +216,7 @@ func run() error {
 		return err
 	}
 	path := filepath.Join(base, "journal-"+scenario)
-	f := fixture{base: base, scenario: scenario, original: original, newPackage: newPackage}
+	f := fixture{base: base, scenario: scenario, journal: path, original: original, newPackage: newPackage}
 	if action == "recover" && scenario == "crash" {
 		err = installtxn.Recover(path, f)
 		if errors.Is(err, installtxn.ErrRecovered) && errors.Is(err, installtxn.ErrInterrupted) {

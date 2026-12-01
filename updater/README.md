@@ -39,6 +39,8 @@
 
 测试分别验证 B 健康时提交事务、B 启动失败时自动恢复 A，以及应用 B 后事务进程退出、由新进程恢复 A。测试使用独立安装目录和许可配置。可用工作流的测试输出核对 `FIXTURE_VELOPACK_*` 和 `FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS`。
 
+切换前从当前 Velopack 安装的缓存取得完整旧版包。回滚包的产品和版本标识、应用目录、根启动器和 Update.exe 均须与运行的旧版逐项匹配。核验后的回滚包留在事务目录中，恢复执行前再次核对 SHA256，恢复后再比较已安装文件并验证启动。事务目录须由调用方先确保本机独占和访问控制。隔离验收的对应标记为 `FIXTURE_INSTALLED_ROLLBACK_PACKAGE_MATCH_PASS`。
+
 测试从 Velopack Setup 读取嵌入的全量更新包，检查其 SHA256 与 Velopack 独立输出一致，并拒绝截断的 Setup。安装交接检查包内产品 ID、签名版本、主程序和 x64 清单，以及可能在 Windows 上重叠的归档路径。交接期间锁定原 Setup、解出的全量包及其父目录，检查 SHA256 和 Authenticode，并在调用安装器前刷新签名清单。
 
 独立 Windows 工作流在临时托管运行器上签发本次运行专用的测试代码签名证书。签名包通过回环 HTTPS 上的 Ed25519 清单下载，交接检查错误发布者、分发不可达及撤回，随后由本地 Velopack Update.exe 安装。可通过 `FIXTURE_SIGNED_HTTPS_INSTALL_HANDOFF_PASS` 核对这条链路。测试证书只用于该运行器。
