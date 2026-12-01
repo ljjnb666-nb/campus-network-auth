@@ -1,8 +1,8 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal static class UpdatePanelFixture
@@ -28,19 +28,34 @@ internal static class UpdatePanelFixture
     private static int Main()
     {
         var expected = Environment.GetEnvironmentVariable("CHEZHI_TEST_UI_APPROVED");
-        if (String.IsNullOrEmpty(expected)) return 2;
+        string root = Environment.GetEnvironmentVariable("CHEZHI_TEST_TRANSACTION_FIXTURE");
+        if (String.IsNullOrEmpty(expected) || String.IsNullOrEmpty(root)) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         int state = 0, accepted = 0;
-        bool succeeded = false;
+        bool succeeded = false, panelFailure = false;
+        DesktopInstallHandoff handoff = null;
+        string workerRoot = Path.Combine(root, "CheZhi.Update.Transactions");
         var clock = Stopwatch.StartNew();
-        using (var panel = new UpdatePanel(null, null, delegate(UpdatePanel.Offer offer) {
+        using (var lease = DesktopUpdateLease.TryAcquire(workerRoot))
+        using (var panel = new UpdatePanel(null, null, async delegate(UpdatePanel.Offer offer) {
             accepted++;
             succeeded = state == 5 && accepted == 1 && offer.version == "1.1.0" && offer.offer_sha256 == expected;
-            return Task.FromResult(succeeded);
+            if (!succeeded) return false;
+            try {
+                handoff = await DesktopInstallHandoff.PrepareInWorkerDirectoryAsync(
+                    offer.offer_sha256, DesktopUpdateLease.PrepareWorkerDirectory(workerRoot));
+                return true;
+            } catch (Exception e) {
+                Console.Error.WriteLine(e.Message);
+                succeeded = false;
+                panelFailure = true;
+                return false;
+            }
         }))
         using (var timer = new Timer { Interval = 60 })
         {
+            if (lease == null) return 3;
             timer.Tick += delegate {
                 var dialog = Confirmation();
                 if (clock.Elapsed > TimeSpan.FromSeconds(80))
@@ -49,6 +64,7 @@ internal static class UpdatePanelFixture
                     else { timer.Stop(); panel.Close(); }
                     return;
                 }
+                if (panelFailure) { timer.Stop(); panel.Close(); return; }
                 var download = FindButton(panel, "下载更新");
                 var install = FindButton(panel, "退出并安装");
                 switch (state)
@@ -83,7 +99,13 @@ internal static class UpdatePanelFixture
                 }
             };
             panel.Shown += delegate { timer.Start(); };
-            return panel.ShowDialog() == DialogResult.OK && succeeded ? 0 : 10 + state;
+            var result = panel.ShowDialog();
+            using (handoff)
+            {
+                if (result != DialogResult.OK || !succeeded || handoff == null) return 10 + state;
+                handoff.ApproveExit();
+                return 0;
+            }
         }
     }
 

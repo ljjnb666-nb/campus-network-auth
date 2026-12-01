@@ -165,10 +165,22 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		if err := os.Rename(outer, outer+".moved"); err == nil {
 			return errors.New("verified Setup could be replaced during apply")
 		}
-		return applyDesktopFixture(t, base, path, func() error { return revalidateInstallOffer(root, release, refresh) })
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	original, err := os.ReadFile(filepath.Join(base, "data", "identity.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := os.ReadFile(filepath.Join(base, "data", "health.txt"))
+	if err != nil || !bytes.Equal(health, append([]byte("B:"), original...)) {
+		t.Fatal("detached updater did not preserve the installed identity")
+	}
+	if committed, err := os.ReadFile(filepath.Join(base, "data", "committed.txt")); err != nil || string(committed) != "B" {
+		t.Fatal("installed B did not receive commit after the WinForms handoff")
+	}
+	t.Log("FIXTURE_PRODUCTION_TRANSACTION_ENTRY_PASS")
 	withdrawn.Store(true)
 	if err := stageSelected(client, root, offer.Release, approved, refresh); !errors.Is(err, errOfferChanged) {
 		t.Fatalf("cached package still stageable after withdrawal: %v", err)

@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,15 +16,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"chezhi.local/windowsupdater/internal/wintransaction"
+	"chezhi.local/windowsupdater/velopackbundle"
 )
 
 func TestMain(m *testing.M) {
 	// This branch is compiled exclusively into disposable go test binaries.
 	if mode := os.Getenv("CHEZHI_TEST_UI_WORKER"); mode != "" && len(os.Args) >= 2 &&
-		(os.Args[1] == "check" || os.Args[1] == "stage") {
+		(os.Args[1] == "check" || os.Args[1] == "stage" || os.Args[1] == "install") {
 		if err := fixtureUpdateCommand(mode); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -39,17 +44,40 @@ func fixtureUpdateCommand(mode string) error {
 		return errors.New("unexpected isolated UI updater")
 	}
 	var approved string
+	var desktopPID uint64
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "check":
 	case len(os.Args) == 3 && os.Args[1] == "stage":
 		approved = os.Args[2]
+	case len(os.Args) == 4 && os.Args[1] == "install":
+		approved = os.Args[2]
+		pid, err := strconv.ParseUint(os.Args[3], 10, 32)
+		if err != nil || pid == 0 {
+			return errors.New("invalid fixture desktop PID")
+		}
+		desktopPID = pid
 	default:
 		return errors.New("invalid isolated update operation")
 	}
+	installed := filepath.Join(base, "installation")
+	state := filepath.Join(base, wintransaction.RootName)
+	handoff := func() error {
+		if err := checkDetachedWorker(state, installed); err != nil {
+			return err
+		}
+		return handoffFromExecutable(uint32(desktopPID), filepath.Join(installed, "current", "UpdatePanelFixture.exe"), os.Stdin, os.Stdout)
+	}
+	result := filepath.Join(base, "data", "ui-worker-completed")
 	if mode == "synthetic" {
 		const digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		if os.Args[1] == "stage" && approved != digest {
+		if os.Args[1] != "check" && approved != digest {
 			return errors.New("synthetic staging offer did not match")
+		}
+		if desktopPID != 0 {
+			if err := handoff(); err != nil {
+				return err
+			}
+			return os.WriteFile(result, []byte(mode), 0600)
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]string{"version": "1.1.0", "offer_sha256": digest, "notes": "isolated UI confirmation"})
 	}
@@ -95,6 +123,30 @@ func fixtureUpdateCommand(mode string) error {
 	if err != nil {
 		return err
 	}
+	if desktopPID != 0 {
+		catalog, err := refresh()
+		if err != nil {
+			return err
+		}
+		if !matchesOffer(catalog.Release, approved) {
+			return errOfferChanged
+		}
+		identity := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe", Version: currentVersion}
+		candidate := identity
+		candidate.Version = catalog.Release.Version
+		digest, err := imageSHA(filepath.Join(state, workerDir, workerExe))
+		if err != nil {
+			return err
+		}
+		tx := &desktopTransaction{root: installed, state: state, old: identity, candidate: candidate, workerPin: hex.EncodeToString(digest)}
+		if err := tx.applyApprovedOffer(root, *catalog.Release, refresh, handoff); err != nil {
+			return err
+		}
+		if err := tx.receipt.Wait(5 * time.Second); err != nil {
+			return err
+		}
+		return os.WriteFile(result, []byte(mode), 0600)
+	}
 	return executeUpdate(os.Args[1], approved, 0, root, client, refresh)
 }
 
@@ -118,7 +170,20 @@ func runInstalledUpdatePanel(t *testing.T, base, pin, mode, serverURL, ca string
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("WinForms update interaction failed: %v\n%s", err, out)
 	}
+	finished := filepath.Join(base, "data", "ui-worker-completed")
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		raw, err := os.ReadFile(finished)
+		if err == nil && string(raw) == mode {
+			break
+		}
+		if err != nil && !os.IsNotExist(err) || !time.Now().Before(deadline) {
+			t.Fatalf("detached updater did not report completion: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	t.Log("FIXTURE_WINFORMS_DOWNLOAD_NO_YES_PASS " + mode)
+	t.Log("FIXTURE_WINFORMS_DETACHED_WORKER_EXIT_PASS " + mode)
 }
 
 func TestInstalledUpdatePanelInteraction(t *testing.T) {

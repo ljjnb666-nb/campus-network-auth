@@ -153,9 +153,11 @@ try {
                     Set-Content -LiteralPath $uiStamp -Encoding UTF8
                 $ui = Join-Path $build 'UpdatePanelFixture.exe'
                 $panelSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\UpdatePanel.cs')).Path
+                $handoffSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\DesktopInstallHandoff.cs')).Path
+                $leaseSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\DesktopUpdateLease.cs')).Path
                 Invoke-Cli $csc @('/nologo', '/platform:x64', '/target:winexe', '/define:CHEZHI_DESKTOP_HANDOFF',
                     "/out:$ui", '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll',
-                    $panelSource, (Join-Path $PSScriptRoot 'UpdatePanelFixture.cs'), $uiStamp)
+                    $panelSource, $handoffSource, $leaseSource, (Join-Path $PSScriptRoot 'UpdatePanelFixture.cs'), $uiStamp)
             }
         }
         Invoke-Cli $Dotnet @($Vpk, 'pack', '--packId', $identity, '--packVersion', $version, '--packDir', $build,

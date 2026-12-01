@@ -80,7 +80,11 @@ internal static class DesktopUpdateLease
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (String.IsNullOrEmpty(local)) throw new IOException("Windows LocalAppData is unavailable.");
-        string root = Path.Combine(local, RootName);
+        return PrepareWorkerDirectory(Path.Combine(local, RootName));
+    }
+
+    internal static string PrepareWorkerDirectory(string root)
+    {
         var user = WindowsIdentity.GetCurrent();
         using (user)
         {

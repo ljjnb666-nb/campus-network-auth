@@ -23,12 +23,19 @@ internal sealed class DesktopInstallHandoff : IDisposable
 
     internal static async Task<DesktopInstallHandoff> PrepareAsync(string offer)
     {
-        if (!IsInstalled() || offer == null || !Regex.IsMatch(offer, @"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant))
+        if (!IsInstalled())
             throw new IOException("Installation requires an approved installed product offer.");
+        return await PrepareInWorkerDirectoryAsync(offer, DesktopUpdateLease.PrepareWorkerDirectory()).ConfigureAwait(false);
+    }
+
+    internal static async Task<DesktopInstallHandoff> PrepareInWorkerDirectoryAsync(string offer, string directory)
+    {
+        if (offer == null || !Regex.IsMatch(offer, @"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant))
+            throw new IOException("Installation requires an approved offer.");
         var desktop = Process.GetCurrentProcess();
         int pid;
         using (desktop) pid = desktop.Id;
-        var worker = await Task.Run(() => Start(offer, pid)).ConfigureAwait(false);
+        var worker = await Task.Run(() => Start(offer, pid, directory)).ConfigureAwait(false);
         return await WaitForWorker(worker, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
     }
 
@@ -87,10 +94,9 @@ internal sealed class DesktopInstallHandoff : IDisposable
         }
     }
 
-    private static Process Start(string offer, int pid)
+    private static Process Start(string offer, int pid, string directory)
     {
         string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Helper);
-        string directory = DesktopUpdateLease.PrepareWorkerDirectory();
         string path = Path.Combine(directory, Helper);
         string temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
         if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)

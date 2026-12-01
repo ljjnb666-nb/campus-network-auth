@@ -185,13 +185,17 @@ func awaitDesktopExit(pid uint32, input *os.File, output *os.File) error {
 }
 
 func handoffFromDesktop(pid uint32, root string, input, output *os.File) error {
+	return handoffFromExecutable(pid, filepath.Join(root, "current", desktopExe), input, output)
+}
+
+func handoffFromExecutable(pid uint32, expectedPath string, input, output *os.File) error {
 	for _, pipe := range []*os.File{input, output} {
 		kind, err := windows.GetFileType(windows.Handle(pipe.Fd()))
 		if err != nil || kind != windows.FILE_TYPE_PIPE {
 			return errors.New("handoff requires redirected desktop pipes")
 		}
 	}
-	handle, err := openDesktopProcess(pid, root)
+	handle, err := openDesktopProcess(pid, expectedPath)
 	if err != nil {
 		return err
 	}
@@ -199,7 +203,7 @@ func handoffFromDesktop(pid uint32, root string, input, output *os.File) error {
 	return waitForApprovedExit(handle, input, output, 30*time.Second)
 }
 
-func openDesktopProcess(pid uint32, root string) (windows.Handle, error) {
+func openDesktopProcess(pid uint32, expectedPath string) (windows.Handle, error) {
 	var ownerSession, workerSession uint32
 	if pid == 0 || pid == uint32(os.Getpid()) || windows.ProcessIdToSessionId(pid, &ownerSession) != nil ||
 		windows.ProcessIdToSessionId(uint32(os.Getpid()), &workerSession) != nil || ownerSession != workerSession {
@@ -212,7 +216,7 @@ func openDesktopProcess(pid uint32, root string) (windows.Handle, error) {
 	path := make([]uint16, 32768)
 	size := uint32(len(path))
 	err = windows.QueryFullProcessImageName(handle, 0, &path[0], &size)
-	if err != nil || !strings.EqualFold(windows.UTF16ToString(path[:size]), filepath.Join(root, "current", desktopExe)) {
+	if err != nil || !strings.EqualFold(windows.UTF16ToString(path[:size]), expectedPath) {
 		windows.CloseHandle(handle)
 		return 0, errors.New("unexpected desktop executable for installation handoff")
 	}
@@ -316,7 +320,6 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 	tx := &desktopTransaction{root: root, state: state,
 		old:       velopackbundle.Identity{ID: desktopProduct, MainExe: desktopExe, Version: currentVersion},
 		candidate: velopackbundle.Identity{ID: desktopProduct, MainExe: desktopExe, Version: release.Version}}
-	tx.authorize = func() error { return revalidateInstallOffer(cache, release, refresh) }
 	if err := checkDetachedWorker(state, root); err != nil {
 		return err
 	}
@@ -326,18 +329,25 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 	}
 	tx.workerPin = hex.EncodeToString(image)
 
-	return withInstallPayload(cache, release, tx.candidate, refresh, func(payload string) error {
-		if err := awaitDesktopExit(desktopPID, os.Stdin, os.Stdout); err != nil {
+	return tx.applyApprovedOffer(cache, release, refresh, func() error {
+		return awaitDesktopExit(desktopPID, os.Stdin, os.Stdout)
+	})
+}
+
+func (t *desktopTransaction) applyApprovedOffer(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), handoff func() error) error {
+	t.authorize = func() error { return revalidateInstallOffer(cache, release, refresh) }
+	return withInstallPayload(cache, release, t.candidate, refresh, func(payload string) error {
+		if err := handoff(); err != nil {
 			return err
 		}
-		if err := tx.lock(); err != nil {
+		if err := t.lock(); err != nil {
 			return err
 		}
-		defer tx.unlock()
-		if pending, err := awaitingRecovery(state); err != nil || pending {
+		defer t.unlock()
+		if pending, err := awaitingRecovery(t.state); err != nil || pending {
 			return errors.Join(errors.New("pending or invalid desktop transaction requires recovery"), err)
 		}
-		return tx.install(payload)
+		return t.install(payload)
 	})
 }
 
