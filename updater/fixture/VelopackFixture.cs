@@ -24,6 +24,9 @@ internal static class VelopackFixture
 #if VERSION_B
         if (Environment.GetEnvironmentVariable("CHEZHI_M10B_FIXTURE_FAIL_B") == "1") return 21;
 #endif
+#if LICENSE_UPGRADE_FIXTURE
+        if (!LicenseUpgradeProbe.Verify(root, Version == "A")) return 30;
+#endif
         using (var window = new Form()) {
             var state = Path.Combine(root, "fixture.dpapi");
             if (Version == "A" && !File.Exists(state)) {

@@ -39,7 +39,7 @@ func (f fixture) health(label string, fail bool) error {
 	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c := exec.CommandContext(ctx, filepath.Join(f.base, "installation", "current", "VelopackFixture.exe"), "--m10b-fixture")
 	c.Dir = f.base

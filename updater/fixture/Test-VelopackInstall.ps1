@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string] $TransactionDriver,
     [Parameter(Mandatory)][string] $VelopackAssembly,
     [Parameter(Mandatory)][string] $JsonAssembly,
-    [Parameter(Mandatory)][string] $EvidenceRoot
+    [Parameter(Mandatory)][string] $EvidenceRoot,
+    [string] $SdkFixtureBin
 )
 $ErrorActionPreference = 'Stop'
 $identity = 'CheZhiM10BFixture' + ([Guid]::NewGuid().ToString('N').Substring(0, 12))
@@ -41,7 +42,7 @@ function Invoke-Fixture([int] $Expected) {
     $path = Join-Path $root 'current\VelopackFixture.exe'
     $process = Start-Process -FilePath $path -ArgumentList '--m10b-fixture' -PassThru -WindowStyle Hidden
     try {
-        if (!$process.WaitForExit(15000)) { throw 'Fixture startup timed out' }
+        if (!$process.WaitForExit(30000)) { throw 'Fixture startup timed out' }
         if ($process.ExitCode -ne $Expected) { throw "Unexpected fixture exit $($process.ExitCode)" }
     } finally {
         if (!$process.HasExited) { $process.Kill(); $process.WaitForExit(5000) | Out-Null }
@@ -61,14 +62,41 @@ function Get-FullPackage([string] $Directory) {
     return $packages[0].FullName
 }
 
+$server=$null
 try {
+    if ($SdkFixtureBin) {
+        $serverDir=(New-Item -ItemType Directory -Path (Join-Path $data 'licensing-server')).FullName
+        $server=Start-Process -FilePath (Join-Path $SdkFixtureBin 'SdkTestServer.exe') -ArgumentList ('"'+$serverDir+'"') -PassThru -WindowStyle Hidden
+        $cfg=Join-Path $serverDir 'fixture.txt'
+        for($i=0; $i -lt 100 -and !(Test-Path -LiteralPath $cfg); $i++){
+            if($server.HasExited){throw 'License fixture exited'}
+            Start-Sleep -Milliseconds 100
+        }
+        if(!(Test-Path -LiteralPath $cfg)){throw 'License fixture startup timed out'}
+        $sdkDll=Join-Path $SdkFixtureBin 'chezhi_license_sdk.dll'
+        [IO.File]::WriteAllText((Join-Path $data 'sdk-hash.txt'), (Get-FileHash $sdkDll).Hash)
+        [IO.File]::WriteAllText((Join-Path $data 'profile-id.txt'), [Guid]::NewGuid().ToString('D'))
+    }
     foreach ($label in @('A', 'B')) {
         $build = (New-Item -ItemType Directory -Path (Join-Path $base ("build-" + $label))).FullName
         $output = Join-Path $base ("release-" + $label)
         $exe = Join-Path $build 'VelopackFixture.exe'
         $args = @('/nologo', '/platform:x64', '/target:winexe', "/out:$exe", '/r:System.Windows.Forms.dll', '/r:System.Security.dll', ("/r:" + $VelopackAssembly), ("/r:" + $JsonAssembly))
-        if ($label -eq 'B') { $args += '/define:VERSION_B' }
+        $defines = @()
+        if ($label -eq 'B') { $defines += 'VERSION_B' }
         $args += (Join-Path $PSScriptRoot 'VelopackFixture.cs')
+        if ($SdkFixtureBin) {
+            $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+            $defines += @('LICENSE_UPGRADE_FIXTURE', 'CHEZHI_LICENSED', 'CHEZHI_LICENSE_UI_TEST', 'CHEZHI_SDK_TEST', 'CHEZHI_CARD_TEST')
+            $args += @(
+                '/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll',
+                (Join-Path $PSScriptRoot 'LicenseUpgradeProbe.cs'))
+            $args += @('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs',
+                'LicenseCoordinator.cs','DesktopLicenseGate.cs','LicenseCardStore.cs','LicenseRenewalSchedule.cs','LicenseCardInput.cs') |
+                ForEach-Object { Join-Path $repo ('licensing/'+$_) }
+            Copy-Item -LiteralPath $sdkDll -Destination $build
+        }
+        if ($defines.Count) { $args += ('/define:' + ($defines -join ',')) }
         Invoke-Cli $csc $args
         Copy-Item -LiteralPath $VelopackAssembly, $JsonAssembly -Destination $build
         $version = if ($label -eq 'A') { '1.0.0' } else { '1.1.0' }
@@ -96,7 +124,9 @@ try {
     if ((Read-Health 'A') -ne $original -or (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash -ne $cipher) {
         throw 'Rollback changed DPAPI identity or ciphertext'
     }
+    if ($SdkFixtureBin) { Write-Output "FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS" }
     Write-Output "FIXTURE_EVIDENCE $base"
 } finally {
+    if ($server) { if (!$server.HasExited) { $server.Kill(); $server.WaitForExit(5000) | Out-Null }; $server.Dispose() }
     Remove-Item Env:CHEZHI_M10B_FIXTURE_DATA, Env:CHEZHI_M10B_FIXTURE_FAIL_B -ErrorAction SilentlyContinue
 }
