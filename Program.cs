@@ -4641,7 +4641,7 @@ internal static class Program
         {
             try {
                 using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(20))) {
-                    var offer = await UpdatePanel.Query(false, null, timeout.Token);
+                    var offer = await UpdatePanel.Query(null, null, timeout.Token);
                     if (offer == null || IsDisposed || Disposing) return;
                     tray.BalloonTipTitle = offer.policy == "recommended" ? "澈知科技推荐更新" : "澈知科技有新版本";
                     tray.BalloonTipText = "版本 " + offer.version + "。可从托盘菜单查看更新。";

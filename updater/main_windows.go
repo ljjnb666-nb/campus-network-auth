@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -81,14 +82,6 @@ func mutex() (func(), error) {
 	return closeHandle, nil
 }
 
-func regular(path string) (os.FileInfo, error) {
-	st, err := os.Lstat(path)
-	if err == nil && !st.Mode().IsRegular() {
-		return nil, errors.New("unsafe update file")
-	}
-	return st, err
-}
-
 func saveCheckpoint(path string, state updatefeed.Checkpoint) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".state-")
 	if err != nil {
@@ -139,12 +132,16 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 		return err
 	}
 	part := filepath.Join(root, release.PackageSHA256+".part")
-	var offset int64
-	if st, err := regular(part); err == nil {
-		offset = st.Size()
-	} else if !os.IsNotExist(err) {
+	partial, err := openUpdateFile(part, syscall.GENERIC_READ|syscall.GENERIC_WRITE, syscall.OPEN_ALWAYS)
+	if err != nil {
 		return err
 	}
+	defer partial.Close()
+	info, err := partial.Stat()
+	if err != nil {
+		return err
+	}
+	offset := info.Size()
 	if offset > release.Bytes {
 		return errors.New("partial package exceeds signed size")
 	}
@@ -154,13 +151,11 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 			return err
 		}
 		defer res.Body.Close()
-		flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 		if res.StatusCode == http.StatusPartialContent && offset > 0 {
 			expected := fmt.Sprintf("bytes %d-%d/%d", offset, release.Bytes-1, release.Bytes)
 			if res.Header.Get("Content-Range") != expected {
 				return errors.New("invalid resume range")
 			}
-			flags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
 		} else if res.StatusCode == 200 {
 			offset = 0
 		} else {
@@ -170,36 +165,38 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 		if res.ContentLength >= 0 && res.ContentLength != remaining {
 			return errors.New("package response length mismatch")
 		}
-		file, err := os.OpenFile(part, flags, 0600)
-		if err != nil {
+		if _, err := partial.Seek(offset, io.SeekStart); err != nil {
 			return err
+		}
+		if offset == 0 {
+			if err := partial.Truncate(0); err != nil {
+				return err
+			}
 		}
 		now := time.Now()
 		progress := &downloadProgress{downloaded: offset, total: release.Bytes, started: now, reported: now}
-		written, err := io.Copy(io.MultiWriter(file, progress), io.LimitReader(res.Body, remaining+1))
+		written, err := io.Copy(io.MultiWriter(partial, progress), io.LimitReader(res.Body, remaining+1))
 		if err == nil {
-			err = file.Sync()
+			err = partial.Sync()
 		}
-		closeErr := file.Close()
 		if err != nil {
 			return errors.New("download interrupted; partial saved")
-		}
-		if closeErr != nil {
-			return closeErr
 		}
 		if written != remaining {
 			return errors.New("package download size mismatch")
 		}
 	}
-	file, err := os.Open(part)
-	if err != nil {
+	if _, err := partial.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	err = release.VerifyPackage(file)
-	file.Close()
+	err = release.VerifyPackage(partial)
+	closeErr := partial.Close()
 	if err != nil {
 		_ = os.Remove(part)
 		return err
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	// The system verifier needs the real extension. This file is never executed here.
 	quarantine := filepath.Join(root, release.PackageSHA256+".unverified.exe")
@@ -218,12 +215,16 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 }
 
 func openReadLocked(path string) (*os.File, error) {
+	return openUpdateFile(path, syscall.GENERIC_READ, syscall.OPEN_EXISTING)
+}
+
+func openUpdateFile(path string, access, disposition uint32) (*os.File, error) {
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
-	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil,
-		syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	handle, err := syscall.CreateFile(name, access, syscall.FILE_SHARE_READ, nil,
+		disposition, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -284,9 +285,48 @@ func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string,
 	return catalog, next, nil
 }
 
-func run(operation string) error {
-	if operation != "check" && operation != "stage" {
-		return errors.New("use check or stage")
+func offerDigest(release updatefeed.Release) string {
+	// The feed only admits this fixed, canonical release structure.
+	raw, _ := json.Marshal(release)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+func matchesOffer(release *updatefeed.Release, approved string) bool {
+	return release != nil && offerDigest(*release) == approved
+}
+
+var errOfferChanged = errors.New("selected offer changed")
+
+func stageSelected(client *http.Client, root string, release *updatefeed.Release, approved string, refresh func() (updatefeed.Catalog, error)) error {
+	if !matchesOffer(release, approved) {
+		return errOfferChanged
+	}
+	if err := stage(client, root, *release); err != nil {
+		return err
+	}
+	latest, err := refresh()
+	if err != nil {
+		return err
+	}
+	if !matchesOffer(latest.Release, approved) {
+		return errOfferChanged
+	}
+	return nil
+}
+
+func run(operation, approved string) error {
+	switch operation {
+	case "check":
+		if approved != "" {
+			return errors.New("check does not take an offer digest")
+		}
+	case "stage":
+		if pin, err := hex.DecodeString(approved); err != nil || len(pin) != sha256.Size ||
+			approved != strings.ToLower(approved) {
+			return errors.New("stage requires the selected offer digest")
+		}
+	default:
+		return errors.New("use check or stage <offer_sha256>")
 	}
 	if channel != "stable" && channel != "internal" {
 		return errors.New("unsupported update channel")
@@ -315,20 +355,23 @@ func run(operation string) error {
 	if err != nil {
 		return err
 	}
+	closeCache, err := leaseDirectories(cache)
+	if err != nil {
+		return err
+	}
+	defer closeCache()
 	root := filepath.Join(cache, "CheZhi.Update."+channel)
 	if err := os.Mkdir(root, 0700); err != nil && !os.IsExist(err) {
 		return err
 	}
-	if st, err := os.Lstat(root); err != nil || !st.IsDir() {
-		return errors.New("unsafe updater directory")
+	closeDirectories, err := leaseDirectories(root)
+	if err != nil {
+		return err
 	}
+	defer closeDirectories()
 	path := filepath.Join(root, "checkpoint.json")
 	var checkpoint updatefeed.Checkpoint
-	if _, err := regular(path); err == nil {
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
+	if f, err := openReadLocked(path); err == nil {
 		body, err := readLimited(f, 2048)
 		f.Close()
 		if err != nil || json.Unmarshal(body, &checkpoint) != nil {
@@ -353,6 +396,10 @@ func run(operation string) error {
 	if err != nil {
 		return err
 	}
+	if operation == "stage" && !matchesOffer(catalog.Release, approved) {
+		fmt.Println("offer-changed")
+		return nil
+	}
 	if catalog.Release == nil {
 		fmt.Println("no-release")
 		return nil
@@ -366,26 +413,29 @@ func run(operation string) error {
 		return nil
 	}
 	if operation == "stage" {
-		if err := stage(client, root, *catalog.Release); err != nil {
+		if err := stageSelected(client, root, catalog.Release, approved, refresh); errors.Is(err, errOfferChanged) {
+			fmt.Println("offer-changed")
+			return nil
+		} else if err != nil {
 			return err
-		}
-		latest, err := refresh()
-		if err != nil {
-			return err
-		}
-		if latest.Release == nil || *latest.Release != *catalog.Release {
-			return errors.New("staged update was withdrawn or changed")
 		}
 	}
-	return json.NewEncoder(os.Stdout).Encode(catalog.Release)
+	return json.NewEncoder(os.Stdout).Encode(struct {
+		*updatefeed.Release
+		OfferSHA256 string `json:"offer_sha256"`
+	}{catalog.Release, offerDigest(*catalog.Release)})
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "use check or stage")
+	if len(os.Args) < 2 || len(os.Args) > 3 {
+		fmt.Fprintln(os.Stderr, "use check or stage <offer_sha256>")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1]); err != nil {
+	var approved string
+	if len(os.Args) == 3 {
+		approved = os.Args[2]
+	}
+	if err := run(os.Args[1], approved); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

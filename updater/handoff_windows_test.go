@@ -75,6 +75,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	var withdrawn atomic.Bool
+	var downloadRequests atomic.Int32
 	now := time.Now().UTC().Truncate(time.Second)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -87,6 +88,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 			raw, _ := json.Marshal(catalog)
 			_ = json.NewEncoder(w).Encode(map[string][]byte{"catalog": raw, "signature": ed25519.Sign(secret, raw)})
 		case "/packages/" + release.PackageSHA256 + ".exe":
+			downloadRequests.Add(1)
 			http.ServeContent(w, r, "fixture.exe", time.Time{}, bytes.NewReader(body))
 		default:
 			http.NotFound(w, r)
@@ -113,7 +115,11 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stage(client, root, *offer.Release); err != nil {
+	if err := stageSelected(client, root, offer.Release, strings.Repeat("0", 64), refresh); !errors.Is(err, errOfferChanged) || downloadRequests.Load() != 0 {
+		t.Fatalf("stale offer reached download: %v", err)
+	}
+	approved := offerDigest(*offer.Release)
+	if err := stageSelected(client, root, offer.Release, approved, refresh); err != nil || downloadRequests.Load() != 1 {
 		t.Fatal(err)
 	}
 	driver, base := os.Getenv("CHEZHI_HANDOFF_DRIVER"), os.Getenv("CHEZHI_HANDOFF_BASE")
@@ -156,6 +162,9 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	withdrawn.Store(true)
+	if err := stageSelected(client, root, offer.Release, approved, refresh); !errors.Is(err, errOfferChanged) {
+		t.Fatalf("cached package still stageable after withdrawal: %v", err)
+	}
 	if err := withInstallPayload(root, release, identity, refresh, refuse); err == nil || !strings.Contains(err.Error(), "withdrawn") {
 		t.Fatalf("withdrawn manifest result: %v", err)
 	}

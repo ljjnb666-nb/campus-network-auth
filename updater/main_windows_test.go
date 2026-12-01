@@ -54,8 +54,51 @@ func TestStageResumeRejectsUnsignedPackage(t *testing.T) {
 }
 
 func TestReleaseBuildIsDisabledWithoutPins(t *testing.T) {
-	if err := run("check"); err == nil || !strings.Contains(err.Error(), "build-time version") {
+	if err := run("check", ""); err == nil || !strings.Contains(err.Error(), "build-time version") {
 		t.Fatalf("missing configuration did not fail closed: %v", err)
+	}
+}
+
+func TestStageRequiresExactSelectedOffer(t *testing.T) {
+	if err := run("stage", ""); err == nil || !strings.Contains(err.Error(), "selected offer") {
+		t.Fatalf("stage without a selected offer: %v", err)
+	}
+	selected := updatefeed.Release{Version: "1.2.0", Notes: "Reviewed", Policy: "normal", PackageSHA256: strings.Repeat("a", 64)}
+	digest := offerDigest(selected)
+	if !matchesOffer(&selected, digest) || matchesOffer(nil, digest) {
+		t.Fatal("original or withdrawn offer evaluated incorrectly")
+	}
+	changed := selected
+	changed.Notes = "Changed"
+	if matchesOffer(&changed, digest) {
+		t.Fatal("changed metadata accepted with the same package")
+	}
+	changed = selected
+	changed.PackageSHA256 = strings.Repeat("b", 64)
+	if matchesOffer(&changed, digest) {
+		t.Fatal("different package accepted with the same version")
+	}
+}
+
+func TestStageRefusesHardLinkedPartialBeforeNetworkOrWrite(t *testing.T) {
+	root := t.TempDir()
+	victim := filepath.Join(root, "fixture.txt")
+	if err := os.WriteFile(victim, []byte("do not change"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	release := updatefeed.Release{Bytes: 100, PackageSHA256: strings.Repeat("a", 64)}
+	if err := os.Link(victim, filepath.Join(root, release.PackageSHA256+".part")); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		t.Fatal("hard-linked partial reached the distribution endpoint")
+		return nil, nil
+	})}
+	if err := stage(client, root, release); err == nil || !strings.Contains(err.Error(), "unsafe") {
+		t.Fatalf("hard-linked partial was not rejected: %v", err)
+	}
+	if data, err := os.ReadFile(victim); err != nil || string(data) != "do not change" {
+		t.Fatalf("file sharing changed the existing fixture: %v", err)
 	}
 }
 

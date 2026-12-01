@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -15,6 +16,7 @@ internal sealed class UpdatePanel : Form
         public string version { get; set; }
         public string notes { get; set; }
         public string policy { get; set; }
+        public string offer_sha256 { get; set; }
     }
 
     public sealed class Transfer
@@ -30,6 +32,10 @@ internal sealed class UpdatePanel : Form
     private readonly Button download = new Button();
     private readonly Button cancel = new Button();
     private CancellationTokenSource operation;
+    private Offer selectedOffer;
+    private static readonly Regex OfferDigest = new Regex(@"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
+
+    private sealed class OfferChangedException : IOException { }
 
     internal UpdatePanel(Offer initial)
     {
@@ -70,6 +76,7 @@ internal sealed class UpdatePanel : Form
 
     private void SetOffer(Offer offer)
     {
+        selectedOffer = offer;
         download.Enabled = offer != null;
         cancel.Enabled = false;
         if (offer == null) {
@@ -83,7 +90,8 @@ internal sealed class UpdatePanel : Form
 
     private async Task Perform(bool stage)
     {
-        if (operation != null) return;
+        var approved = stage ? selectedOffer : null;
+        if (operation != null || (stage && approved == null)) return;
         using (var tokenSource = new CancellationTokenSource()) {
             operation = tokenSource;
             check.Enabled = download.Enabled = false;
@@ -95,10 +103,15 @@ internal sealed class UpdatePanel : Form
                         value.downloaded / 1048576.0, Math.Max(value.remaining, 0) / 1048576.0, value.bytes_per_second / 1024.0);
             });
             try {
-                var offer = await Query(stage, progress, tokenSource.Token);
+                var offer = await Query(approved, progress, tokenSource.Token);
                 if (IsDisposed) return;
                 SetOffer(offer);
                 if (stage && offer != null) state.Text = "已下载并核验版本 " + offer.version;
+            } catch (OfferChangedException) {
+                if (!IsDisposed) {
+                    SetOffer(null);
+                    state.Text = "更新发布已变更，请重新检查";
+                }
             } catch (OperationCanceledException) {
                 if (!IsDisposed) {
                     state.Text = "已取消，可再次选择下载继续";
@@ -119,10 +132,12 @@ internal sealed class UpdatePanel : Form
         }
     }
 
-    internal static Task<Offer> Query(bool stage, IProgress<Transfer> progress, CancellationToken cancellation)
+    internal static Task<Offer> Query(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation)
     {
         return Task.Run(() => {
             cancellation.ThrowIfCancellationRequested();
+            string digest = approved == null ? null : approved.offer_sha256;
+            if (approved != null && (digest == null || !OfferDigest.IsMatch(digest))) throw new IOException("Invalid approved offer digest");
             string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CheZhi.Update.exe");
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Unexpected updater link");
             // Retain the read lease through process creation to prevent an in-place swap.
@@ -130,7 +145,7 @@ internal sealed class UpdatePanel : Form
             using (var hash = SHA256.Create()) {
                 string actual = BitConverter.ToString(hash.ComputeHash(image)).Replace("-", "");
                 if (!actual.Equals(UpdateBuildInfo.HelperHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Unexpected updater digest");
-                var info = new ProcessStartInfo(path, stage ? "stage" : "check") {
+                var info = new ProcessStartInfo(path, approved == null ? "check" : "stage " + digest) {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 };
                 using (var process = new Process { StartInfo = info }) {
@@ -148,9 +163,12 @@ internal sealed class UpdatePanel : Form
                         process.WaitForExit();
                         cancellation.ThrowIfCancellationRequested();
                         if (process.ExitCode != 0) throw new IOException("Update operation failed");
+                        if (result == "offer-changed") throw new OfferChangedException();
                         if (result == "up-to-date" || result == "no-release") return null;
                         var offer = new JavaScriptSerializer().Deserialize<Offer>(result);
-                        if (offer == null || String.IsNullOrWhiteSpace(offer.version)) throw new IOException("Invalid update result");
+                        if (offer == null || String.IsNullOrWhiteSpace(offer.version) ||
+                            offer.offer_sha256 == null || !OfferDigest.IsMatch(offer.offer_sha256)) throw new IOException("Invalid update result");
+                        if (approved != null && !String.Equals(digest, offer.offer_sha256, StringComparison.Ordinal)) throw new OfferChangedException();
                         return offer;
                     }
                 }
