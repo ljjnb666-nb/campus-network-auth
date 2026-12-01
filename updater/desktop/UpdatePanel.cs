@@ -1,0 +1,160 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+internal sealed class UpdatePanel : Form
+{
+    public sealed class Offer
+    {
+        public string version { get; set; }
+        public string notes { get; set; }
+        public string policy { get; set; }
+    }
+
+    public sealed class Transfer
+    {
+        public long downloaded { get; set; }
+        public long remaining { get; set; }
+        public long bytes_per_second { get; set; }
+    }
+
+    private readonly Label state = new Label();
+    private readonly TextBox notes = new TextBox();
+    private readonly Button check = new Button();
+    private readonly Button download = new Button();
+    private readonly Button cancel = new Button();
+    private CancellationTokenSource operation;
+
+    internal UpdatePanel(Offer initial)
+    {
+        Text = "软件更新";
+        ClientSize = new Size(480, 300);
+        MinimumSize = new Size(410, 270);
+        StartPosition = FormStartPosition.CenterParent;
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), RowCount = 4, ColumnCount = 1 };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        layout.Controls.Add(new Label { Text = "当前版本 " + UpdateBuildInfo.Version, Dock = DockStyle.Fill, AutoEllipsis = true }, 0, 0);
+        state.Dock = DockStyle.Fill;
+        layout.Controls.Add(state, 0, 1);
+        notes.Multiline = true;
+        notes.ReadOnly = true;
+        notes.ScrollBars = ScrollBars.Vertical;
+        notes.Dock = DockStyle.Fill;
+        layout.Controls.Add(notes, 0, 2);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
+        check.Text = "检查更新";
+        download.Text = "下载更新";
+        cancel.Text = "取消下载";
+        foreach (var button in new[] { cancel, download, check }) {
+            button.AutoSize = true;
+            actions.Controls.Add(button);
+        }
+        layout.Controls.Add(actions, 0, 3);
+        Controls.Add(layout);
+        check.Click += async delegate { await Perform(false); };
+        download.Click += async delegate { await Perform(true); };
+        cancel.Click += delegate { if (operation != null) operation.Cancel(); };
+        FormClosing += delegate { if (operation != null) operation.Cancel(); };
+        SetOffer(initial);
+        Shown += async delegate { if (initial == null) await Perform(false); };
+    }
+
+    private void SetOffer(Offer offer)
+    {
+        download.Enabled = offer != null;
+        cancel.Enabled = false;
+        if (offer == null) {
+            state.Text = "暂无可用更新";
+            notes.Clear();
+        } else {
+            state.Text = (offer.policy == "recommended" ? "推荐更新 " : "发现版本 ") + offer.version;
+            notes.Text = offer.notes;
+        }
+    }
+
+    private async Task Perform(bool stage)
+    {
+        if (operation != null) return;
+        using (var tokenSource = new CancellationTokenSource()) {
+            operation = tokenSource;
+            check.Enabled = download.Enabled = false;
+            cancel.Enabled = stage;
+            state.Text = stage ? "正在下载并核验…" : "正在检查…";
+            var progress = new Progress<Transfer>(value => {
+                if (!IsDisposed && !tokenSource.IsCancellationRequested)
+                    state.Text = String.Format("已下载 {0:N1} MB，剩余 {1:N1} MB · {2:N0} KB/s",
+                        value.downloaded / 1048576.0, Math.Max(value.remaining, 0) / 1048576.0, value.bytes_per_second / 1024.0);
+            });
+            try {
+                var offer = await Query(stage, progress, tokenSource.Token);
+                if (IsDisposed) return;
+                SetOffer(offer);
+                if (stage && offer != null) state.Text = "已下载并核验版本 " + offer.version;
+            } catch (OperationCanceledException) {
+                if (!IsDisposed) {
+                    state.Text = "已取消，可再次选择下载继续";
+                    download.Enabled = stage;
+                }
+            } catch {
+                if (!IsDisposed) {
+                    state.Text = stage ? "下载或验证失败，可重试" : "暂时无法检查更新";
+                    download.Enabled = stage;
+                }
+            } finally {
+                operation = null;
+                if (!IsDisposed) {
+                    check.Enabled = true;
+                    cancel.Enabled = false;
+                }
+            }
+        }
+    }
+
+    internal static Task<Offer> Query(bool stage, IProgress<Transfer> progress, CancellationToken cancellation)
+    {
+        return Task.Run(() => {
+            cancellation.ThrowIfCancellationRequested();
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CheZhi.Update.exe");
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Unexpected updater link");
+            // Retain the read lease through process creation to prevent an in-place swap.
+            using (var image = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var hash = SHA256.Create()) {
+                string actual = BitConverter.ToString(hash.ComputeHash(image)).Replace("-", "");
+                if (!actual.Equals(UpdateBuildInfo.HelperHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Unexpected updater digest");
+                var info = new ProcessStartInfo(path, stage ? "stage" : "check") {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                };
+                using (var process = new Process { StartInfo = info }) {
+                    process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) {
+                        var data = args.Data;
+                        if (progress == null || String.IsNullOrEmpty(data) || data.Length > 256 || data[0] != '{') return;
+                        try { progress.Report(new JavaScriptSerializer().Deserialize<Transfer>(data)); } catch (ArgumentException) { } catch (InvalidOperationException) { }
+                    };
+                    process.Start();
+                    process.BeginErrorReadLine();
+                    using (cancellation.Register(delegate {
+                        try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+                    })) {
+                        string result = process.StandardOutput.ReadToEnd().Trim();
+                        process.WaitForExit();
+                        cancellation.ThrowIfCancellationRequested();
+                        if (process.ExitCode != 0) throw new IOException("Update operation failed");
+                        if (result == "up-to-date" || result == "no-release") return null;
+                        var offer = new JavaScriptSerializer().Deserialize<Offer>(result);
+                        if (offer == null || String.IsNullOrWhiteSpace(offer.version)) throw new IOException("Invalid update result");
+                        return offer;
+                    }
+                }
+            }
+        }, cancellation);
+    }
+}

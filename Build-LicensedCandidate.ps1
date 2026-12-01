@@ -8,7 +8,10 @@ param(
     [Parameter(Mandatory=$true)][string]$Origin,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$Deployment,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$SigningKey,
-    [string]$CaDerPath = ''
+    [string]$CaDerPath = '',
+    [string]$UpdateHelperPath = '',
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$UpdateHelperSha256,
+    [ValidatePattern('^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$')][string]$UpdateVersion
 )
 $ErrorActionPreference='Stop'
 $uri=$null
@@ -62,11 +65,27 @@ internal static class CandidateTrust {
     $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.ServiceProcess.dll','/r:System.Management.dll','/r:System.Security.dll')
     $sources=@('Program.cs','CredentialStore.cs','ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs','licensing/AuthorizationState.cs','licensing/WindowsDeviceKey.cs','licensing/DeviceEnrollment.cs','licensing/NativeLicenseClient.cs','licensing/LicenseCoordinator.cs','licensing/DesktopLicenseGate.cs','licensing/LicenseCardStore.cs','licensing/LicenseRenewalSchedule.cs','licensing/LicenseCardInput.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $_)).Path }
     $arguments=@('/nologo','/target:winexe','/platform:x64','/optimize+','/define:CHEZHI_LICENSED',"/out:$exe",('/win32icon:'+(Join-Path $PSScriptRoot 'chezhi.ico')),('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),("/resource:$coreCopy"+',Chezhi.AuthCore'),('/resource:'+(Join-Path $PSScriptRoot 'Licenses.txt')+',Chezhi.Licenses'))
+    $updateStamp=$null
+    if ($UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion) {
+        if (!$UpdateHelperPath -or !$UpdateHelperSha256 -or !$UpdateVersion) { throw 'Update preview requires helper, trusted digest and version together' }
+        $helperSource=Get-Item -LiteralPath $UpdateHelperPath
+        if ($helperSource.PSIsContainer -or ($helperSource.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid update helper path' }
+        $helperTarget=Join-Path $out 'CheZhi.Update.exe'
+        Copy-Item -LiteralPath $helperSource.FullName -Destination $helperTarget
+        if ((Get-FileHash -LiteralPath $helperTarget -Algorithm SHA256).Hash -ne $UpdateHelperSha256) { throw 'Unknown update helper digest' }
+        $updateStamp=Join-Path $out 'UpdateBuildInfo.cs'
+        "internal static class UpdateBuildInfo { internal const string Version = ""$UpdateVersion""; internal const string HelperHash = ""$UpdateHelperSha256""; }" |
+            Set-Content -LiteralPath $updateStamp -Encoding UTF8
+        $arguments = $arguments | ForEach-Object { if ($_ -eq '/define:CHEZHI_LICENSED') { '/define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW' } else { $_ } }
+        $sources += @((Join-Path $PSScriptRoot 'updater/desktop/UpdatePanel.cs'), $updateStamp)
+    }
     & $csc $arguments $refs $sources $trust
     if ($LASTEXITCODE -ne 0) { throw 'Licensed candidate compile failed' }
+    if ($updateStamp) { Remove-Item -LiteralPath $updateStamp -Force }
     Remove-Item -LiteralPath $trust,$coreCopy -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($exe+'.config')
     $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='57369b9097534530db1b018e2ff9adbaa24c6578';sdkSha256=$SdkSha256;coreSha256=$m.Groups[1].Value;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
+    if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'candidate-manifest.json') -Encoding UTF8
     Write-Host "NON-RELEASE candidate: $out"
 } catch {

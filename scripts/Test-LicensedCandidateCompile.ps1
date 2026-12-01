@@ -45,6 +45,14 @@ internal static class CandidateTrust {
     $exe=Join-Path $temp 'compile-only.exe'
     & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED "/out:$exe" $refs $sources $trust
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'Licensed candidate source compile failed' }
+    $previewTrust=Join-Path $temp 'UpdateTrust.cs'
+    'internal static class UpdateBuildInfo { internal const string Version = "1.2.0"; internal static readonly string HelperHash = new string(''0'',64); }' |
+        Set-Content -LiteralPath $previewTrust -Encoding UTF8
+    $preview=Join-Path $temp 'update-preview-compile-only.exe'
+    $updateSource=Join-Path $root 'updater/desktop/UpdatePanel.cs'
+    & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW "/out:$preview" $refs $sources $trust $updateSource $previewTrust
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $preview)) { throw 'Licensed update preview compile failed' }
+    Write-Host 'PASS .NET Framework licensed WinForms update preview compile'
     # These exact paths must return before any service/network/core access.
     # Do not invoke restore or general startup in the resource-less fixture.
     foreach ($test in @(@{arg='--admin-prepare';code=28},@{arg='--not-a-supported-command';code=2},@{arg='--self-test-license-boundary';code=2},@{arg='--self-test-core';code=2})) {

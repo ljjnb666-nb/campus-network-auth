@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -2020,6 +2020,11 @@ internal static class Program
             trayRecover = trayMenu.Items.Add("核对遗留服务事务", null, async delegate { ShowFromTray(); await RecoverInterruptedJournalAsync(); });
             trayMenu.Opening += delegate { RefreshOperationPermissions(); };
             trayMenu.Items.Add(new ToolStripSeparator());
+#if CHEZHI_UPDATE_PREVIEW
+            if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
+                using (var updates = new UpdatePanel(null)) updates.ShowDialog(this);
+            });
+#endif
             trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); exitRequested = true; Close(); });
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += delegate { ShowFromTray(); };
@@ -2076,6 +2081,9 @@ internal static class Program
                 else if (loadedCredential) SetStatus("已载入保存的账号，正在检查天翼服务状态……", ToneOk);
                 else SetStatus("正在检查天翼服务状态……", ToneInfo);
                 if (!isSelfTest) { SubscribeNetworkChanges(); RunStartupChecksAsync(); }
+#if CHEZHI_UPDATE_PREVIEW
+                if (!isSelfTest) CheckStartupUpdate();
+#endif
             };
             evidenceTimer.Interval = 5000;
             evidenceTimer.Tick += async delegate {
@@ -4623,6 +4631,21 @@ internal static class Program
             try { if (stopping && target != null && Object.ReferenceEquals(running, target) && !target.HasExited) target.Kill(); }
             catch { SetStatus("结束失败，请保持窗口开启稍后再试。", ToneFail); }
         }
+
+#if CHEZHI_UPDATE_PREVIEW
+        private async void CheckStartupUpdate()
+        {
+            try {
+                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(20))) {
+                    var offer = await UpdatePanel.Query(false, null, timeout.Token);
+                    if (offer == null || IsDisposed || Disposing) return;
+                    tray.BalloonTipTitle = offer.policy == "recommended" ? "澈知科技推荐更新" : "澈知科技有新版本";
+                    tray.BalloonTipText = "版本 " + offer.version + "。可从托盘菜单查看更新。";
+                    tray.ShowBalloonTip(4000);
+                }
+            } catch (IOException) { } catch (System.ComponentModel.Win32Exception) { } catch (OperationCanceledException) { } catch (InvalidOperationException) { } catch (ArgumentException) { }
+        }
+#endif
 
         private void OnClosing(object sender, FormClosingEventArgs e)
         {
