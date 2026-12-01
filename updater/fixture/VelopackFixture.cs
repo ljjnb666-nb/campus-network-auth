@@ -18,7 +18,8 @@ internal static class VelopackFixture
     {
         VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
         // Installer hooks must never initialize fixture user data.
-        if (args.Length != 1 || args[0] != "--m10b-fixture") return 0;
+        string nonce = DesktopUpdateHealth.GetNonce(args);
+        if (nonce == null && (args.Length != 1 || args[0] != "--m10b-fixture")) return 0;
         string root = Environment.GetEnvironmentVariable("CHEZHI_M10B_FIXTURE_DATA");
         if (String.IsNullOrEmpty(root) || !Directory.Exists(root)) return 10;
 #if VERSION_B
@@ -39,6 +40,12 @@ internal static class VelopackFixture
             using (var hash = SHA256.Create()) {
                 string fingerprint = Convert.ToBase64String(hash.ComputeHash(identity));
                 File.WriteAllText(Path.Combine(root, "health.txt"), Version + ":" + fingerprint, Encoding.ASCII);
+            }
+            if (nonce != null)
+            {
+                var handle = window.Handle;
+                if (!DesktopUpdateHealth.WaitForCommit(Version == "A" ? "1.0.0" : "1.1.0", nonce))
+                    return 22;
             }
             return 0;
         }

@@ -41,7 +41,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        string updateNonce = null;
 #if CHEZHI_VELOPACK
+        updateNonce = DesktopUpdateHealth.GetNonce(args);
         // Fast hooks run inside Velopack's installation operation. Ordinary
         // startup takes the desktop lease before Velopack cache housekeeping.
         if (args.Length == 2 && (args[0] == "--veloapp-install" || args[0] == "--veloapp-updated" ||
@@ -72,7 +74,7 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--admin-restore") return ChangeService(false);
 #if CHEZHI_LICENSED
         // Production-shaped candidate accepts no offline self-test commands.
-        if (args.Length != 0) return 2;
+        if (args.Length != 0 && updateNonce == null) return 2;
 #endif
 #endif
         if (args.Length == 1 && args[0] == "--self-test-logic") return LogicTests();
@@ -100,7 +102,7 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--self-test-ui-stress") return ApplicationLifecycleTests(true);
         if (args.Length == 1 && args[0] == "--self-test-stub") return StubTestChild();
         if (args.Length == 2 && args[0] == "--self-test-credential-read") return CredentialReadTest(args[1]);
-        if (args.Length != 0) return 2;
+        if (args.Length != 0 && updateNonce == null) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         string identity = WindowsIdentity.GetCurrent().User.Value;
@@ -111,6 +113,7 @@ internal static class Program
         {
             if (!created)
             {
+                if (updateNonce != null) return 1;
                 if (!SignalExistingWindow(eventName))
                     MessageBox.Show("澈知科技已在运行，请到系统托盘双击图标打开。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
@@ -121,6 +124,7 @@ internal static class Program
             catch (Exception e)
             {
                 if (!(e is IOException || e is UnauthorizedAccessException || e is System.Security.SecurityException || e is System.ComponentModel.Win32Exception)) throw;
+                if (updateNonce != null) return 1;
                 MessageBox.Show("无法验证更新目录权限，请检查 Windows 用户配置。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
@@ -144,6 +148,10 @@ internal static class Program
             using (var window = new MainWindow())
             {
                 var handle = window.Handle;
+#if CHEZHI_VELOPACK
+                if (updateNonce != null && !DesktopUpdateHealth.WaitForCommit(UpdateBuildInfo.Version, updateNonce))
+                    return 1;
+#endif
                 var listener = new System.Threading.Thread(delegate() {
                     var handles = new System.Threading.WaitHandle[] { showEvent, shutdown };
                     while (System.Threading.WaitHandle.WaitAny(handles) == 0)
@@ -162,6 +170,7 @@ internal static class Program
         }
         catch (Exception)
         {
+            if (updateNonce != null) return 1;
             MessageBox.Show("程序初始化失败，请确认临时文件目录可用后重试。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }

@@ -86,6 +86,7 @@ try {
         $defines = @()
         if ($label -eq 'B') { $defines += 'VERSION_B' }
         $args += (Join-Path $PSScriptRoot 'VelopackFixture.cs')
+        $args += (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\DesktopUpdateHealth.cs')).Path
         if ($SdkFixtureBin) {
             $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
             $defines += @('LICENSE_UPGRADE_FIXTURE', 'CHEZHI_LICENSED', 'CHEZHI_LICENSE_UI_TEST', 'CHEZHI_SDK_TEST', 'CHEZHI_CARD_TEST')
@@ -151,6 +152,7 @@ try {
     Invoke-Installer $updater @('apply', '--norestart', '--package', (Get-FullPackage $a))
     Invoke-Fixture 0
     Invoke-Cli $TransactionDriver @($base, 'unhealthy', 'install')
+    Invoke-Cli $TransactionDriver @($base, 'wrong-receipt', 'install')
     & $TransactionDriver $base 'crash' 'install'
     if ($LASTEXITCODE -ne 73) { throw 'Expected intentional transaction process exit' }
     Invoke-Cli $TransactionDriver @($base, 'crash', 'recover')

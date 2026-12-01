@@ -94,9 +94,11 @@ internal static class CandidateTrust {
         }
         $installerCandidate=Join-Path $temp 'installer-compile-only.exe'
         $leaseSource=Join-Path $root 'updater/desktop/DesktopUpdateLease.cs'
-        & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_VELOPACK,CHEZHI_UPDATE_INSTALL "/out:$installerCandidate" "/r:$velo" "/r:$json" $refs $sources $trust $updateSource $previewTrust $leaseSource
+        $healthSource=Join-Path $root 'updater/desktop/DesktopUpdateHealth.cs'
+        & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_VELOPACK,CHEZHI_UPDATE_INSTALL "/out:$installerCandidate" "/r:$velo" "/r:$json" $refs $sources $trust $updateSource $previewTrust $leaseSource $healthSource
         if ($LASTEXITCODE -ne 0) { throw 'Licensed Velopack startup compile failed' }
         Test-DeniedProcessBatch -Binary $installerCandidate -Cases ($negativeCases + @(
+            @{arg='--chezhi-update-health abc';code=2;label='malformed startup receipt nonce'},
             @{arg='--veloapp-install 1.0.0';code=0;label='Velopack install lifecycle exit'},
             @{arg='--veloapp-updated 1.1.0';code=0;label='Velopack update lifecycle exit'}
         ))

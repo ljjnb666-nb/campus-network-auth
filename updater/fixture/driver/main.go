@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"chezhi.local/windowsupdater/installtxn"
+	"chezhi.local/windowsupdater/internal/startup"
 	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/velopackbundle"
 )
@@ -27,6 +28,7 @@ type fixture struct {
 	original       []byte
 	newPackage     string
 	lease          *os.File
+	receipt        *startup.Receipt
 }
 
 func (f *fixture) holdLease() error {
@@ -62,7 +64,7 @@ func (f fixture) updater(pkg string) error {
 	return c.Run()
 }
 
-func (f fixture) health(label string, fail bool) error {
+func (f fixture) health(label string) error {
 	target := filepath.Join(f.base, "data", "health.txt")
 	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 		return err
@@ -72,12 +74,14 @@ func (f fixture) health(label string, fail bool) error {
 	c := exec.CommandContext(ctx, filepath.Join(f.base, "installation", "current", "VelopackFixture.exe"), "--m10b-fixture")
 	c.Dir = f.base
 	c.Env = append(os.Environ(), "CHEZHI_M10B_FIXTURE_FAIL_B=0")
-	if fail {
-		c.Env = append(c.Env, "CHEZHI_M10B_FIXTURE_FAIL_B=1")
-	}
 	if err := c.Run(); err != nil {
 		return err
 	}
+	return f.checkIdentity(label)
+}
+
+func (f fixture) checkIdentity(label string) error {
+	target := filepath.Join(f.base, "data", "health.txt")
 	actual, err := os.ReadFile(target)
 	if err != nil {
 		return err
@@ -96,7 +100,7 @@ func (f *fixture) Preflight() error {
 	if err := f.holdLease(); err != nil {
 		return err
 	}
-	if err := f.health("A", false); err != nil {
+	if err := f.health("A"); err != nil {
 		return err
 	}
 	installed := filepath.Join(f.base, "installation")
@@ -112,19 +116,69 @@ func (f *fixture) Preflight() error {
 	return nil
 }
 
-func (f *fixture) Apply() error {
-	defer f.releaseLease()
-	pkg := f.newPackage
-	if pkg == "" {
-		pkg = filepath.Join(f.base, "bundle-B.nupkg")
+func (f fixture) candidatePackage() string {
+	if f.newPackage != "" {
+		return f.newPackage
 	}
-	return f.updater(pkg)
+	return filepath.Join(f.base, "bundle-B.nupkg")
 }
-func (f fixture) VerifyNew() error {
+
+func (f *fixture) Apply() error {
+	err := f.updater(f.candidatePackage())
+	if err != nil {
+		f.releaseLease()
+	}
+	return err
+}
+
+func (f *fixture) verifyCandidateFiles() error {
+	defer f.releaseLease()
+	pkg, err := os.Open(f.candidatePackage())
+	if err != nil {
+		return err
+	}
+	defer pkg.Close()
+	info, err := pkg.Stat()
+	if err != nil {
+		return err
+	}
+	identity := f.oldIdentity()
+	identity.Version = "1.1.0"
+	return velopackbundle.VerifyInstalled(pkg, info.Size(), identity, os.DirFS(filepath.Join(f.base, "installation")))
+}
+
+func (f *fixture) VerifyNew() error {
 	if f.scenario == "crash" {
 		os.Exit(73)
 	}
-	return f.health("B", f.scenario == "unhealthy")
+	if err := f.verifyCandidateFiles(); err != nil {
+		return err
+	}
+	fmt.Println("FIXTURE_VELOPACK_CANDIDATE_FILES_MATCH_PASS")
+	target := filepath.Join(f.base, "data", "health.txt")
+	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	env := append(os.Environ(), "CHEZHI_M10B_FIXTURE_FAIL_B=0")
+	if f.scenario == "unhealthy" {
+		env = append(env, "CHEZHI_M10B_FIXTURE_FAIL_B=1")
+	}
+	executable := filepath.Join(f.base, "installation", "current", "VelopackFixture.exe")
+	expected := "1.1.0"
+	if f.scenario == "wrong-receipt" {
+		expected = "1.2.0"
+	}
+	receipt, err := startup.Start(executable, f.base, expected, env, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if err := f.checkIdentity("B"); err != nil {
+		receipt.Abort()
+		_ = receipt.Wait(5 * time.Second)
+		return err
+	}
+	f.receipt = receipt
+	return nil
 }
 func (f *fixture) Restore() error {
 	if err := f.holdLease(); err != nil {
@@ -152,7 +206,7 @@ func (f fixture) VerifyOld() error {
 	if err := velopackbundle.VerifyInstalled(old, info.Size(), f.oldIdentity(), os.DirFS(filepath.Join(f.base, "installation"))); err != nil {
 		return err
 	}
-	return f.health("A", false)
+	return f.health("A")
 }
 
 func extractFixtureBundle(base, label string) error {
@@ -243,7 +297,7 @@ func run() error {
 		fmt.Println("FIXTURE_VELOPACK_SETUP_PAYLOAD_MATCH_PASS")
 		return nil
 	}
-	if scenario != "healthy" && scenario != "unhealthy" && scenario != "crash" {
+	if scenario != "healthy" && scenario != "unhealthy" && scenario != "wrong-receipt" && scenario != "crash" {
 		return errors.New("invalid scenario")
 	}
 	original, err := os.ReadFile(filepath.Join(base, "data", "identity.txt"))
@@ -253,6 +307,11 @@ func run() error {
 	path := filepath.Join(base, "journal-"+scenario)
 	f := fixture{base: base, scenario: scenario, journal: path, original: original, newPackage: newPackage}
 	defer f.releaseLease()
+	defer func() {
+		if f.receipt != nil {
+			f.receipt.Abort()
+		}
+	}()
 	if action == "recover" && scenario == "crash" {
 		err = installtxn.Recover(path, &f)
 		if errors.Is(err, installtxn.ErrRecovered) && errors.Is(err, installtxn.ErrInterrupted) {
@@ -271,11 +330,15 @@ func run() error {
 		return err
 	}
 	err = installtxn.Install(path, &f)
-	if scenario == "unhealthy" {
-		if !errors.Is(err, installtxn.ErrRecovered) {
-			return fmt.Errorf("unhealthy fixture did not recover: %v", err)
+	if scenario == "unhealthy" || scenario == "wrong-receipt" {
+		if !errors.Is(err, installtxn.ErrRecovered) || !errors.Is(err, startup.ErrInvalidReceipt) {
+			return fmt.Errorf("%s fixture did not recover: %v", scenario, err)
 		}
-		fmt.Println("FIXTURE_VELOPACK_AUTOMATIC_ROLLBACK_DPAPI_PASS")
+		if scenario == "wrong-receipt" {
+			fmt.Println("FIXTURE_VELOPACK_WRONG_RECEIPT_ROLLBACK_PASS")
+		} else {
+			fmt.Println("FIXTURE_VELOPACK_AUTOMATIC_ROLLBACK_DPAPI_PASS")
+		}
 		return nil
 	}
 	if err != nil {
@@ -284,6 +347,13 @@ func run() error {
 	if scenario != "healthy" {
 		return errors.New("crash scenario unexpectedly returned")
 	}
+	if err := f.receipt.Commit(); err != nil {
+		return err
+	}
+	if err := f.receipt.Wait(5 * time.Second); err != nil {
+		return err
+	}
+	fmt.Println("FIXTURE_VELOPACK_STARTUP_RECEIPT_COMMIT_PASS")
 	fmt.Println("FIXTURE_VELOPACK_A_TO_B_DPAPI_PASS")
 	return nil
 }
