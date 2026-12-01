@@ -132,6 +132,12 @@ func (p *downloadProgress) Write(b []byte) (int, error) {
 }
 
 func stage(client *http.Client, root string, release updatefeed.Release) error {
+	verified := filepath.Join(root, release.PackageSHA256+".verified.exe")
+	if _, err := os.Lstat(verified); err == nil {
+		return verifyQuarantinedPackage(verified, release)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	part := filepath.Join(root, release.PackageSHA256+".part")
 	var offset int64
 	if st, err := regular(part); err == nil {
@@ -208,7 +214,7 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 	if err := verifyQuarantinedPackage(quarantine, release); err != nil {
 		return err
 	}
-	return os.Rename(quarantine, filepath.Join(root, release.PackageSHA256+".verified.exe"))
+	return os.Rename(quarantine, verified)
 }
 
 func openReadLocked(path string) (*os.File, error) {

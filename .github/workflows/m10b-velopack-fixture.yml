@@ -1,10 +1,10 @@
 name: M10-B Windows Velopack installation fixture
 on:
   pull_request:
-    paths: ['updater/fixture/**', 'updater/installtxn/**', '.github/workflows/m10b-velopack-fixture.yml']
+    paths: ['updater/fixture/**', 'updater/installtxn/**', 'updater/velopackbundle/**', '.github/workflows/m10b-velopack-fixture.yml']
   push:
     branches: [codex/m10b-client-updates]
-    paths: ['updater/fixture/**', 'updater/installtxn/**', '.github/workflows/m10b-velopack-fixture.yml']
+    paths: ['updater/fixture/**', 'updater/installtxn/**', 'updater/velopackbundle/**', '.github/workflows/m10b-velopack-fixture.yml']
 permissions:
   contents: read
 jobs:

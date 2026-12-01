@@ -4,8 +4,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"chezhi.local/windowsupdater/installtxn"
+	"chezhi.local/windowsupdater/velopackbundle"
 )
 
 type fixture struct {
@@ -21,13 +24,9 @@ type fixture struct {
 }
 
 func (f fixture) updater(label string) error {
-	packages, err := filepath.Glob(filepath.Join(f.base, "release-"+label, "*-full.nupkg"))
-	if err != nil || len(packages) != 1 {
-		return errors.New("fixture package not found")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, filepath.Join(f.base, "installation", "Update.exe"), "apply", "--norestart", "--package", packages[0])
+	c := exec.CommandContext(ctx, filepath.Join(f.base, "installation", "Update.exe"), "apply", "--norestart", "--package", filepath.Join(f.base, "bundle-"+label+".nupkg"))
 	c.Dir = f.base
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr
@@ -71,6 +70,59 @@ func (f fixture) VerifyNew() error {
 func (f fixture) Restore() error   { return f.updater("A") }
 func (f fixture) VerifyOld() error { return f.health("A", false) }
 
+func extractFixtureBundle(base, label string) error {
+	release := filepath.Join(base, "release-"+label)
+	setups, err := filepath.Glob(filepath.Join(release, "*-win-Setup.exe"))
+	if err != nil || len(setups) != 1 {
+		return errors.New("expected one fixture Setup")
+	}
+	packages, err := filepath.Glob(filepath.Join(release, "*-full.nupkg"))
+	if err != nil || len(packages) != 1 {
+		return errors.New("expected one fixture full package")
+	}
+	setup, err := os.Open(setups[0])
+	if err != nil {
+		return err
+	}
+	defer setup.Close()
+	info, err := setup.Stat()
+	if err != nil {
+		return err
+	}
+	payload, err := velopackbundle.Payload(setup, info.Size())
+	if err != nil {
+		return err
+	}
+	if _, err := velopackbundle.Payload(setup, info.Size()-512); err == nil {
+		return errors.New("truncated Setup accepted")
+	}
+	reference, err := os.Open(packages[0])
+	if err != nil {
+		return err
+	}
+	defer reference.Close()
+	referenceHash := sha256.New()
+	if _, err := io.Copy(referenceHash, reference); err != nil {
+		return err
+	}
+	bundleHash := sha256.New()
+	if _, err := io.Copy(bundleHash, payload); err != nil {
+		return err
+	}
+	if !bytes.Equal(referenceHash.Sum(nil), bundleHash.Sum(nil)) {
+		return errors.New("Setup bundle differs from Velopack full package")
+	}
+	if _, err := payload.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	dst, err := os.OpenFile(filepath.Join(base, "bundle-"+label+".nupkg"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, payload)
+	return errors.Join(copyErr, dst.Close())
+}
+
 func run() error {
 	if len(os.Args) != 4 || os.Getenv("GITHUB_ACTIONS") != "true" {
 		return errors.New("driver is for the isolated Windows CI fixture")
@@ -78,6 +130,16 @@ func run() error {
 	base, scenario, action := os.Args[1], os.Args[2], os.Args[3]
 	if !strings.HasPrefix(filepath.Base(base), "CheZhiM10BFixture") {
 		return errors.New("invalid fixture root")
+	}
+	if scenario == "bundle" && action == "extract" {
+		if err := extractFixtureBundle(base, "A"); err != nil {
+			return err
+		}
+		if err := extractFixtureBundle(base, "B"); err != nil {
+			return err
+		}
+		fmt.Println("FIXTURE_VELOPACK_SETUP_PAYLOAD_MATCH_PASS")
+		return nil
 	}
 	if scenario != "healthy" && scenario != "unhealthy" && scenario != "crash" {
 		return errors.New("invalid scenario")

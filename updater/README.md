@@ -28,3 +28,11 @@
 ## M10-B.2 分发候选
 
 客户端读取单个 catalog-envelope.json 对象。catalog 和 signature 字段均为 Base64，分别装载既有规范 JSON 和分离签名。每次发布以单个 R2 对象替换渠道的清单，保留较高序号空发布来撤回。离线签名工具同时输出原分离文件供管理端只读校验。包由按 SHA256 命名的固定路径读取，Worker 不提供写接口，R2 发布身份和对象不可变策略独立管控。发布前安装校验仍需在实际 Velopack 安装交接点完成，暂存状态不构成安装授权。
+
+## 隔离 Windows 安装与授权恢复
+
+独立工作流以 Velopack 1.2.161 打包两个 x64 WinForms 版本。测试从真实的每用户 Setup 安装 A，在临时 HTTPS 服务完成合成卡激活，再调用 Velopack 应用 B。每次启动都通过冻结版原生许可 SDK 验证授权签名，检查 CNG 指纹、已保存卡密和 DPAPI 密文，且启动期间不会再弹出发卡输入框。临时服务只保留一个设备绑定，拒绝其他指纹。
+
+测试分别验证 B 健康时提交事务、B 启动失败时自动恢复 A，以及应用 B 后事务进程退出、由新进程恢复 A。测试使用独立安装目录和许可配置。可用工作流的测试输出核对 `FIXTURE_VELOPACK_*` 和 `FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS`。
+
+测试从本机生成的 Velopack Setup 读取嵌入的全量更新包，检查其 SHA256 与 Velopack 独立输出一致，并拒绝截断的 Setup。事务通过本地 Velopack Update.exe 应用这个全量包。正式客户端的下一道门禁是在原文件句柄保持锁定期间验证 Setup 的 SHA256 和 Authenticode，并将解出的包安全交接给固定安装流程。网络认证会话安全退出，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。

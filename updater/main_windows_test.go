@@ -145,16 +145,29 @@ func TestAuthenticodeChecksSignedSystemFixtureAndRejectsWrongSigner(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture := filepath.Join(t.TempDir(), "signed-system-fixture.exe")
+	root := t.TempDir()
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	fixture := filepath.Join(root, digest+".verified.exe")
 	if err := os.WriteFile(fixture, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	release := updatefeed.Release{Bytes: int64(len(data)), PackageSHA256: fmt.Sprintf("%x", sha256.Sum256(data)), PublisherSHA256: pin}
-	if err := verifyQuarantinedPackage(fixture, release); err != nil {
-		t.Fatal(err)
+	release := updatefeed.Release{Bytes: int64(len(data)), PackageSHA256: digest, PublisherSHA256: pin}
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Fatal("repeated staging attempted a new download")
+		return nil, nil
+	})}
+	if err := stage(client, root, release); err != nil {
+		t.Fatalf("could not reuse staged package: %v", err)
 	}
 	release.PublisherSHA256 = strings.Repeat("0", 64)
-	if err := verifyQuarantinedPackage(fixture, release); err == nil {
-		t.Fatal("wrong signer accepted")
+	if err := stage(client, root, release); err == nil {
+		t.Fatal("staged package with wrong signer accepted")
+	}
+	release.PublisherSHA256 = pin
+	if err := os.WriteFile(fixture, bytes.Repeat([]byte{1}, len(data)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stage(client, root, release); err == nil {
+		t.Fatal("tampered staged package accepted")
 	}
 }

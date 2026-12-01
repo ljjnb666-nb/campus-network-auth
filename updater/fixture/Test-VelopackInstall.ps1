@@ -107,6 +107,7 @@ try {
     $b = Join-Path $base 'release-B'
     $setup = @(Get-ChildItem -LiteralPath $a -File -Filter '*Setup.exe')
     if ($setup.Count -ne 1) { throw 'Expected one installer' }
+    Invoke-Cli $TransactionDriver @($base, 'bundle', 'extract')
     # Unique product id and path keep this fixture independent of real CheZhi.
     Invoke-Installer $setup[0].FullName @('--silent', '--installto', $root)
     Invoke-Fixture 0
