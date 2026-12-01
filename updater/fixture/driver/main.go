@@ -21,12 +21,17 @@ import (
 type fixture struct {
 	base, scenario string
 	original       []byte
+	newPackage     string
 }
 
 func (f fixture) updater(label string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, filepath.Join(f.base, "installation", "Update.exe"), "apply", "--norestart", "--package", filepath.Join(f.base, "bundle-"+label+".nupkg"))
+	pkg := filepath.Join(f.base, "bundle-"+label+".nupkg")
+	if label == "B" && f.newPackage != "" {
+		pkg = f.newPackage
+	}
+	c := exec.CommandContext(ctx, filepath.Join(f.base, "installation", "Update.exe"), "apply", "--norestart", "--package", pkg)
 	c.Dir = f.base
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr
@@ -124,10 +129,18 @@ func extractFixtureBundle(base, label string) error {
 }
 
 func run() error {
-	if len(os.Args) != 4 || os.Getenv("GITHUB_ACTIONS") != "true" {
+	if (len(os.Args) != 4 && len(os.Args) != 5) || os.Getenv("GITHUB_ACTIONS") != "true" {
 		return errors.New("driver is for the isolated Windows CI fixture")
 	}
 	base, scenario, action := os.Args[1], os.Args[2], os.Args[3]
+	var newPackage string
+	if len(os.Args) == 5 {
+		newPackage = os.Args[4]
+		if scenario != "healthy" || action != "install" ||
+			!filepath.IsAbs(newPackage) || !strings.HasSuffix(newPackage, ".nupkg") {
+			return errors.New("invalid signed handoff fixture package")
+		}
+	}
 	if !strings.HasPrefix(filepath.Base(base), "CheZhiM10BFixture") {
 		return errors.New("invalid fixture root")
 	}
@@ -149,7 +162,7 @@ func run() error {
 		return err
 	}
 	path := filepath.Join(base, "journal-"+scenario)
-	f := fixture{base, scenario, original}
+	f := fixture{base: base, scenario: scenario, original: original, newPackage: newPackage}
 	if action == "recover" && scenario == "crash" {
 		err = installtxn.Recover(path, f)
 		if errors.Is(err, installtxn.ErrRecovered) && errors.Is(err, installtxn.ErrInterrupted) {

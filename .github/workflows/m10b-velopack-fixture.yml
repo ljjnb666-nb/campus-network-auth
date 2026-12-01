@@ -1,10 +1,10 @@
 name: M10-B Windows Velopack installation fixture
 on:
   pull_request:
-    paths: ['updater/fixture/**', 'updater/installtxn/**', 'updater/velopackbundle/**', '.github/workflows/m10b-velopack-fixture.yml']
+    paths: ['updater/**', '.github/workflows/m10b-velopack-fixture.yml']
   push:
     branches: [codex/m10b-client-updates]
-    paths: ['updater/fixture/**', 'updater/installtxn/**', 'updater/velopackbundle/**', '.github/workflows/m10b-velopack-fixture.yml']
+    paths: ['updater/**', '.github/workflows/m10b-velopack-fixture.yml']
 permissions:
   contents: read
 jobs:
@@ -84,9 +84,12 @@ jobs:
           if ($entry -notmatch '^[A-Za-z0-9_.-]+\.dll$') { throw 'Unexpected Vpk entrypoint' }
           $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-fixture"
           $driver = "$tools/VelopackFixtureDriver.exe"
+          $handoff = "$tools/SignedHandoffFixture.exe"
           Push-Location updater
           try {
             go build -trimpath -o $driver ./fixture/driver
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            go test -c -trimpath -o $handoff .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally { Pop-Location }
-          & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools
+          & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff

@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)][string] $VelopackAssembly,
     [Parameter(Mandatory)][string] $JsonAssembly,
     [Parameter(Mandatory)][string] $EvidenceRoot,
-    [string] $SdkFixtureBin
+    [string] $SdkFixtureBin,
+    [string] $SignedHandoffFixture
 )
 $ErrorActionPreference = 'Stop'
 $identity = 'CheZhiM10BFixture' + ([Guid]::NewGuid().ToString('N').Substring(0, 12))
@@ -114,7 +115,32 @@ try {
     $original = Read-Health 'A'
     $cipher = (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash
     [IO.File]::WriteAllText((Join-Path $data 'identity.txt'), $original, [Text.Encoding]::ASCII)
-    Invoke-Cli $TransactionDriver @($base, 'healthy', 'install')
+    if ($SignedHandoffFixture) {
+        if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Test signing is restricted to disposable hosted runners' }
+        $signed = Join-Path $base 'handoff-setup.exe'
+        $unsigned = @(Get-ChildItem -LiteralPath $b -File -Filter '*-win-Setup.exe')
+        if ($unsigned.Count -ne 1) { throw 'Expected one candidate Setup' }
+        Copy-Item -LiteralPath $unsigned[0].FullName -Destination $signed
+        $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$identity" -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256
+        try {
+            $certificateFile = Join-Path $base 'handoff-publisher.cer'
+            Export-Certificate -Cert $certificate -FilePath $certificateFile | Out-Null
+            Import-Certificate -FilePath $certificateFile -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+            $signature = Set-AuthenticodeSignature -FilePath $signed -Certificate $certificate -HashAlgorithm SHA256
+            if ($signature.Status -ne 'Valid') { throw "Fixture signing failed with status $($signature.Status)" }
+            $env:CHEZHI_HANDOFF_SETUP = $signed
+            $env:CHEZHI_HANDOFF_PUBLISHER = (Get-FileHash -LiteralPath $certificateFile).Hash.ToLowerInvariant()
+            $env:CHEZHI_HANDOFF_REFERENCE = Get-FullPackage $b
+            $env:CHEZHI_HANDOFF_BASE = $base
+            $env:CHEZHI_HANDOFF_DRIVER = $TransactionDriver
+            Invoke-Cli $SignedHandoffFixture @('-test.run', '^TestSignedVelopackInstallHandoff$', '-test.v')
+        } finally {
+            Remove-Item -LiteralPath ("Cert:\CurrentUser\Root\" + $certificate.Thumbprint), ("Cert:\CurrentUser\My\" + $certificate.Thumbprint) -ErrorAction SilentlyContinue
+            Remove-Item Env:CHEZHI_HANDOFF_SETUP, Env:CHEZHI_HANDOFF_PUBLISHER, Env:CHEZHI_HANDOFF_REFERENCE, Env:CHEZHI_HANDOFF_BASE, Env:CHEZHI_HANDOFF_DRIVER -ErrorAction SilentlyContinue
+        }
+    } else {
+        Invoke-Cli $TransactionDriver @($base, 'healthy', 'install')
+    }
     $updater = Join-Path $root 'Update.exe'
     Invoke-Installer $updater @('apply', '--norestart', '--package', (Get-FullPackage $a))
     Invoke-Fixture 0
