@@ -1,0 +1,49 @@
+name: M10-B Windows Velopack installation fixture
+on:
+  pull_request:
+    paths: ['updater/fixture/**', '.github/workflows/m10b-velopack-fixture.yml']
+  push:
+    branches: [codex/m10b-client-updates]
+    paths: ['updater/fixture/**', '.github/workflows/m10b-velopack-fixture.yml']
+permissions:
+  contents: read
+jobs:
+  installer-fixture:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download and verify the fixture tools
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tools = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-tools"
+          $runtimeVersion = '10.0.15'
+          $metadata = Invoke-RestMethod 'https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/10.0/releases.json'
+          $release = @($metadata.releases | Where-Object { $_.runtime.version -eq $runtimeVersion })[0]
+          $asset = @($release.runtime.files | Where-Object { $_.name -eq 'dotnet-runtime-win-x64.zip' })[0]
+          if (!$asset -or ([uri]$asset.url).Host -ne 'builds.dotnet.microsoft.com' -or $asset.hash -notmatch '^[0-9a-f]{128}$') {
+            throw 'Invalid runtime metadata'
+          }
+          $runtimeZip = Join-Path $tools.FullName 'runtime.zip'
+          Invoke-WebRequest -Uri $asset.url -OutFile $runtimeZip
+          if ((Get-FileHash -Algorithm SHA512 $runtimeZip).Hash.ToLowerInvariant() -ne $asset.hash) { throw 'Runtime digest mismatch' }
+          Expand-Archive -LiteralPath $runtimeZip -DestinationPath (Join-Path $tools.FullName 'runtime')
+          gh release download 1.2.161 -R velopack/velopack -p 'vpk.1.2.161.nupkg' -D $tools.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = Join-Path $tools.FullName 'vpk.1.2.161.nupkg'
+          if ((Get-FileHash $archive).Hash.ToLowerInvariant() -ne '2b56ce117f803fc70c103cb423bd040e395e40370f6ff6e10818e9ff9c26a323') { throw 'Vpk digest mismatch' }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, (Join-Path $tools.FullName 'vpk'))
+      - name: Install A, apply B and explicitly restore A with DPAPI intact
+        shell: pwsh
+        run: |
+          $tools = "$env:RUNNER_TEMP/m10b-tools"
+          $entryRoot = "$tools/vpk/tools/net10.0/any"
+          [xml] $config = Get-Content -LiteralPath "$entryRoot/DotnetToolSettings.xml" -Raw
+          $entry = $config.DotNetCliTool.Commands.Command.EntryPoint
+          if ($entry -notmatch '^[A-Za-z0-9_.-]+\.dll$') { throw 'Unexpected Vpk entrypoint' }
+          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-fixture"
+          & ./updater/fixture/Test-VelopackInstall.ps1 -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -EvidenceRoot $evidence.FullName

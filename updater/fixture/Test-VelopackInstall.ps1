@@ -1,0 +1,86 @@
+# Isolated fixture only. Never use this script to install or roll back CheZhi.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string] $Dotnet,
+    [Parameter(Mandatory)][string] $Vpk,
+    [Parameter(Mandatory)][string] $EvidenceRoot
+)
+$ErrorActionPreference = 'Stop'
+$identity = 'CheZhiM10BFixture' + ([Guid]::NewGuid().ToString('N').Substring(0, 12))
+$base = (New-Item -ItemType Directory -Path (Join-Path (Resolve-Path -LiteralPath $EvidenceRoot) $identity)).FullName
+$root = Join-Path $base 'installation'
+$data = (New-Item -ItemType Directory -Path (Join-Path $base 'data')).FullName
+$env:CHEZHI_M10B_FIXTURE_DATA = $data
+$env:CHEZHI_M10B_FIXTURE_FAIL_B = '0'
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+
+function Invoke-Cli {
+    param([string] $Binary, [string[]] $Arguments)
+    & $Binary @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "CLI returned $LASTEXITCODE" }
+}
+
+function Invoke-Fixture([int] $Expected) {
+    $path = Join-Path $root 'current\VelopackFixture.exe'
+    $process = Start-Process -FilePath $path -ArgumentList '--m10b-fixture' -PassThru -WindowStyle Hidden
+    try {
+        if (!$process.WaitForExit(15000)) { throw 'Fixture startup timed out' }
+        if ($process.ExitCode -ne $Expected) { throw "Unexpected fixture exit $($process.ExitCode)" }
+    } finally {
+        if (!$process.HasExited) { $process.Kill(); $process.WaitForExit(5000) | Out-Null }
+        $process.Dispose()
+    }
+}
+
+function Read-Health([string] $Version) {
+    $line = [IO.File]::ReadAllText((Join-Path $data 'health.txt'))
+    if (!$line.StartsWith($Version + ':')) { throw 'Wrong version in startup health receipt' }
+    return $line.Substring(2)
+}
+
+function Get-FullPackage([string] $Directory) {
+    $packages = @(Get-ChildItem -LiteralPath $Directory -File -Filter '*-full.nupkg')
+    if ($packages.Count -ne 1) { throw 'Expected one full package' }
+    return $packages[0].FullName
+}
+
+try {
+    foreach ($label in @('A', 'B')) {
+        $build = (New-Item -ItemType Directory -Path (Join-Path $base ("build-" + $label))).FullName
+        $output = Join-Path $base ("release-" + $label)
+        $exe = Join-Path $build 'VelopackFixture.exe'
+        $args = @('/nologo', '/platform:x64', '/target:winexe', "/out:$exe", '/r:System.Windows.Forms.dll', '/r:System.Security.dll')
+        if ($label -eq 'B') { $args += '/define:VERSION_B' }
+        $args += (Join-Path $PSScriptRoot 'VelopackFixture.cs')
+        Invoke-Cli $csc $args
+        $version = if ($label -eq 'A') { '1.0.0' } else { '1.1.0' }
+        Invoke-Cli $Dotnet @($Vpk, 'pack', '--packId', $identity, '--packVersion', $version, '--packDir', $build,
+            '--mainExe', 'VelopackFixture.exe', '--outputDir', $output)
+    }
+    $a = Join-Path $base 'release-A'
+    $b = Join-Path $base 'release-B'
+    $setup = @(Get-ChildItem -LiteralPath $a -File -Filter '*Setup.exe')
+    if ($setup.Count -ne 1) { throw 'Expected one installer' }
+    # Unique product id and path keep this fixture independent of real CheZhi.
+    Invoke-Cli $setup[0].FullName @('--silent', '--installto', $root)
+    Invoke-Fixture 0
+    $original = Read-Health 'A'
+    $cipher = (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash
+    $updater = Join-Path $root 'Update.exe'
+    Invoke-Cli $updater @('apply', '--norestart', '--package', (Get-FullPackage $b))
+    Invoke-Fixture 0
+    if ((Read-Health 'B') -ne $original) { throw 'Upgrade changed DPAPI identity' }
+    Write-Output 'FIXTURE_VELOPACK_A_TO_B_DPAPI_PASS'
+
+    $env:CHEZHI_M10B_FIXTURE_FAIL_B = '1'
+    Invoke-Fixture 21
+    Invoke-Cli $updater @('apply', '--norestart', '--package', (Get-FullPackage $a))
+    Invoke-Fixture 0
+    if ((Read-Health 'A') -ne $original -or (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash -ne $cipher) {
+        throw 'Rollback changed DPAPI identity or ciphertext'
+    }
+    Write-Output 'FIXTURE_VELOPACK_EXPLICIT_ROLLBACK_DPAPI_PASS'
+    Write-Output "FIXTURE_EVIDENCE $base"
+} finally {
+    Remove-Item Env:CHEZHI_M10B_FIXTURE_DATA, Env:CHEZHI_M10B_FIXTURE_FAIL_B -ErrorAction SilentlyContinue
+}

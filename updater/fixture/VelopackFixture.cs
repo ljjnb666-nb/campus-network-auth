@@ -1,0 +1,39 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows.Forms;
+
+internal static class VelopackFixture
+{
+#if VERSION_B
+    private const string Version = "B";
+#else
+    private const string Version = "A";
+#endif
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        // Installer hooks must never initialize fixture user data.
+        if (args.Length != 1 || args[0] != "--m10b-fixture") return 0;
+        string root = Environment.GetEnvironmentVariable("CHEZHI_M10B_FIXTURE_DATA");
+        if (String.IsNullOrEmpty(root) || !Directory.Exists(root)) return 10;
+        if (Version == "B" && Environment.GetEnvironmentVariable("CHEZHI_M10B_FIXTURE_FAIL_B") == "1") return 21;
+        using (var window = new Form()) {
+            var state = Path.Combine(root, "fixture.dpapi");
+            if (Version == "A" && !File.Exists(state)) {
+                var random = new byte[32];
+                using (var generator = RandomNumberGenerator.Create()) generator.GetBytes(random);
+                File.WriteAllBytes(state, ProtectedData.Protect(random, null, DataProtectionScope.CurrentUser));
+            }
+            var identity = ProtectedData.Unprotect(File.ReadAllBytes(state), null, DataProtectionScope.CurrentUser);
+            if (identity.Length != 32) return 11;
+            using (var hash = SHA256.Create()) {
+                string fingerprint = Convert.ToBase64String(hash.ComputeHash(identity));
+                File.WriteAllText(Path.Combine(root, "health.txt"), Version + ":" + fingerprint, Encoding.ASCII);
+            }
+            return 0;
+        }
+    }
+}
