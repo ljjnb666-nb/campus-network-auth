@@ -155,9 +155,10 @@ func (f *fixture) VerifyNew() error {
 		return err
 	}
 	fmt.Println("FIXTURE_VELOPACK_CANDIDATE_FILES_MATCH_PASS")
-	target := filepath.Join(f.base, "data", "health.txt")
-	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-		return err
+	for _, name := range []string{"health.txt", "committed.txt"} {
+		if err := os.Remove(filepath.Join(f.base, "data", name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	env := append(os.Environ(), "CHEZHI_M10B_FIXTURE_FAIL_B=0")
 	if f.scenario == "unhealthy" {
@@ -178,11 +179,22 @@ func (f *fixture) VerifyNew() error {
 		return err
 	}
 	f.receipt = receipt
+	if f.scenario == "crash-after-receipt" {
+		os.Exit(74)
+	}
 	return nil
 }
 func (f *fixture) Restore() error {
-	if err := f.holdLease(); err != nil {
-		return err
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := f.holdLease()
+		if err == nil {
+			break
+		}
+		if f.scenario != "crash-after-receipt" || !errors.Is(err, wintransaction.ErrDesktopBusy) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	defer f.releaseLease()
 	old, err := installtxn.OpenRollback(f.journal, os.Open)
@@ -297,7 +309,8 @@ func run() error {
 		fmt.Println("FIXTURE_VELOPACK_SETUP_PAYLOAD_MATCH_PASS")
 		return nil
 	}
-	if scenario != "healthy" && scenario != "unhealthy" && scenario != "wrong-receipt" && scenario != "crash" {
+	if scenario != "healthy" && scenario != "unhealthy" && scenario != "wrong-receipt" &&
+		scenario != "crash" && scenario != "crash-after-receipt" {
 		return errors.New("invalid scenario")
 	}
 	original, err := os.ReadFile(filepath.Join(base, "data", "identity.txt"))
@@ -312,10 +325,17 @@ func run() error {
 			f.receipt.Abort()
 		}
 	}()
-	if action == "recover" && scenario == "crash" {
+	if action == "recover" && (scenario == "crash" || scenario == "crash-after-receipt") {
 		err = installtxn.Recover(path, &f)
 		if errors.Is(err, installtxn.ErrRecovered) && errors.Is(err, installtxn.ErrInterrupted) {
-			fmt.Println("FIXTURE_VELOPACK_INTERRUPTED_PROCESS_RESTORED_PASS")
+			if scenario == "crash-after-receipt" {
+				if _, err := os.Lstat(filepath.Join(base, "data", "committed.txt")); !errors.Is(err, os.ErrNotExist) {
+					return errors.New("candidate passed commit gate after transaction process loss")
+				}
+				fmt.Println("FIXTURE_VELOPACK_LOST_RECEIPT_PARENT_ROLLBACK_PASS")
+			} else {
+				fmt.Println("FIXTURE_VELOPACK_INTERRUPTED_PROCESS_RESTORED_PASS")
+			}
 			return nil
 		}
 		return fmt.Errorf("interrupted fixture did not recover: %v", err)
@@ -352,6 +372,10 @@ func run() error {
 	}
 	if err := f.receipt.Wait(5 * time.Second); err != nil {
 		return err
+	}
+	committed, err := os.ReadFile(filepath.Join(base, "data", "committed.txt"))
+	if err != nil || string(committed) != "B" {
+		return errors.New("candidate did not receive its commit acknowledgment")
 	}
 	fmt.Println("FIXTURE_VELOPACK_STARTUP_RECEIPT_COMMIT_PASS")
 	fmt.Println("FIXTURE_VELOPACK_A_TO_B_DPAPI_PASS")

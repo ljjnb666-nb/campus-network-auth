@@ -87,6 +87,7 @@ try {
         if ($label -eq 'B') { $defines += 'VERSION_B' }
         $args += (Join-Path $PSScriptRoot 'VelopackFixture.cs')
         $args += (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\DesktopUpdateHealth.cs')).Path
+        $args += (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\DesktopUpdateLease.cs')).Path
         if ($SdkFixtureBin) {
             $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
             $defines += @('LICENSE_UPGRADE_FIXTURE', 'CHEZHI_LICENSED', 'CHEZHI_LICENSE_UI_TEST', 'CHEZHI_SDK_TEST', 'CHEZHI_CARD_TEST')
@@ -156,6 +157,9 @@ try {
     & $TransactionDriver $base 'crash' 'install'
     if ($LASTEXITCODE -ne 73) { throw 'Expected intentional transaction process exit' }
     Invoke-Cli $TransactionDriver @($base, 'crash', 'recover')
+    & $TransactionDriver $base 'crash-after-receipt' 'install'
+    if ($LASTEXITCODE -ne 74) { throw 'Expected intentional exit after startup receipt' }
+    Invoke-Cli $TransactionDriver @($base, 'crash-after-receipt', 'recover')
     if ((Read-Health 'A') -ne $original -or (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash -ne $cipher) {
         throw 'Rollback changed DPAPI identity or ciphertext'
     }

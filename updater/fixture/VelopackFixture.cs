@@ -43,9 +43,14 @@ internal static class VelopackFixture
             }
             if (nonce != null)
             {
-                var handle = window.Handle;
-                if (!DesktopUpdateHealth.WaitForCommit(Version == "A" ? "1.0.0" : "1.1.0", nonce))
-                    return 22;
+                using (var lease = DesktopUpdateLease.TryAcquire(Path.Combine(Directory.GetParent(root).FullName, "CheZhi.Update.Transactions")))
+                {
+                    if (lease == null) return 23;
+                    var handle = window.Handle;
+                    if (!DesktopUpdateHealth.WaitForCommit(Version == "A" ? "1.0.0" : "1.1.0", nonce))
+                        return 22;
+                    File.WriteAllText(Path.Combine(root, "committed.txt"), Version, Encoding.ASCII);
+                }
             }
             return 0;
         }
