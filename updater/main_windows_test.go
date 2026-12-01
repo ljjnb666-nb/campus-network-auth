@@ -83,14 +83,12 @@ func TestFetchCatalogRejectsFirstInstallBelowFloor(t *testing.T) {
 	}
 	sig := ed25519.Sign(secret, raw)
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		var body []byte
-		switch req.URL.Path {
-		case "/internal/catalog.json":
-			body = raw
-		case "/internal/catalog.sig":
-			body = sig
-		default:
+		if req.URL.Path != "/internal/catalog-envelope.json" {
 			t.Fatal("unexpected update route")
+		}
+		body, err := json.Marshal(map[string][]byte{"catalog": raw, "signature": sig})
+		if err != nil {
+			t.Fatal(err)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
 	})}

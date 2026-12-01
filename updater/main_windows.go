@@ -226,15 +226,18 @@ func publisher(path, expected string) error {
 }
 
 func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
-	raw, err := get(client, "/"+channel+"/catalog.json", updatefeed.MaxFeed)
+	body, err := get(client, "/"+channel+"/catalog-envelope.json", 48*1024)
 	if err != nil {
 		return updatefeed.Catalog{}, checkpoint, err
 	}
-	sig, err := get(client, "/"+channel+"/catalog.sig", ed25519.SignatureSize)
-	if err != nil {
-		return updatefeed.Catalog{}, checkpoint, err
+	var envelope struct {
+		Catalog   []byte `json:"catalog"`
+		Signature []byte `json:"signature"`
 	}
-	catalog, next, err := updatefeed.Accept(raw, sig, keys, channel, checkpoint, now)
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return updatefeed.Catalog{}, checkpoint, errors.New("invalid catalog envelope")
+	}
+	catalog, next, err := updatefeed.Accept(envelope.Catalog, envelope.Signature, keys, channel, checkpoint, now)
 	if err != nil {
 		return updatefeed.Catalog{}, checkpoint, err
 	}
