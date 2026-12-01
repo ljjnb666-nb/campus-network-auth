@@ -26,6 +26,17 @@ function Invoke-Cli {
     if ($LASTEXITCODE -ne 0) { throw "CLI returned $LASTEXITCODE" }
 }
 
+function Invoke-WorkerAssay([string] $Phase) {
+    if (!$workerFixtureRunner) { return }
+    $env:CHEZHI_TEST_TRANSACTION_FIXTURE = $base
+    $env:CHEZHI_TEST_WORKER_PHASE = $Phase
+    try {
+        Invoke-Cli $workerFixtureRunner @('-test.run', '^TestInstalledWorkerSelfUpgrade$', '-test.v')
+    } finally {
+        Remove-Item Env:CHEZHI_TEST_TRANSACTION_FIXTURE, Env:CHEZHI_TEST_WORKER_PHASE -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-Installer {
     param([string] $Binary, [string[]] $Arguments)
     $info = [Diagnostics.ProcessStartInfo]::new()
@@ -79,6 +90,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $data 'sdk-hash.txt'), (Get-FileHash $sdkDll).Hash)
         [IO.File]::WriteAllText((Join-Path $data 'profile-id.txt'), [Guid]::NewGuid().ToString('D'))
     }
+    $workerFixtureRunner = if ($SignedHandoffFixture) { $SignedHandoffFixture } else { $TransactionEntryFixture }
     foreach ($label in @('A', 'B')) {
         $build = (New-Item -ItemType Directory -Path (Join-Path $base ("build-" + $label))).FullName
         $output = Join-Path $base ("release-" + $label)
@@ -103,16 +115,34 @@ try {
         if ($defines.Count) { $args += ('/define:' + ($defines -join ',')) }
         Invoke-Cli $csc $args
         Copy-Item -LiteralPath $VelopackAssembly, $JsonAssembly -Destination $build
-        $workerFixture = if ($SignedHandoffFixture) { $SignedHandoffFixture } else { $TransactionEntryFixture }
-        if ($workerFixture) {
-            Copy-Item -LiteralPath $workerFixture -Destination (Join-Path $build 'CheZhi.Update.exe')
-        }
         $version = if ($label -eq 'A') { '1.0.0' } else { '1.1.0' }
+        if ($workerFixtureRunner) {
+            $worker = Join-Path $build 'CheZhi.Update.exe'
+            $public = '79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664'
+            $pkg = 'chezhi.local/windowsupdater'
+            $flags = "-X $pkg.currentVersion=$version -X $pkg.minimumSequence=40 -X $pkg.channel=internal -X $pkg.trustedKeys=$public"
+            $priorOS, $priorArch, $priorCgo = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
+            Push-Location (Join-Path $PSScriptRoot '..')
+            try {
+                $env:GOOS = 'windows'
+                $env:GOARCH = 'amd64'
+                $env:CGO_ENABLED = '0'
+                Invoke-Cli 'go' @('test', '-c', '-trimpath', "-ldflags=$flags", '-o', $worker, '.')
+            } finally {
+                $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $priorOS, $priorArch, $priorCgo
+                Pop-Location
+            }
+        }
         Invoke-Cli $Dotnet @($Vpk, 'pack', '--packId', $identity, '--packVersion', $version, '--packDir', $build,
             '--mainExe', 'VelopackFixture.exe', '--runtime', 'win-x64', '--outputDir', $output)
     }
     $a = Join-Path $base 'release-A'
     $b = Join-Path $base 'release-B'
+    if ($workerFixtureRunner) {
+        $workerA = (Get-FileHash -LiteralPath (Join-Path $base 'build-A\CheZhi.Update.exe')).Hash
+        $workerB = (Get-FileHash -LiteralPath (Join-Path $base 'build-B\CheZhi.Update.exe')).Hash
+        if ($workerA -eq $workerB) { throw 'Expected distinct embedded updater builds' }
+    }
     $setup = @(Get-ChildItem -LiteralPath $a -File -Filter '*Setup.exe')
     if ($setup.Count -ne 1) { throw 'Expected one installer' }
     Invoke-Cli $TransactionDriver @($base, 'bundle', 'extract')
@@ -122,6 +152,7 @@ try {
     $original = Read-Health 'A'
     $cipher = (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash
     [IO.File]::WriteAllText((Join-Path $data 'identity.txt'), $original, [Text.Encoding]::ASCII)
+    Invoke-WorkerAssay 'installed'
     if ($SignedHandoffFixture) {
         if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Test signing is restricted to disposable hosted runners' }
         $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -160,6 +191,7 @@ try {
     } else {
         Invoke-Cli $TransactionDriver @($base, 'healthy', 'install')
     }
+    Invoke-WorkerAssay 'upgraded'
     $updater = Join-Path $root 'Update.exe'
     Invoke-Installer $updater @('apply', '--norestart', '--package', (Get-FullPackage $a))
     Invoke-Fixture 0
@@ -188,6 +220,7 @@ try {
     if ((Read-Health 'A') -ne $original -or (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash -ne $cipher) {
         throw 'Rollback changed DPAPI identity or ciphertext'
     }
+    Invoke-WorkerAssay 'restored'
     if ($SdkFixtureBin) { Write-Output "FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS" }
     Write-Output "FIXTURE_EVIDENCE $base"
 } finally {

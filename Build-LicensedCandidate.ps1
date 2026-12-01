@@ -47,6 +47,25 @@ function Copy-PinnedAssembly([string]$InputPath, [string]$Destination, [string]$
     Copy-Item -LiteralPath $item.FullName -Destination $Destination
     if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash -ne $Sha256) { throw 'Unexpected runtime assembly digest' }
 }
+function Assert-X64UpdateHelper([string]$Path) {
+    $peReader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        if ($peReader.BaseStream.Length -lt 128 -or $peReader.ReadUInt16() -ne 0x5a4d) {
+            throw 'Update helper must be a Windows x64 executable'
+        }
+        $peReader.BaseStream.Position = 0x3c
+        $header = $peReader.ReadUInt32()
+        if ($header -lt 64 -or $header -gt $peReader.BaseStream.Length - 26) {
+            throw 'Invalid update helper PE header'
+        }
+        $peReader.BaseStream.Position = $header
+        if ($peReader.ReadUInt32() -ne 0x00004550 -or $peReader.ReadUInt16() -ne 0x8664) {
+            throw 'Update helper must be a Windows x64 executable'
+        }
+        $peReader.BaseStream.Position = [long]$header + 24
+        if ($peReader.ReadUInt16() -ne 0x020b) { throw 'Expected a PE32+ update helper' }
+    } finally { $peReader.Dispose() }
+}
 $out=Join-Path $PSScriptRoot ('build-licensed-candidate-'+[Guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $out)
 try {
@@ -83,6 +102,7 @@ internal static class CandidateTrust {
         $helperTarget=Join-Path $out 'CheZhi.Update.exe'
         Copy-Item -LiteralPath $helperSource.FullName -Destination $helperTarget
         if ((Get-FileHash -LiteralPath $helperTarget -Algorithm SHA256).Hash -ne $UpdateHelperSha256) { throw 'Unknown update helper digest' }
+        Assert-X64UpdateHelper $helperTarget
         $updateStamp=Join-Path $out 'UpdateBuildInfo.cs'
         "internal static class UpdateBuildInfo { internal const string Version = ""$UpdateVersion""; internal const string HelperHash = ""$UpdateHelperSha256""; }" |
             Set-Content -LiteralPath $updateStamp -Encoding UTF8

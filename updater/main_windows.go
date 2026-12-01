@@ -106,6 +106,33 @@ func saveCheckpoint(path string, state updatefeed.Checkpoint) error {
 	return os.Rename(f.Name(), path)
 }
 
+// catalogSession keeps the checkpoint outside the replaceable application
+// directory. An updater from any installed version resumes the same sequence.
+func catalogSession(root string, client *http.Client, keys []ed25519.PublicKey, name string, floor uint64) (func() (updatefeed.Catalog, error), error) {
+	path := filepath.Join(root, "checkpoint.json")
+	var checkpoint updatefeed.Checkpoint
+	if f, err := wintransaction.OpenReadLocked(path); err == nil {
+		body, err := readLimited(f, 2048)
+		f.Close()
+		if err != nil || json.Unmarshal(body, &checkpoint) != nil {
+			return nil, errors.New("invalid update checkpoint")
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	return func() (updatefeed.Catalog, error) {
+		catalog, next, err := fetchCatalog(client, keys, name, checkpoint, floor, time.Now())
+		if err != nil {
+			return updatefeed.Catalog{}, err
+		}
+		if err := saveCheckpoint(path, next); err != nil {
+			return updatefeed.Catalog{}, err
+		}
+		checkpoint = next
+		return catalog, nil
+	}, nil
+}
+
 type downloadProgress struct {
 	downloaded, total, transferred int64
 	started, reported              time.Time
@@ -351,23 +378,9 @@ func run(operation, approved string, desktopPID uint32) error {
 	default:
 		return errors.New("use check, stage <offer_sha256>, or install <offer_sha256>")
 	}
-	if channel != "stable" && channel != "internal" {
-		return errors.New("unsupported update channel")
-	}
-	if _, err := updatefeed.IsNewer(currentVersion, currentVersion); err != nil {
-		return errors.New("updater has no build-time version")
-	}
-	floor, err := strconv.ParseUint(minimumSequence, 10, 64)
-	if err != nil || floor == 0 {
-		return errors.New("updater has no trusted sequence floor")
-	}
-	var keys []ed25519.PublicKey
-	for _, value := range strings.Split(trustedKeys, ",") {
-		key, err := hex.DecodeString(value)
-		if err != nil || len(key) != ed25519.PublicKeySize {
-			return errors.New("updater has no trusted release key")
-		}
-		keys = append(keys, key)
+	floor, keys, err := releaseTrust()
+	if err != nil {
+		return err
 	}
 	releaseLock, err := mutex()
 	if err != nil {
@@ -392,29 +405,37 @@ func run(operation, approved string, desktopPID uint32) error {
 		return err
 	}
 	defer closeDirectories()
-	path := filepath.Join(root, "checkpoint.json")
-	var checkpoint updatefeed.Checkpoint
-	if f, err := wintransaction.OpenReadLocked(path); err == nil {
-		body, err := readLimited(f, 2048)
-		f.Close()
-		if err != nil || json.Unmarshal(body, &checkpoint) != nil {
-			return errors.New("invalid update checkpoint")
-		}
-	} else if !os.IsNotExist(err) {
+	client := &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	refresh, err := catalogSession(root, client, keys, channel, floor)
+	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	refresh := func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalog(client, keys, channel, checkpoint, floor, time.Now())
-		if err != nil {
-			return updatefeed.Catalog{}, err
-		}
-		if err := saveCheckpoint(path, next); err != nil {
-			return updatefeed.Catalog{}, err
-		}
-		checkpoint = next
-		return catalog, nil
+	return executeUpdate(operation, approved, desktopPID, root, client, refresh)
+}
+
+func releaseTrust() (uint64, []ed25519.PublicKey, error) {
+	if channel != "stable" && channel != "internal" {
+		return 0, nil, errors.New("unsupported update channel")
 	}
+	if _, err := updatefeed.IsNewer(currentVersion, currentVersion); err != nil {
+		return 0, nil, errors.New("updater has no build-time version")
+	}
+	floor, err := strconv.ParseUint(minimumSequence, 10, 64)
+	if err != nil || floor == 0 {
+		return 0, nil, errors.New("updater has no trusted sequence floor")
+	}
+	var keys []ed25519.PublicKey
+	for _, value := range strings.Split(trustedKeys, ",") {
+		key, err := hex.DecodeString(value)
+		if err != nil || len(key) != ed25519.PublicKeySize {
+			return 0, nil, errors.New("updater has no trusted release key")
+		}
+		keys = append(keys, key)
+	}
+	return floor, keys, nil
+}
+
+func executeUpdate(operation, approved string, desktopPID uint32, root string, client *http.Client, refresh func() (updatefeed.Catalog, error)) error {
 	catalog, err := refresh()
 	if err != nil {
 		return err

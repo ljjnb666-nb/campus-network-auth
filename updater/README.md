@@ -57,6 +57,8 @@ Windows 安装适配器由真实 Velopack 隔离流程调用。它固定安装�
 
 中断后启动桌面会检查唯一待恢复事务。桌面发现中断时从用户私有目录交接给原更新工作进程。该进程核验事务记录和回滚包中的原更新程序，再使用经过校验的 Velopack 恢复并启动旧版。恢复无需联网。桌面程序无法打开时，可以从本机非管理员 PowerShell 运行 `& "$env:LOCALAPPDATA\CheZhi.Update.Transactions\worker\CheZhi.Update.exe" recover`。文件校验失败、存在多个待恢复事务或恢复引擎无法启动时，流程停止并保留证据。隔离验收标记为 `FIXTURE_OFFLINE_RECOVERY_WORKER_PIN_PASS` 和 `FIXTURE_OFFLINE_RECOVERY_REOPENED_A_PASS`。
 
+更新工作进程要求 Windows amd64，候选打包会同时核验其 SHA256 与 PE 架构。隔离流程给 A 和 B 装入不同版本的 x64 更新程序，使用只存在于测试构建中的信任材料。每个阶段从实际安装目录启动对应程序，经回环 HTTPS 验证签名清单，并在安装目录之外反复读取同一检查点。新版拒绝低序号、同序号不同内容及不可信签名。新版接受撤回后，回滚的旧版仍拒绝撤回前的清单。证据标记为 `FIXTURE_SIGNED_WORKER_REPLAY_STATE_INSTALLED_PASS`、`FIXTURE_SIGNED_WORKER_REPLAY_STATE_UPGRADED_PASS` 和 `FIXTURE_SIGNED_WORKER_REPLAY_STATE_RESTORED_PASS`。
+
 正式客户端的安装确认和正常退出流程、生产安装目录 ACL、认证会话保护，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。
 
 许可桌面候选的构建可额外传入 `-VelopackAssemblyPath` 和 `-NewtonsoftAssemblyPath`，并同时提供已核验的更新辅助程序、SHA256 和版本。构建核对指定两份程序集的固定 SHA256，调用 Velopack 启动钩子时禁用自动应用待更新包。普通启动和安装钩子由同一入口处理，原许可检查与更新清单验证继续使用已配置的信任材料。

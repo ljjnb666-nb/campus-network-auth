@@ -125,8 +125,8 @@ func TestOfflineRestoreReopensRetainedDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := filepath.Join(base, "journal-crash")
-	worker, err := os.Executable()
-	if err != nil || verifyRecoveryWorker(journal, worker, tx.old) != nil {
+	worker := filepath.Join(base, "build-A", workerExe)
+	if err := verifyRecoveryWorker(journal, worker, tx.old); err != nil {
 		t.Fatal("retained rollback package did not authorize the recovery worker")
 	}
 	wrong := filepath.Join(t.TempDir(), "CheZhi.Update.exe")
