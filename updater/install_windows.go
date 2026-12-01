@@ -160,6 +160,74 @@ func checkDetachedWorker(state, root string) error {
 	return nil
 }
 
+func awaitDesktopExit(pid uint32, input *os.File, output *os.File) error {
+	if installProduct != desktopProduct || pid == 0 || pid == uint32(os.Getpid()) ||
+		currentVersion == "" || trustedKeys == "" || minimumSequence == "" {
+		return errors.New("install handoff requires a configured desktop updater")
+	}
+	for _, pipe := range []*os.File{input, output} {
+		kind, err := windows.GetFileType(windows.Handle(pipe.Fd()))
+		if err != nil || kind != windows.FILE_TYPE_PIPE {
+			return errors.New("install handoff requires redirected desktop pipes")
+		}
+	}
+	var ownerSession, workerSession uint32
+	if windows.ProcessIdToSessionId(pid, &ownerSession) != nil ||
+		windows.ProcessIdToSessionId(uint32(os.Getpid()), &workerSession) != nil || ownerSession != workerSession {
+		return errors.New("desktop is outside the update worker session")
+	}
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
+	local, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return err
+	}
+	root, state := filepath.Join(local, desktopProduct), filepath.Join(local, wintransaction.RootName)
+	path := make([]uint16, 32768)
+	size := uint32(len(path))
+	err = windows.QueryFullProcessImageName(handle, 0, &path[0], &size)
+	if err != nil || !strings.EqualFold(windows.UTF16ToString(path[:size]), filepath.Join(root, "current", desktopExe)) {
+		return errors.New("unexpected desktop executable for installation handoff")
+	}
+	if err := checkDetachedWorker(state, root); err != nil {
+		return err
+	}
+	return waitForApprovedExit(handle, input, output, 30*time.Second)
+}
+
+func waitForApprovedExit(handle windows.Handle, input io.Reader, output io.Writer, timeout time.Duration) error {
+	var err error
+	if _, err = io.WriteString(output, "READY\n"); err != nil {
+		return err
+	}
+	approved := make(chan bool, 1)
+	go func() {
+		var command [6]byte
+		_, err := io.ReadFull(input, command[:])
+		approved <- err == nil && string(command[:]) == "exit\r\n"
+	}()
+	select {
+	case ok := <-approved:
+		if !ok {
+			return errors.New("desktop did not approve the installation")
+		}
+	case <-time.After(timeout):
+		return errors.New("desktop installation approval timed out")
+	}
+	status, err := windows.WaitForSingleObject(handle, uint32(timeout.Milliseconds()))
+	if err != nil || status != windows.WAIT_OBJECT_0 {
+		return errors.New("desktop did not exit normally within the maintenance window")
+	}
+	var code uint32
+	if err := windows.GetExitCodeProcess(handle, &code); err != nil || code != 0 {
+		return errors.New("desktop exited without successful shutdown")
+	}
+	return nil
+}
+
 func awaitingRecovery(state string) (bool, error) {
 	entries, err := os.ReadDir(state)
 	if err != nil {
@@ -184,7 +252,7 @@ func awaitingRecovery(state string) (bool, error) {
 	return false, nil
 }
 
-func installStaged(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error)) error {
+func installStaged(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), desktopPID uint32) error {
 	if installProduct != desktopProduct {
 		return errors.New("this build does not enable desktop installation")
 	}
@@ -216,18 +284,21 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 		old:       velopackbundle.Identity{ID: desktopProduct, MainExe: desktopExe, Version: currentVersion},
 		candidate: velopackbundle.Identity{ID: desktopProduct, MainExe: desktopExe, Version: release.Version}}
 	tx.authorize = func() error { return revalidateInstallOffer(cache, release, refresh) }
-	if err := tx.lock(); err != nil {
-		return err
-	}
-	defer tx.unlock()
 	if err := checkDetachedWorker(state, root); err != nil {
 		return err
 	}
-	if pending, err := awaitingRecovery(state); err != nil || pending {
-		return errors.Join(errors.New("pending or invalid desktop transaction requires recovery"), err)
-	}
 
 	return withInstallPayload(cache, release, tx.candidate, refresh, func(payload string) error {
+		if err := awaitDesktopExit(desktopPID, os.Stdin, os.Stdout); err != nil {
+			return err
+		}
+		if err := tx.lock(); err != nil {
+			return err
+		}
+		defer tx.unlock()
+		if pending, err := awaitingRecovery(state); err != nil || pending {
+			return errors.Join(errors.New("pending or invalid desktop transaction requires recovery"), err)
+		}
 		return tx.install(payload)
 	})
 }

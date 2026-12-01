@@ -1,0 +1,115 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+internal sealed class DesktopInstallHandoff : IDisposable
+{
+    private const string Helper = "CheZhi.Update.exe";
+    private readonly Process worker;
+    private bool approved;
+
+    private DesktopInstallHandoff(Process worker) { this.worker = worker; }
+
+    internal static bool IsInstalled()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return !String.IsNullOrEmpty(local) && String.Equals(
+            AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar),
+            Path.Combine(local, "CheZhiCampus", "current"), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static async Task<DesktopInstallHandoff> PrepareAsync(string offer)
+    {
+        if (!IsInstalled() || offer == null || !Regex.IsMatch(offer, @"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant))
+            throw new IOException("Installation requires an approved installed product offer.");
+        var desktop = Process.GetCurrentProcess();
+        int pid;
+        using (desktop) pid = desktop.Id;
+        var worker = await Task.Run(() => Start(offer, pid)).ConfigureAwait(false);
+        var handoff = new DesktopInstallHandoff(worker);
+        try
+        {
+            var response = new char[6];
+            var read = worker.StandardOutput.ReadBlockAsync(response, 0, response.Length);
+            if (await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false) != read ||
+                await read.ConfigureAwait(false) != response.Length || new String(response) != "READY\n")
+                throw new IOException("Update worker did not accept the handoff.");
+            return handoff;
+        }
+        catch
+        {
+            handoff.Dispose();
+            throw;
+        }
+    }
+
+    private static Process Start(string offer, int pid)
+    {
+        string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Helper);
+        string directory = DesktopUpdateLease.PrepareWorkerDirectory();
+        string path = Path.Combine(directory, Helper);
+        string temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+        if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Unexpected updater link.");
+        try
+        {
+            using (var image = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Verify(image);
+                image.Position = 0;
+                using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    image.CopyTo(output);
+                    output.Flush(true);
+                }
+            }
+            if (File.Exists(path))
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Unexpected worker link.");
+                File.Replace(temp, path, null);
+            }
+            else File.Move(temp, path);
+            using (var image = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Verify(image);
+                return Process.Start(new ProcessStartInfo(path, "install " + offer + " " +
+                    pid.ToString(System.Globalization.CultureInfo.InvariantCulture)) {
+                    WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardInput = true, RedirectStandardOutput = true,
+                });
+            }
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    private static void Verify(FileStream image)
+    {
+        if (image.Length < 1 || image.Length > 128L * 1024 * 1024) throw new IOException("Invalid update helper size.");
+        using (var hash = SHA256.Create())
+        {
+            string actual = BitConverter.ToString(hash.ComputeHash(image)).Replace("-", "");
+            if (!String.Equals(actual, UpdateBuildInfo.HelperHash, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Update helper integrity check failed.");
+        }
+    }
+
+    internal void ApproveExit()
+    {
+        if (approved) throw new InvalidOperationException("Handoff already approved.");
+        // Explicit approval is written only once, just before the UI exits.
+        var command = System.Text.Encoding.ASCII.GetBytes("exit\r\n");
+        worker.StandardInput.BaseStream.Write(command, 0, command.Length);
+        worker.StandardInput.BaseStream.Flush();
+        approved = true;
+    }
+
+    public void Dispose()
+    {
+        try { worker.StandardInput.Close(); }
+        catch (IOException) { }
+        finally { worker.Dispose(); }
+    }
+}

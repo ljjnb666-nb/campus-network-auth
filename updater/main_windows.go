@@ -334,7 +334,7 @@ func evaluateLocalOffer(catalog updatefeed.Catalog, root, installed string) (upd
 	return updatefeed.EvaluateOffer(catalog, installed, cohort)
 }
 
-func run(operation, approved string) error {
+func run(operation, approved string, desktopPID uint32) error {
 	switch operation {
 	case "check":
 		if approved != "" {
@@ -345,7 +345,7 @@ func run(operation, approved string) error {
 			approved != strings.ToLower(approved) {
 			return errors.New("operation requires the selected offer digest")
 		}
-		if operation == "install" && installProduct != desktopProduct {
+		if operation == "install" && (installProduct != desktopProduct || desktopPID == 0) {
 			return errors.New("this build does not enable desktop installation")
 		}
 	default:
@@ -436,7 +436,7 @@ func run(operation, approved string) error {
 		return nil
 	}
 	if operation == "install" {
-		return installStaged(root, *catalog.Release, refresh)
+		return installStaged(root, *catalog.Release, refresh, desktopPID)
 	}
 	if operation == "stage" {
 		if err := stageSelected(client, root, catalog.Release, approved, refresh); errors.Is(err, errOfferChanged) {
@@ -455,15 +455,25 @@ func run(operation, approved string) error {
 }
 
 func main() {
-	if len(os.Args) < 2 || len(os.Args) > 3 {
-		fmt.Fprintln(os.Stderr, "use check, stage <offer_sha256>, or install <offer_sha256>")
+	if len(os.Args) < 2 || len(os.Args) > 4 || (os.Args[1] == "install") != (len(os.Args) == 4) {
+		fmt.Fprintln(os.Stderr, "use check, stage <offer_sha256>, or the desktop install handoff")
 		os.Exit(2)
 	}
 	var approved string
-	if len(os.Args) == 3 {
+	var desktopPID uint32
+	if len(os.Args) >= 3 {
 		approved = os.Args[2]
 	}
-	if err := run(os.Args[1], approved); err != nil {
+	if len(os.Args) == 4 {
+		pin, digestErr := hex.DecodeString(approved)
+		pid, pidErr := strconv.ParseUint(os.Args[3], 10, 32)
+		if digestErr != nil || len(pin) != sha256.Size || strings.ToLower(approved) != approved || pidErr != nil {
+			fmt.Fprintln(os.Stderr, "invalid desktop install handoff")
+			os.Exit(2)
+		}
+		desktopPID = uint32(pid)
+	}
+	if err := run(os.Args[1], approved, desktopPID); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

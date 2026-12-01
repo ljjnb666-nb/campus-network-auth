@@ -13,7 +13,8 @@ param(
     [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$UpdateHelperSha256,
     [ValidatePattern('^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$')][string]$UpdateVersion,
     [string]$VelopackAssemblyPath = '',
-    [string]$NewtonsoftAssemblyPath = ''
+    [string]$NewtonsoftAssemblyPath = '',
+    [switch]$EnableUpdateInstall
 )
 $ErrorActionPreference='Stop'
 $uri=$null
@@ -99,6 +100,11 @@ internal static class CandidateTrust {
         $sources += Join-Path $PSScriptRoot 'updater/desktop/DesktopUpdateHealth.cs'
         $defines += 'CHEZHI_VELOPACK'
     }
+    if ($EnableUpdateInstall) {
+        if ($defines -notcontains 'CHEZHI_VELOPACK') { throw 'Installation requires the Velopack and signed updater configuration' }
+        $sources += Join-Path $PSScriptRoot 'updater/desktop/DesktopInstallHandoff.cs'
+        $defines += @('CHEZHI_UPDATE_INSTALL', 'CHEZHI_DESKTOP_HANDOFF')
+    }
     $arguments += '/define:'+($defines -join ',')
     & $csc $arguments $refs $sources $trust
     if ($LASTEXITCODE -ne 0) { throw 'Licensed candidate compile failed' }
@@ -108,6 +114,7 @@ internal static class CandidateTrust {
     $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='57369b9097534530db1b018e2ff9adbaa24c6578';sdkSha256=$SdkSha256;coreSha256=$m.Groups[1].Value;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
+    if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'candidate-manifest.json') -Encoding UTF8
     Write-Host "NON-RELEASE candidate: $out"
 } catch {

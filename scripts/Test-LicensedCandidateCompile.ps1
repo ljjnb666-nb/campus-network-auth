@@ -95,7 +95,8 @@ internal static class CandidateTrust {
         $installerCandidate=Join-Path $temp 'installer-compile-only.exe'
         $leaseSource=Join-Path $root 'updater/desktop/DesktopUpdateLease.cs'
         $healthSource=Join-Path $root 'updater/desktop/DesktopUpdateHealth.cs'
-        & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_VELOPACK,CHEZHI_UPDATE_INSTALL "/out:$installerCandidate" "/r:$velo" "/r:$json" $refs $sources $trust $updateSource $previewTrust $leaseSource $healthSource
+        $handoffSource=Join-Path $root 'updater/desktop/DesktopInstallHandoff.cs'
+        & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_VELOPACK,CHEZHI_UPDATE_INSTALL,CHEZHI_DESKTOP_HANDOFF "/out:$installerCandidate" "/r:$velo" "/r:$json" $refs $sources $trust $updateSource $previewTrust $leaseSource $healthSource $handoffSource
         if ($LASTEXITCODE -ne 0) { throw 'Licensed Velopack startup compile failed' }
         Test-DeniedProcessBatch -Binary $installerCandidate -Cases ($negativeCases + @(
             @{arg='--chezhi-update-health abc';code=2;label='malformed startup receipt nonce'},
@@ -105,7 +106,9 @@ internal static class CandidateTrust {
         Write-Host 'PASS licensed candidate Velopack lifecycle hooks and CLI boundary'
     }
     $fixture=Join-Path $temp 'negative-ui-fixture.exe'
-    & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST "/out:$fixture" $refs $sources $trust
+    $handoffFixture=@('updater/desktop/DesktopUpdateLease.cs','updater/desktop/DesktopInstallHandoff.cs') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF "/out:$fixture" $refs $sources $trust $updateSource $previewTrust $handoffFixture
     if ($LASTEXITCODE -ne 0) { throw 'Negative-only licensed UI fixture compile failed' }
     Test-DeniedProcessBatch -Binary $fixture -Cases ($negativeCases+@(
         @{arg='--admin-restore';code=2;label='fixture restore forbidden'},
@@ -119,7 +122,7 @@ internal static class CandidateTrust {
         if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'Licensed UI negative fixture timed out' }
         if ($p.ExitCode -ne 0) { throw "Licensed UI negative fixture failed: $($p.ExitCode)" }
     } finally { $p.Dispose() }
-    Write-Host 'PASS licensed negative-only UI/core admission, cancellation, restore availability, tray and disposal (no service/network changes)'
+    Write-Host 'PASS licensed negative-only UI/core admission, active-session update refusal, cancellation, restore availability, tray and disposal (no service/network changes)'
     # Standalone journal fixture cannot call the production service helper.
     $journalSources=@('ServiceJournal.cs','CredentialStore.cs','licensing/JournalProcessSmoke.cs') | ForEach-Object {(Resolve-Path -LiteralPath (Join-Path $root $_)).Path}
     $journalExe=Join-Path $temp 'journal-process-smoke.exe'

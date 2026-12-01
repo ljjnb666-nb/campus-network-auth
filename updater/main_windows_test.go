@@ -55,13 +55,13 @@ func TestStageResumeRejectsUnsignedPackage(t *testing.T) {
 }
 
 func TestReleaseBuildIsDisabledWithoutPins(t *testing.T) {
-	if err := run("check", ""); err == nil || !strings.Contains(err.Error(), "build-time version") {
+	if err := run("check", "", 0); err == nil || !strings.Contains(err.Error(), "build-time version") {
 		t.Fatalf("missing configuration did not fail closed: %v", err)
 	}
 }
 
 func TestStageRequiresExactSelectedOffer(t *testing.T) {
-	if err := run("stage", ""); err == nil || !strings.Contains(err.Error(), "selected offer") {
+	if err := run("stage", "", 0); err == nil || !strings.Contains(err.Error(), "selected offer") {
 		t.Fatalf("stage without a selected offer: %v", err)
 	}
 	selected := updatefeed.Release{Version: "1.2.0", Notes: "Reviewed", Policy: "normal", PackageSHA256: strings.Repeat("a", 64)}

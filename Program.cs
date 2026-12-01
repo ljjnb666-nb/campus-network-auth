@@ -1364,6 +1364,9 @@ internal static class Program
             if (!denied || corePath != null) return 1;
             using (var window = new MainWindow(dir, true))
             {
+#if CHEZHI_DESKTOP_HANDOFF
+                if (!window.CheckUpdateAdmissionForTest()) return 1;
+#endif
                 window.Show(); Application.DoEvents();
                 if (!window.CheckLicensedBoundaryForTest()) return 1;
                 window.Dispose();
@@ -2067,7 +2070,13 @@ internal static class Program
             trayMenu.Items.Add(new ToolStripSeparator());
 #if CHEZHI_UPDATE_PREVIEW
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
+#if CHEZHI_DESKTOP_HANDOFF
+                using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
+                    DesktopInstallHandoff.IsInstalled() ? (Func<UpdatePanel.Offer, Task<bool>>)PrepareUpdateHandoffAsync : null))
+                    if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate();
+#else
                 using (var updates = new UpdatePanel(null, ObserveReleaseOffer)) updates.ShowDialog(this);
+#endif
             });
 #endif
             trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); exitRequested = true; Close(); });
@@ -4721,8 +4730,96 @@ internal static class Program
         }
 #endif
 
+#if CHEZHI_DESKTOP_HANDOFF
+        private DesktopInstallHandoff updateHandoff;
+
+        private bool IsIdleForUpdate()
+        {
+            if (IsDisposed || Disposing || serviceBusy || connectCheckPending || activeTask != null ||
+                retryTimer.Enabled || stopping || powerSuspended || pendingServiceChild != null ||
+                state.Auth != ConnectionStates.AuthState.Idle) return false;
+            try { return running == null || running.HasExited; }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+
+#if CHEZHI_LICENSED_TEST
+        internal bool CheckUpdateAdmissionForTest()
+        {
+            if (!isSelfTest || !IsIdleForUpdate()) return false;
+            activeTask = new AuthTask("fixture-user", "fixture-only", 1, false);
+            try { if (IsIdleForUpdate()) return false; }
+            finally { activeTask = null; }
+            serviceBusy = true;
+            try { if (IsIdleForUpdate()) return false; }
+            finally { serviceBusy = false; }
+            state.TrySetAuth(ConnectionStates.AuthState.Authenticating, "update fixture");
+            state.TrySetAuth(ConnectionStates.AuthState.Authenticated, "update fixture");
+            bool refused = state.Auth == ConnectionStates.AuthState.Authenticated && !IsIdleForUpdate();
+            state.TrySetAuth(ConnectionStates.AuthState.Idle, "update fixture done");
+            return refused && IsIdleForUpdate();
+        }
+#endif
+
+        private async Task<bool> PrepareUpdateHandoffAsync(UpdatePanel.Offer offer)
+        {
+            if (updateHandoff != null || !IsIdleForUpdate() || exitRequested) return false;
+            DesktopInstallHandoff handoff;
+            try { handoff = await DesktopInstallHandoff.PrepareAsync(offer.offer_sha256); }
+            catch (Exception e)
+            {
+                if (e is IOException || e is InvalidOperationException || e is UnauthorizedAccessException ||
+                    e is System.ComponentModel.Win32Exception || e is System.Security.SecurityException) return false;
+                throw;
+            }
+            if (IsIdleForUpdate() && !exitRequested)
+            {
+                updateHandoff = handoff;
+                return true;
+            }
+            handoff.Dispose();
+            return false;
+        }
+
+        private void CloseForUpdate()
+        {
+            if (updateHandoff == null) return;
+            exitRequested = true;
+            Close();
+        }
+#endif
+
         private void OnClosing(object sender, FormClosingEventArgs e)
         {
+#if CHEZHI_DESKTOP_HANDOFF
+            if (updateHandoff != null)
+            {
+                var handoff = updateHandoff;
+                updateHandoff = null;
+                using (handoff)
+                {
+                    if (e.CloseReason == CloseReason.UserClosing && exitRequested && IsIdleForUpdate())
+                    {
+                        try
+                        {
+                            handoff.ApproveExit();
+                            userStopped = true;
+                            taskGeneration++;
+                            return;
+                        }
+                        catch (IOException) { }
+                        catch (InvalidOperationException) { }
+                    }
+                }
+                if (e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    exitRequested = false;
+                    SetStatus("安装交接已取消。请结束认证或服务操作后重试。", ToneWarn);
+                    return;
+                }
+            }
+#endif
             if (e.CloseReason == CloseReason.UserClosing && !exitRequested)
             {
                 e.Cancel = true;

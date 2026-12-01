@@ -76,6 +76,30 @@ internal static class DesktopUpdateLease
         return NeedsRecovery(Path.Combine(local, RootName));
     }
 
+    internal static string PrepareWorkerDirectory()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (String.IsNullOrEmpty(local)) throw new IOException("Windows LocalAppData is unavailable.");
+        string root = Path.Combine(local, RootName);
+        var user = WindowsIdentity.GetCurrent();
+        using (user)
+        {
+            const InheritanceFlags flags = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            var acl = new DirectorySecurity();
+            Protect(acl, user.User, flags);
+            var directory = new DirectoryInfo(Path.Combine(root, "worker"));
+            for (var parent = directory.Parent; parent != null; parent = parent.Parent)
+                if (!parent.Exists || (parent.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new SecurityException("Unexpected parent of update worker.");
+            Verify(directory.Parent.GetAccessControl(), user.User, flags);
+            directory.Create(acl);
+            directory.Refresh();
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0) throw new SecurityException("Unexpected update worker link.");
+            Verify(directory.GetAccessControl(), user.User, flags);
+            return directory.FullName;
+        }
+    }
+
     internal static bool NeedsRecovery(string root)
     {
         foreach (var path in Directory.EnumerateFileSystemEntries(root, "transaction-*"))

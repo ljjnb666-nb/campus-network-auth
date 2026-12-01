@@ -36,11 +36,20 @@ internal sealed class UpdatePanel : Form
     private CancellationTokenSource operation;
     private Offer selectedOffer;
     private readonly Action<Offer> onOffer;
+#if CHEZHI_DESKTOP_HANDOFF
+    private readonly Button install = new Button();
+    private readonly Func<Offer, Task<bool>> onInstall;
+    private bool preparingInstall;
+#endif
     private static readonly Regex OfferDigest = new Regex(@"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
 
     private sealed class OfferChangedException : IOException { }
 
-    internal UpdatePanel(Offer initial, Action<Offer> onOffer = null)
+    internal UpdatePanel(Offer initial, Action<Offer> onOffer = null
+#if CHEZHI_DESKTOP_HANDOFF
+        , Func<Offer, Task<bool>> onInstall = null
+#endif
+        )
     {
         this.onOffer = onOffer;
         Text = "软件更新";
@@ -68,6 +77,17 @@ internal sealed class UpdatePanel : Form
             button.AutoSize = true;
             actions.Controls.Add(button);
         }
+#if CHEZHI_DESKTOP_HANDOFF
+        this.onInstall = onInstall;
+        install.Text = "退出并安装";
+        install.AutoSize = true;
+        install.Visible = onInstall != null;
+        actions.Controls.Add(install);
+        install.Click += async delegate { await ConfirmInstall(); };
+        FormClosing += delegate(object sender, FormClosingEventArgs e) {
+            if (preparingInstall && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+        };
+#endif
         layout.Controls.Add(actions, 0, 3);
         Controls.Add(layout);
         check.Click += async delegate { await Perform(false); };
@@ -83,6 +103,9 @@ internal sealed class UpdatePanel : Form
         selectedOffer = offer;
         download.Enabled = offer != null;
         cancel.Enabled = false;
+#if CHEZHI_DESKTOP_HANDOFF
+        install.Enabled = false;
+#endif
         if (offer == null) {
             state.Text = "暂无可用更新";
             notes.Clear();
@@ -100,6 +123,9 @@ internal sealed class UpdatePanel : Form
             operation = tokenSource;
             check.Enabled = download.Enabled = false;
             cancel.Enabled = stage;
+#if CHEZHI_DESKTOP_HANDOFF
+            install.Enabled = false;
+#endif
             state.Text = stage ? "正在下载并核验…" : "正在检查…";
             var progress = new Progress<Transfer>(value => {
                 if (!IsDisposed && !tokenSource.IsCancellationRequested)
@@ -111,7 +137,12 @@ internal sealed class UpdatePanel : Form
                 if (IsDisposed) return;
                 SetOffer(offer);
                 if (onOffer != null) onOffer(offer);
-                if (stage && offer != null) state.Text = "已下载并核验版本 " + offer.version;
+                if (stage && offer != null) {
+                    state.Text = "已下载并核验版本 " + offer.version;
+#if CHEZHI_DESKTOP_HANDOFF
+                    install.Enabled = onInstall != null;
+#endif
+                }
             } catch (OfferChangedException) {
                 if (!IsDisposed) {
                     SetOffer(null);
@@ -136,6 +167,32 @@ internal sealed class UpdatePanel : Form
             }
         }
     }
+
+#if CHEZHI_DESKTOP_HANDOFF
+    private async Task ConfirmInstall()
+    {
+        var offer = selectedOffer;
+        if (preparingInstall || operation != null || !install.Enabled || offer == null || onInstall == null) return;
+        if (MessageBox.Show(this, "安装 " + offer.version + " 需要退出澈知科技。请先结束正在使用的认证会话，并选择可以短暂关闭软件的时间。现在继续？",
+            "确认安装更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+        preparingInstall = true;
+        check.Enabled = download.Enabled = install.Enabled = false;
+        try {
+            if (await onInstall(offer) && !IsDisposed) {
+                preparingInstall = false;
+                DialogResult = DialogResult.OK;
+                Close();
+                return;
+            }
+            if (!IsDisposed) state.Text = "暂时无法交接安装。请结束认证或服务操作后重试。";
+        }
+        finally {
+            preparingInstall = false;
+            if (!IsDisposed) check.Enabled = download.Enabled = install.Enabled = true;
+        }
+    }
+#endif
 
     internal static Task<Offer> Query(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation)
     {
