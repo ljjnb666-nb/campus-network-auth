@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/updatefeed"
 )
 
@@ -170,7 +171,7 @@ func TestReadLockRejectsMutationAndHardLinks(t *testing.T) {
 	if err := os.WriteFile(p, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := openReadLocked(p)
+	h, err := wintransaction.OpenReadLocked(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestReadLockRejectsMutationAndHardLinks(t *testing.T) {
 	if err := os.Link(p, p+".linked"); err != nil {
 		t.Fatal(err)
 	}
-	if file, err := openReadLocked(p); err == nil {
+	if file, err := wintransaction.OpenReadLocked(p); err == nil {
 		file.Close()
 		t.Fatal("hard-linked package accepted")
 	}

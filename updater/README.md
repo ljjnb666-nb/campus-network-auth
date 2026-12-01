@@ -51,6 +51,8 @@ Windows 安装接管使用个人 LocalAppData 中的 `CheZhi.Update.Transactions
 
 隔离 Windows 会在收到 B 的健康回执后、写入提交标记前退出更新进程。恢复进程通过实际桌面锁确认 B 已退出，再恢复 A，并检查 B 未收到提交确认。证据标记为 `FIXTURE_VELOPACK_LOST_RECEIPT_PARENT_ROLLBACK_PASS`。
 
+Windows 安装适配器由真实 Velopack 隔离流程调用。它固定安装根和事务目录的路径句柄，要求事务目录位于安装根之外，拒绝重解析点和多硬链接的安装器或安装包。运行 Update.exe 前按保留的旧版包校验已打开的可执行文件，并保持读句柄到进程创建。普通桌面升级要求新旧包携带相同的 Velopack 引擎。引擎替换需要单独的恢复流程；包内澈知更新辅助程序属于桌面载荷。隔离测试在事务已经保存回滚包后替换 Update.exe，验证升级和回滚都拒绝执行该文件，再放回已核验引擎并恢复。证据标记为 `FIXTURE_UNTRUSTED_VELOPACK_ENGINE_REFUSED_PASS`。
+
 正式客户端的安装确认和正常退出流程、生产安装目录 ACL、认证会话保护，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。
 
 许可桌面候选的构建可额外传入 `-VelopackAssemblyPath` 和 `-NewtonsoftAssemblyPath`，并同时提供已核验的更新辅助程序、SHA256 和版本。构建核对指定两份程序集的固定 SHA256，调用 Velopack 启动钩子时禁用自动应用待更新包。普通启动和安装钩子由同一入口处理，原许可检查与更新清单验证继续使用已配置的信任材料。

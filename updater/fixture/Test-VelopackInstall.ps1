@@ -160,6 +160,10 @@ try {
     & $TransactionDriver $base 'crash-after-receipt' 'install'
     if ($LASTEXITCODE -ne 74) { throw 'Expected intentional exit after startup receipt' }
     Invoke-Cli $TransactionDriver @($base, 'crash-after-receipt', 'recover')
+    Invoke-Cli $TransactionDriver @($base, 'tampered-engine', 'install')
+    Move-Item -LiteralPath (Join-Path $root 'Update.exe') -Destination (Join-Path $base 'tampered-fixture-engine.bin')
+    Move-Item -LiteralPath (Join-Path $root 'Update.exe.verified-fixture') -Destination (Join-Path $root 'Update.exe')
+    Invoke-Cli $TransactionDriver @($base, 'tampered-engine', 'recover')
     if ((Read-Health 'A') -ne $original -or (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash -ne $cipher) {
         throw 'Rollback changed DPAPI identity or ciphertext'
     }

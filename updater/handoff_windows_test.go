@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/updatefeed"
 	"chezhi.local/windowsupdater/velopackbundle"
 )
@@ -31,7 +32,7 @@ func TestDirectoryLeaseBlocksReplacementAndLinks(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	closeLease, err := leaseDirectories(dir)
+	closeLease, err := wintransaction.LeaseDirectories(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +45,7 @@ func TestDirectoryLeaseBlocksReplacementAndLinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not create test junction: %v %s", err, output)
 	}
-	if closeAlias, err := leaseDirectories(alias); err == nil {
+	if closeAlias, err := wintransaction.LeaseDirectories(alias); err == nil {
 		closeAlias()
 		t.Fatal("junction accepted")
 	}

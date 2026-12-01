@@ -24,6 +24,7 @@ import (
 	"time"
 	"unsafe"
 
+	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/updatefeed"
 )
 
@@ -134,7 +135,7 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 		return err
 	}
 	part := filepath.Join(root, release.PackageSHA256+".part")
-	partial, err := openUpdateFile(part, syscall.GENERIC_READ|syscall.GENERIC_WRITE, syscall.OPEN_ALWAYS)
+	partial, err := wintransaction.OpenUpdateFile(part, syscall.GENERIC_READ|syscall.GENERIC_WRITE, syscall.OPEN_ALWAYS)
 	if err != nil {
 		return err
 	}
@@ -216,31 +217,8 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 	return os.Rename(quarantine, verified)
 }
 
-func openReadLocked(path string) (*os.File, error) {
-	return openUpdateFile(path, syscall.GENERIC_READ, syscall.OPEN_EXISTING)
-}
-
-func openUpdateFile(path string, access, disposition uint32) (*os.File, error) {
-	name, err := syscall.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-	handle, err := syscall.CreateFile(name, access, syscall.FILE_SHARE_READ, nil,
-		disposition, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return nil, err
-	}
-	var info syscall.ByHandleFileInformation
-	err = syscall.GetFileInformationByHandle(handle, &info)
-	if err != nil || info.FileAttributes&(syscall.FILE_ATTRIBUTE_DIRECTORY|syscall.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.NumberOfLinks != 1 {
-		_ = syscall.CloseHandle(handle)
-		return nil, errors.New("unsafe staged package identity")
-	}
-	return os.NewFile(uintptr(handle), path), nil
-}
-
 func verifyQuarantinedPackage(path string, release updatefeed.Release) error {
-	locked, err := openReadLocked(path)
+	locked, err := wintransaction.OpenReadLocked(path)
 	if err != nil {
 		return err
 	}
@@ -319,7 +297,7 @@ func stageSelected(client *http.Client, root string, release *updatefeed.Release
 func localCohort(root string) ([32]byte, error) {
 	var cohort [32]byte
 	path := filepath.Join(root, "rollout-cohort")
-	file, err := openReadLocked(path)
+	file, err := wintransaction.OpenReadLocked(path)
 	if err == nil {
 		defer file.Close()
 		data, err := readLimited(file, int64(len(cohort)))
@@ -335,7 +313,7 @@ func localCohort(root string) ([32]byte, error) {
 	if _, err := rand.Read(cohort[:]); err != nil {
 		return cohort, err
 	}
-	file, err = openUpdateFile(path, syscall.GENERIC_WRITE, syscall.CREATE_NEW)
+	file, err = wintransaction.OpenUpdateFile(path, syscall.GENERIC_WRITE, syscall.CREATE_NEW)
 	if err != nil {
 		return cohort, err
 	}
@@ -396,7 +374,7 @@ func run(operation, approved string) error {
 	if err != nil {
 		return err
 	}
-	closeCache, err := leaseDirectories(cache)
+	closeCache, err := wintransaction.LeaseDirectories(cache)
 	if err != nil {
 		return err
 	}
@@ -405,14 +383,14 @@ func run(operation, approved string) error {
 	if err := os.Mkdir(root, 0700); err != nil && !os.IsExist(err) {
 		return err
 	}
-	closeDirectories, err := leaseDirectories(root)
+	closeDirectories, err := wintransaction.LeaseDirectories(root)
 	if err != nil {
 		return err
 	}
 	defer closeDirectories()
 	path := filepath.Join(root, "checkpoint.json")
 	var checkpoint updatefeed.Checkpoint
-	if f, err := openReadLocked(path); err == nil {
+	if f, err := wintransaction.OpenReadLocked(path); err == nil {
 		body, err := readLimited(f, 2048)
 		f.Close()
 		if err != nil || json.Unmarshal(body, &checkpoint) != nil {

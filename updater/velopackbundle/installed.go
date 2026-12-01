@@ -11,6 +11,41 @@ import (
 	"strings"
 )
 
+var ErrUpdaterMismatch = errors.New("installed Velopack engine differs from the retained engine")
+
+// VerifyUpdater checks the actual opened Update.exe against the engine in
+// an already authenticated full package, including before a rollback.
+func VerifyUpdater(src io.ReaderAt, size int64, want Identity, updater io.Reader) error {
+	if err := ValidateArchive(src, size, want); err != nil {
+		return err
+	}
+	reader, err := zip.NewReader(src, size)
+	if err != nil {
+		return err
+	}
+	for _, entry := range reader.File {
+		if entry.Name != "lib/app/Squirrel.exe" {
+			continue
+		}
+		archive, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		defer archive.Close()
+		size := int64(entry.UncompressedSize64)
+		expected, err := fileDigest(archive, size)
+		if err != nil {
+			return err
+		}
+		actual, err := fileDigest(updater, size)
+		if err == nil && bytes.Equal(actual, expected) {
+			return nil
+		}
+		return ErrUpdaterMismatch
+	}
+	return errors.New("full package lacks the Velopack engine")
+}
+
 // VerifyInstalled compares a Velopack full package to the live version it
 // would restore. The caller must hold a private, quiescent installation
 // lease that prevents links or concurrent modifications to installed.

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"chezhi.local/windowsupdater/installtxn"
+	"chezhi.local/windowsupdater/internal/desktopinstall"
 	"chezhi.local/windowsupdater/internal/startup"
 	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/velopackbundle"
@@ -24,11 +25,11 @@ import (
 
 type fixture struct {
 	base, scenario string
-	journal        string
 	original       []byte
 	newPackage     string
 	lease          *os.File
 	receipt        *startup.Receipt
+	installation   *desktopinstall.Installation
 }
 
 func (f *fixture) holdLease() error {
@@ -49,19 +50,6 @@ func (f *fixture) releaseLease() {
 		_ = f.lease.Close()
 		f.lease = nil
 	}
-}
-
-func (f fixture) updater(pkg string) error {
-	if f.lease == nil {
-		return errors.New("installer lease required")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	c := exec.CommandContext(ctx, filepath.Join(f.base, "installation", "Update.exe"), "apply", "--norestart", "--package", pkg)
-	c.Dir = f.base
-	c.Stdout = os.Stdout
-	c.Stderr = os.Stderr
-	return c.Run()
 }
 
 func (f fixture) health(label string) error {
@@ -104,12 +92,8 @@ func (f *fixture) Preflight() error {
 		return err
 	}
 	installed := filepath.Join(f.base, "installation")
-	source, err := os.Open(filepath.Join(installed, "packages", f.oldIdentity().ID+"-1.0.0-full.nupkg"))
-	if err != nil {
-		return err
-	}
-	defer source.Close()
-	if err := installtxn.RetainRollback(f.journal, source, f.oldIdentity(), os.DirFS(installed)); err != nil {
+	source := filepath.Join(installed, "packages", f.oldIdentity().ID+"-1.0.0-full.nupkg")
+	if err := f.installation.Retain(source, f.oldIdentity()); err != nil {
 		return err
 	}
 	fmt.Println("FIXTURE_INSTALLED_ROLLBACK_PACKAGE_MATCH_PASS")
@@ -123,8 +107,25 @@ func (f fixture) candidatePackage() string {
 	return filepath.Join(f.base, "bundle-B.nupkg")
 }
 
+func (f fixture) newIdentity() velopackbundle.Identity {
+	identity := f.oldIdentity()
+	identity.Version = "1.1.0"
+	return identity
+}
+
 func (f *fixture) Apply() error {
-	err := f.updater(f.candidatePackage())
+	if f.scenario == "tampered-engine" {
+		engine := filepath.Join(f.base, "installation", "Update.exe")
+		if err := os.Rename(engine, engine+".verified-fixture"); err != nil {
+			f.releaseLease()
+			return err
+		}
+		if err := os.WriteFile(engine, []byte("isolated invalid executable"), 0600); err != nil {
+			f.releaseLease()
+			return err
+		}
+	}
+	err := f.installation.Apply(f.candidatePackage(), f.oldIdentity(), f.newIdentity(), os.Stdout)
 	if err != nil {
 		f.releaseLease()
 	}
@@ -133,18 +134,7 @@ func (f *fixture) Apply() error {
 
 func (f *fixture) verifyCandidateFiles() error {
 	defer f.releaseLease()
-	pkg, err := os.Open(f.candidatePackage())
-	if err != nil {
-		return err
-	}
-	defer pkg.Close()
-	info, err := pkg.Stat()
-	if err != nil {
-		return err
-	}
-	identity := f.oldIdentity()
-	identity.Version = "1.1.0"
-	return velopackbundle.VerifyInstalled(pkg, info.Size(), identity, os.DirFS(filepath.Join(f.base, "installation")))
+	return f.installation.VerifyApplied(f.candidatePackage(), f.newIdentity())
 }
 
 func (f *fixture) VerifyNew() error {
@@ -197,25 +187,11 @@ func (f *fixture) Restore() error {
 		time.Sleep(50 * time.Millisecond)
 	}
 	defer f.releaseLease()
-	old, err := installtxn.OpenRollback(f.journal, os.Open)
-	if err != nil {
-		return err
-	}
-	defer old.Close()
-	return f.updater(old.Name())
+	return f.installation.Restore(f.oldIdentity(), os.Stdout)
 }
 
 func (f fixture) VerifyOld() error {
-	old, err := installtxn.OpenRollback(f.journal, os.Open)
-	if err != nil {
-		return err
-	}
-	defer old.Close()
-	info, err := old.Stat()
-	if err != nil {
-		return err
-	}
-	if err := velopackbundle.VerifyInstalled(old, info.Size(), f.oldIdentity(), os.DirFS(filepath.Join(f.base, "installation"))); err != nil {
+	if err := f.installation.VerifyRestored(f.oldIdentity()); err != nil {
 		return err
 	}
 	return f.health("A")
@@ -310,7 +286,7 @@ func run() error {
 		return nil
 	}
 	if scenario != "healthy" && scenario != "unhealthy" && scenario != "wrong-receipt" &&
-		scenario != "crash" && scenario != "crash-after-receipt" {
+		scenario != "crash" && scenario != "crash-after-receipt" && scenario != "tampered-engine" {
 		return errors.New("invalid scenario")
 	}
 	original, err := os.ReadFile(filepath.Join(base, "data", "identity.txt"))
@@ -318,14 +294,26 @@ func run() error {
 		return err
 	}
 	path := filepath.Join(base, "journal-"+scenario)
-	f := fixture{base: base, scenario: scenario, journal: path, original: original, newPackage: newPackage}
+	if action == "install" {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return errors.New("fixture transaction directory already exists")
+		}
+	} else if action != "recover" || scenario != "crash" && scenario != "crash-after-receipt" && scenario != "tampered-engine" {
+		return errors.New("invalid action")
+	}
+	installation, err := desktopinstall.Open(filepath.Join(base, "installation"), path)
+	if err != nil {
+		return err
+	}
+	defer installation.Close()
+	f := fixture{base: base, scenario: scenario, original: original, newPackage: newPackage, installation: installation}
 	defer f.releaseLease()
 	defer func() {
 		if f.receipt != nil {
 			f.receipt.Abort()
 		}
 	}()
-	if action == "recover" && (scenario == "crash" || scenario == "crash-after-receipt") {
+	if action == "recover" {
 		err = installtxn.Recover(path, &f)
 		if errors.Is(err, installtxn.ErrRecovered) && errors.Is(err, installtxn.ErrInterrupted) {
 			if scenario == "crash-after-receipt" {
@@ -340,16 +328,17 @@ func run() error {
 		}
 		return fmt.Errorf("interrupted fixture did not recover: %v", err)
 	}
-	if action != "install" {
-		return errors.New("invalid action")
-	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		return errors.New("fixture transaction directory already exists")
-	}
-	if err = wintransaction.EnsurePrivateDirectory(path); err != nil {
-		return err
-	}
 	err = installtxn.Install(path, &f)
+	if scenario == "tampered-engine" {
+		if !errors.Is(err, velopackbundle.ErrUpdaterMismatch) || errors.Is(err, installtxn.ErrRecovered) {
+			return fmt.Errorf("expected a pending transaction after engine substitution: %v", err)
+		}
+		if err := f.checkIdentity("A"); err != nil {
+			return err
+		}
+		fmt.Println("FIXTURE_UNTRUSTED_VELOPACK_ENGINE_REFUSED_PASS")
+		return nil
+	}
 	if scenario == "unhealthy" || scenario == "wrong-receipt" {
 		if !errors.Is(err, installtxn.ErrRecovered) || !errors.Is(err, startup.ErrInvalidReceipt) {
 			return fmt.Errorf("%s fixture did not recover: %v", scenario, err)
