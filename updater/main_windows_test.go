@@ -102,6 +102,24 @@ func TestStageRefusesHardLinkedPartialBeforeNetworkOrWrite(t *testing.T) {
 	}
 }
 
+func TestRolloutCohortIsPersistedInPrivateUpdaterDirectory(t *testing.T) {
+	root := t.TempDir()
+	first, err := localCohort(root)
+	if err != nil || first == ([32]byte{}) {
+		t.Fatalf("could not create local cohort: %v", err)
+	}
+	again, err := localCohort(root)
+	if err != nil || again != first {
+		t.Fatalf("cohort changed between updater calls: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "rollout-cohort"), []byte{1}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := localCohort(root); err == nil {
+		t.Fatal("corrupt cohort silently reassigned")
+	}
+}
+
 func TestWindowsUpdateMutex(t *testing.T) {
 	release, err := mutex()
 	if err != nil {

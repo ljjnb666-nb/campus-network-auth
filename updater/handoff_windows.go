@@ -130,5 +130,14 @@ func withInstallPayload(root string, approved updatefeed.Release, identity velop
 	if !time.Now().Before(catalog.Expires) || catalog.Release == nil || *catalog.Release != approved {
 		return errors.New("staged update was withdrawn, changed or expired")
 	}
+	if approved.RolloutPercent > 0 && approved.RolloutPercent < 100 {
+		policy, err := evaluateLocalOffer(catalog, root, currentVersion)
+		if err != nil {
+			return err
+		}
+		if !policy.Eligible {
+			return errors.New("staged update does not apply to this rollout cohort")
+		}
+	}
 	return apply(path)
 }

@@ -1645,6 +1645,10 @@ internal static class Program
         private bool loadedCredential;
         private Process running;
         private bool stopping, closingAfterStop, serviceBusy, exitRequested;
+#if CHEZHI_UPDATE_PREVIEW
+        private readonly UpdatePolicyLease releasePolicy = new UpdatePolicyLease();
+        private int updateQueryGeneration;
+#endif
         // —— 有界自动恢复（A06，不变量：用户主动停止/退出后绝不自动重启）——
         private bool userStopped;      // 用户主动停止或退出：取消一切待执行重试
         private bool runSawProgress;   // 本轮核心是否到达过"等待网络/认证成功/已联网"（未到达即失败=疑似凭据问题，不自动重试）
@@ -2026,7 +2030,7 @@ internal static class Program
             trayMenu.Items.Add(new ToolStripSeparator());
 #if CHEZHI_UPDATE_PREVIEW
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
-                using (var updates = new UpdatePanel(null)) updates.ShowDialog(this);
+                using (var updates = new UpdatePanel(null, ObserveReleaseOffer)) updates.ShowDialog(this);
             });
 #endif
             trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); exitRequested = true; Close(); });
@@ -4085,6 +4089,19 @@ internal static class Program
             bool ready = false;
             try
             {
+#if CHEZHI_UPDATE_INSTALL
+                if (!isSelfTest && !automaticRetry)
+                {
+                    await RefreshReleaseOfferAsync();
+                    if (HandoffCancelled(generation, true)) return;
+                    string required = releasePolicy.RequiredVersion(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Stopwatch.GetTimestamp());
+                    if (required != null)
+                    {
+                        SetHandoff(ConnectionStates.HandoffState.Blocked, "当前版本低于发布要求。请从托盘检查更新，安装 " + required + " 或更高版本后再连接。", ToneWarn);
+                        return;
+                    }
+                }
+#endif
 #if CHEZHI_LICENSED
                 if (!await licenseGate.VerifyAsync(this, !automaticRetry) || HandoffCancelled(generation, true))
                 {
@@ -4637,17 +4654,33 @@ internal static class Program
         }
 
 #if CHEZHI_UPDATE_PREVIEW
-        private async void CheckStartupUpdate()
+        private void ObserveReleaseOffer(UpdatePanel.Offer offer)
         {
+            updateQueryGeneration++;
+            releasePolicy.Observe(offer, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Stopwatch.GetTimestamp());
+        }
+
+        private async Task<UpdatePanel.Offer> RefreshReleaseOfferAsync()
+        {
+            int generation = ++updateQueryGeneration;
             try {
-                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(20))) {
+                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4))) {
                     var offer = await UpdatePanel.Query(null, null, timeout.Token);
-                    if (offer == null || IsDisposed || Disposing) return;
-                    tray.BalloonTipTitle = offer.policy == "recommended" ? "澈知科技推荐更新" : "澈知科技有新版本";
-                    tray.BalloonTipText = "版本 " + offer.version + "。可从托盘菜单查看更新。";
-                    tray.ShowBalloonTip(4000);
+                    if (generation != updateQueryGeneration || IsDisposed || Disposing) return null;
+                    ObserveReleaseOffer(offer);
+                    return offer;
                 }
             } catch (IOException) { } catch (System.ComponentModel.Win32Exception) { } catch (OperationCanceledException) { } catch (InvalidOperationException) { } catch (ArgumentException) { }
+            return null;
+        }
+
+        private async void CheckStartupUpdate()
+        {
+            var offer = await RefreshReleaseOfferAsync();
+            if (offer == null || IsDisposed || Disposing) return;
+            tray.BalloonTipTitle = offer.required ? "澈知科技需要更新" : offer.policy == "recommended" ? "澈知科技推荐更新" : "澈知科技有新版本";
+            tray.BalloonTipText = "版本 " + offer.version + "。可从托盘菜单查看更新。";
+            tray.ShowBalloonTip(4000);
         }
 #endif
 

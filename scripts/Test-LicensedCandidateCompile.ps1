@@ -58,6 +58,12 @@ internal static class CandidateTrust {
     & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW "/out:$preview" $refs $sources $trust $updateSource $previewTrust
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $preview)) { throw 'Licensed update preview compile failed' }
     Write-Host 'PASS .NET Framework licensed WinForms update preview compile'
+    $policySmoke=Join-Path $temp 'update-policy-smoke.exe'
+    $policySource=Join-Path $root 'updater/desktop/UpdatePolicySmoke.cs'
+    & $csc /nologo /target:exe /platform:x64 "/out:$policySmoke" $refs $updateSource $previewTrust $policySource
+    if ($LASTEXITCODE -ne 0) { throw 'Update policy fixture compile failed' }
+    & $policySmoke
+    if ($LASTEXITCODE -ne 0) { throw 'Update policy expiry fixture failed' }
     # These exact paths must return before any service/network/core access.
     # Do not invoke restore or general startup in the resource-less fixture.
     foreach ($test in @(@{arg='--admin-prepare';code=28},@{arg='--not-a-supported-command';code=2},@{arg='--self-test-license-boundary';code=2},@{arg='--self-test-core';code=2})) {
@@ -87,7 +93,7 @@ internal static class CandidateTrust {
             throw 'Runtime assembly digest mismatch'
         }
         $installerCandidate=Join-Path $temp 'installer-compile-only.exe'
-        & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_VELOPACK "/out:$installerCandidate" "/r:$velo" "/r:$json" $refs $sources $trust $updateSource $previewTrust
+        & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_VELOPACK,CHEZHI_UPDATE_INSTALL "/out:$installerCandidate" "/r:$velo" "/r:$json" $refs $sources $trust $updateSource $previewTrust
         if ($LASTEXITCODE -ne 0) { throw 'Licensed Velopack startup compile failed' }
         Test-DeniedProcessBatch -Binary $installerCandidate -Cases ($negativeCases + @(
             @{arg='--veloapp-install 1.0.0';code=0;label='Velopack install lifecycle exit'},

@@ -17,6 +17,8 @@ internal sealed class UpdatePanel : Form
         public string notes { get; set; }
         public string policy { get; set; }
         public string offer_sha256 { get; set; }
+        public bool required { get; set; }
+        public long policy_valid_until { get; set; }
     }
 
     public sealed class Transfer
@@ -33,12 +35,14 @@ internal sealed class UpdatePanel : Form
     private readonly Button cancel = new Button();
     private CancellationTokenSource operation;
     private Offer selectedOffer;
+    private readonly Action<Offer> onOffer;
     private static readonly Regex OfferDigest = new Regex(@"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
 
     private sealed class OfferChangedException : IOException { }
 
-    internal UpdatePanel(Offer initial)
+    internal UpdatePanel(Offer initial, Action<Offer> onOffer = null)
     {
+        this.onOffer = onOffer;
         Text = "软件更新";
         ClientSize = new Size(480, 300);
         MinimumSize = new Size(410, 270);
@@ -83,7 +87,7 @@ internal sealed class UpdatePanel : Form
             state.Text = "暂无可用更新";
             notes.Clear();
         } else {
-            state.Text = (offer.policy == "recommended" ? "推荐更新 " : "发现版本 ") + offer.version;
+            state.Text = (offer.required ? "必须更新 " : offer.policy == "recommended" ? "推荐更新 " : "发现版本 ") + offer.version;
             notes.Text = offer.notes;
         }
     }
@@ -106,6 +110,7 @@ internal sealed class UpdatePanel : Form
                 var offer = await Query(approved, progress, tokenSource.Token);
                 if (IsDisposed) return;
                 SetOffer(offer);
+                if (onOffer != null) onOffer(offer);
                 if (stage && offer != null) state.Text = "已下载并核验版本 " + offer.version;
             } catch (OfferChangedException) {
                 if (!IsDisposed) {
@@ -167,12 +172,36 @@ internal sealed class UpdatePanel : Form
                         if (result == "up-to-date" || result == "no-release") return null;
                         var offer = new JavaScriptSerializer().Deserialize<Offer>(result);
                         if (offer == null || String.IsNullOrWhiteSpace(offer.version) ||
-                            offer.offer_sha256 == null || !OfferDigest.IsMatch(offer.offer_sha256)) throw new IOException("Invalid update result");
+                            offer.offer_sha256 == null || !OfferDigest.IsMatch(offer.offer_sha256) ||
+                            (offer.required && offer.policy_valid_until <= 0)) throw new IOException("Invalid update result");
                         if (approved != null && !String.Equals(digest, offer.offer_sha256, StringComparison.Ordinal)) throw new OfferChangedException();
                         return offer;
                     }
                 }
             }
         }, cancellation);
+    }
+}
+
+// A failed fetch leaves only an already-verified, bounded in-process lease.
+// A verified withdrawal or non-mandatory response explicitly clears it.
+internal sealed class UpdatePolicyLease
+{
+    private string requiredVersion;
+    private long expiresAtUtc, expiresAtTick;
+
+    internal void Observe(UpdatePanel.Offer offer, long utcSeconds, long tick)
+    {
+        requiredVersion = null;
+        if (offer == null || !offer.required || offer.policy_valid_until <= utcSeconds) return;
+        long seconds = Math.Min(300, offer.policy_valid_until - utcSeconds);
+        expiresAtUtc = offer.policy_valid_until;
+        expiresAtTick = tick + seconds * Stopwatch.Frequency;
+        requiredVersion = offer.version;
+    }
+
+    internal string RequiredVersion(long utcSeconds, long tick)
+    {
+        return utcSeconds < expiresAtUtc && tick < expiresAtTick ? requiredVersion : null;
     }
 }

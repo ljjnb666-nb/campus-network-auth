@@ -4,8 +4,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -314,6 +316,45 @@ func stageSelected(client *http.Client, root string, release *updatefeed.Release
 	return nil
 }
 
+func localCohort(root string) ([32]byte, error) {
+	var cohort [32]byte
+	path := filepath.Join(root, "rollout-cohort")
+	file, err := openReadLocked(path)
+	if err == nil {
+		defer file.Close()
+		data, err := readLimited(file, int64(len(cohort)))
+		if err != nil || len(data) != len(cohort) || bytes.Equal(data, cohort[:]) {
+			return cohort, errors.New("invalid rollout cohort")
+		}
+		copy(cohort[:], data)
+		return cohort, nil
+	}
+	if !os.IsNotExist(err) {
+		return cohort, err
+	}
+	if _, err := rand.Read(cohort[:]); err != nil {
+		return cohort, err
+	}
+	file, err = openUpdateFile(path, syscall.GENERIC_WRITE, syscall.CREATE_NEW)
+	if err != nil {
+		return cohort, err
+	}
+	_, writeErr := file.Write(cohort[:])
+	return cohort, errors.Join(writeErr, file.Sync(), file.Close())
+}
+
+func evaluateLocalOffer(catalog updatefeed.Catalog, root, installed string) (updatefeed.OfferPolicy, error) {
+	var cohort [32]byte
+	if catalog.Release != nil && catalog.Release.RolloutPercent > 0 && catalog.Release.RolloutPercent < 100 {
+		var err error
+		cohort, err = localCohort(root)
+		if err != nil {
+			return updatefeed.OfferPolicy{}, err
+		}
+	}
+	return updatefeed.EvaluateOffer(catalog, installed, cohort)
+}
+
 func run(operation, approved string) error {
 	switch operation {
 	case "check":
@@ -404,11 +445,11 @@ func run(operation, approved string) error {
 		fmt.Println("no-release")
 		return nil
 	}
-	newer, err := updatefeed.IsNewer(catalog.Release.Version, currentVersion)
+	policy, err := evaluateLocalOffer(catalog, root, currentVersion)
 	if err != nil {
 		return err
 	}
-	if !newer {
+	if !policy.Eligible {
 		fmt.Println("up-to-date")
 		return nil
 	}
@@ -422,8 +463,10 @@ func run(operation, approved string) error {
 	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
 		*updatefeed.Release
-		OfferSHA256 string `json:"offer_sha256"`
-	}{catalog.Release, offerDigest(*catalog.Release)})
+		OfferSHA256      string `json:"offer_sha256"`
+		Required         bool   `json:"required"`
+		PolicyValidUntil int64  `json:"policy_valid_until"`
+	}{catalog.Release, offerDigest(*catalog.Release), policy.Required, catalog.Expires.Unix()})
 }
 
 func main() {
