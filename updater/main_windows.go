@@ -205,17 +205,48 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 	if err := os.Rename(part, quarantine); err != nil {
 		return err
 	}
-	if err := publisher(quarantine, release.PublisherSHA256); err != nil {
+	if err := verifyQuarantinedPackage(quarantine, release); err != nil {
 		return err
 	}
 	return os.Rename(quarantine, filepath.Join(root, release.PackageSHA256+".verified.exe"))
+}
+
+func openReadLocked(path string) (*os.File, error) {
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil,
+		syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, err
+	}
+	var info syscall.ByHandleFileInformation
+	err = syscall.GetFileInformationByHandle(handle, &info)
+	if err != nil || info.FileAttributes&(syscall.FILE_ATTRIBUTE_DIRECTORY|syscall.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.NumberOfLinks != 1 {
+		_ = syscall.CloseHandle(handle)
+		return nil, errors.New("unsafe staged package identity")
+	}
+	return os.NewFile(uintptr(handle), path), nil
+}
+
+func verifyQuarantinedPackage(path string, release updatefeed.Release) error {
+	locked, err := openReadLocked(path)
+	if err != nil {
+		return err
+	}
+	defer locked.Close()
+	if err := release.VerifyPackage(locked); err != nil {
+		return err
+	}
+	return publisher(path, release.PublisherSHA256)
 }
 
 func publisher(path, expected string) error {
 	shell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	script := `$s=Get-AuthenticodeSignature -LiteralPath $env:CHEZHI_PACKAGE; if($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate){exit 3}; $h=[Security.Cryptography.SHA256]::Create(); try { [BitConverter]::ToString($h.ComputeHash($s.SignerCertificate.RawData)).Replace('-','').ToLowerInvariant() } finally {$h.Dispose()}`
+	script := `$ErrorActionPreference='Stop'; Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'); $s=Get-AuthenticodeSignature -LiteralPath $env:CHEZHI_PACKAGE; if($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate){exit 3}; $h=[Security.Cryptography.SHA256]::Create(); try { [BitConverter]::ToString($h.ComputeHash($s.SignerCertificate.RawData)).Replace('-','').ToLowerInvariant() } finally {$h.Dispose()}`
 	c := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", script)
 	c.Env = append(os.Environ(), "CHEZHI_PACKAGE="+path)
 	actual, err := c.Output()

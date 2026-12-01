@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -99,5 +100,61 @@ func TestFetchCatalogRejectsFirstInstallBelowFloor(t *testing.T) {
 	}
 	if _, state, err := fetchCatalog(client, keys, "internal", empty, 12, now); err != nil || state.Sequence != 12 {
 		t.Fatalf("at-floor response rejected: %+v, %v", state, err)
+	}
+}
+
+func TestReadLockRejectsMutationAndHardLinks(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "fixture.exe")
+	if err := os.WriteFile(p, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := openReadLocked(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("changed"), 0600); err == nil {
+		h.Close()
+		t.Fatal("write opened while verification locked")
+	}
+	if err := os.Rename(p, p+".renamed"); err == nil {
+		h.Close()
+		t.Fatal("rename opened while verification locked")
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(p, p+".linked"); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := openReadLocked(p); err == nil {
+		file.Close()
+		t.Fatal("hard-linked package accepted")
+	}
+}
+
+func TestAuthenticodeChecksSignedSystemFixtureAndRejectsWrongSigner(t *testing.T) {
+	shell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	raw, err := exec.Command(shell, "-NoProfile", "-NonInteractive", "-Command",
+		`$ErrorActionPreference='Stop'; Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'); $s=Get-AuthenticodeSignature -LiteralPath (Join-Path $PSHOME 'powershell.exe'); if($s.Status -ne 'Valid'){ Write-Output ($s.Status.ToString()+' '+$s.StatusMessage+' '+$PSHOME); exit 3 }; $h=[Security.Cryptography.SHA256]::Create(); try {[BitConverter]::ToString($h.ComputeHash($s.SignerCertificate.RawData)).Replace('-','').ToLowerInvariant()} finally {$h.Dispose()}`).CombinedOutput()
+	if err != nil {
+		t.Fatalf("system signature: %v %s", err, raw)
+	}
+	pin := strings.TrimSpace(string(raw))
+	data, err := os.ReadFile(shell)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(t.TempDir(), "signed-system-fixture.exe")
+	if err := os.WriteFile(fixture, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	release := updatefeed.Release{Bytes: int64(len(data)), PackageSHA256: fmt.Sprintf("%x", sha256.Sum256(data)), PublisherSHA256: pin}
+	if err := verifyQuarantinedPackage(fixture, release); err != nil {
+		t.Fatal(err)
+	}
+	release.PublisherSHA256 = strings.Repeat("0", 64)
+	if err := verifyQuarantinedPackage(fixture, release); err == nil {
+		t.Fatal("wrong signer accepted")
 	}
 }
