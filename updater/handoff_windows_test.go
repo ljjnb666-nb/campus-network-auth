@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -71,10 +70,8 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		Version: "1.1.0", Commit: strings.Repeat("a", 40), Policy: "normal",
 		Bytes: int64(len(body)), PackageSHA256: fmt.Sprintf("%x", sha256.Sum256(body)), PublisherSHA256: pin,
 	}
-	key, secret, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	secret := uiFixtureSigner()
+	key := secret.Public().(ed25519.PublicKey)
 	var withdrawn atomic.Bool
 	var downloadRequests atomic.Int32
 	now := time.Now().UTC().Truncate(time.Second)
@@ -127,6 +124,18 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	if base == "" {
 		t.Fatal("missing installer fixture")
 	}
+	uiRoot := filepath.Join(base, "data", "ui-inbox")
+	if err := os.Mkdir(uiRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(t.TempDir(), "ui-ca.der")
+	if err := os.WriteFile(ca, server.Certificate().Raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	runInstalledUpdatePanel(t, base, approved, "signed", server.URL, ca)
+	if downloadRequests.Load() != 2 {
+		t.Fatal("WinForms did not retrieve the signed package from distribution")
+	}
 	identity := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe"}
 	refuse := func(_ string) error { t.Fatal("unexpected apply"); return nil }
 	wrongSigner := release
@@ -139,7 +148,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	}, refuse); err == nil {
 		t.Fatal("unavailable catalog accepted")
 	}
-	if err := withInstallPayload(root, release, identity, refresh, func(path string) error {
+	if err := withInstallPayload(uiRoot, release, identity, refresh, func(path string) error {
 		f, err := os.Open(path)
 		if err != nil {
 			return err
@@ -152,7 +161,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		if err := os.Rename(path, path+".moved"); err == nil {
 			return errors.New("installer payload could be replaced during apply")
 		}
-		outer := filepath.Join(root, release.PackageSHA256+".verified.exe")
+		outer := filepath.Join(uiRoot, release.PackageSHA256+".verified.exe")
 		if err := os.Rename(outer, outer+".moved"); err == nil {
 			return errors.New("verified Setup could be replaced during apply")
 		}

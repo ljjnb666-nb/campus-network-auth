@@ -61,6 +61,8 @@ Velopack 替换目录期间丢失 `current` 时，已记录的回滚事务可从
 
 更新工作进程要求 Windows amd64，候选打包会同时核验其 SHA256 与 PE 架构。隔离流程给 A 和 B 装入不同版本的 x64 更新程序，使用只存在于测试构建中的信任材料。每个阶段从实际安装目录启动对应程序，经回环 HTTPS 验证签名清单，并在安装目录之外反复读取同一检查点。新版拒绝低序号、同序号不同内容及不可信签名。新版接受撤回后，回滚的旧版仍拒绝撤回前的清单。证据标记为 `FIXTURE_SIGNED_WORKER_REPLAY_STATE_INSTALLED_PASS`、`FIXTURE_SIGNED_WORKER_REPLAY_STATE_UPGRADED_PASS` 和 `FIXTURE_SIGNED_WORKER_REPLAY_STATE_RESTORED_PASS`。
 
+Windows 验收使用实际 WinForms 更新窗口和系统确认对话框，依次点击下载、选择「否」、再选择「是」。下载完成前「退出并安装」不可用，选择「否」后不会产生安装同意，选择「是」交付原先选定的发布摘要。托管 Windows 版本通过隔离 TLS 签名分发下载真实 Setup，并把该窗口暂存的包交给真实 Velopack 事务，再验证新版启动回执。普通本地版本使用合成分发响应验收窗口交互，无需向本机证书库写入测试根。两种模式使用 `FIXTURE_WINFORMS_DOWNLOAD_NO_YES_PASS` 标记并附模式名称。隔离流程由测试进程在窗口退出后接管安装。
+
 正式客户端的安装确认和正常退出流程、生产安装目录 ACL、认证会话保护，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。
 
 许可桌面候选的构建可额外传入 `-VelopackAssemblyPath` 和 `-NewtonsoftAssemblyPath`，并同时提供已核验的更新辅助程序、SHA256 和版本。构建核对指定两份程序集的固定 SHA256，调用 Velopack 启动钩子时禁用自动应用待更新包。普通启动和安装钩子由同一入口处理，原许可检查与更新清单验证继续使用已配置的信任材料。

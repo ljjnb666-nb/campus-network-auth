@@ -146,6 +146,17 @@ try {
                 $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $priorOS, $priorArch, $priorCgo
                 Pop-Location
             }
+            if ($label -eq 'A') {
+                $uiStamp = Join-Path $base 'UpdatePanelFixtureTrust.cs'
+                $helperPin = (Get-FileHash -LiteralPath $worker).Hash
+                "internal static class UpdateBuildInfo { internal const string Version = ""$version""; internal const string HelperHash = ""$helperPin""; }" |
+                    Set-Content -LiteralPath $uiStamp -Encoding UTF8
+                $ui = Join-Path $build 'UpdatePanelFixture.exe'
+                $panelSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\UpdatePanel.cs')).Path
+                Invoke-Cli $csc @('/nologo', '/platform:x64', '/target:winexe', '/define:CHEZHI_DESKTOP_HANDOFF',
+                    "/out:$ui", '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll',
+                    $panelSource, (Join-Path $PSScriptRoot 'UpdatePanelFixture.cs'), $uiStamp)
+            }
         }
         Invoke-Cli $Dotnet @($Vpk, 'pack', '--packId', $identity, '--packVersion', $version, '--packDir', $build,
             '--mainExe', 'VelopackFixture.exe', '--runtime', 'win-x64', '--outputDir', $output)
@@ -167,6 +178,14 @@ try {
     $cipher = (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash
     [IO.File]::WriteAllText((Join-Path $data 'identity.txt'), $original, [Text.Encoding]::ASCII)
     Invoke-WorkerAssay 'installed'
+    if ($TransactionEntryFixture -and !$SignedHandoffFixture) {
+        $env:CHEZHI_TEST_TRANSACTION_FIXTURE = $base
+        try {
+            Invoke-Cli $TransactionEntryFixture @('-test.run', '^TestInstalledUpdatePanelInteraction$', '-test.v')
+        } finally {
+            Remove-Item Env:CHEZHI_TEST_TRANSACTION_FIXTURE -ErrorAction SilentlyContinue
+        }
+    }
     if ($SignedHandoffFixture) {
         if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Test signing is restricted to disposable hosted runners' }
         $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
