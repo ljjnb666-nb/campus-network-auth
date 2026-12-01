@@ -95,6 +95,7 @@ internal static class CandidateTrust {
         Copy-PinnedAssembly $VelopackAssemblyPath $velopack '56CE5247B40CA20F6EBFFA7CB388FB847BD666BA778D85B7494FD8F10F263E17'
         Copy-PinnedAssembly $NewtonsoftAssemblyPath $newtonsoft 'E0C40CFC6AA59C6DCA061D5054FAA9DD6EC8C8F1E626E34B713C157A9EB202B3'
         $refs += @("/r:$velopack", "/r:$newtonsoft")
+        $sources += Join-Path $PSScriptRoot 'updater/desktop/DesktopUpdateLease.cs'
         $defines += 'CHEZHI_VELOPACK'
     }
     $arguments += '/define:'+($defines -join ',')

@@ -28,10 +28,16 @@ jobs:
         run: |
           git diff --no-index --ignore-cr-at-eol updater/updatefeed/feed.go server-contract/updatefeed/feed.go
           git diff --no-index --ignore-cr-at-eol updater/updatefeed/feed_test.go server-contract/updatefeed/feed_test.go
+          git diff --no-index --ignore-cr-at-eol updater/updatefeed/policy_test.go server-contract/updatefeed/policy_test.go
       - name: Windows verifier tests and build
         shell: pwsh
         working-directory: updater
         run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $env:CHEZHI_DESKTOP_LEASE_FIXTURE = "$env:RUNNER_TEMP/DesktopUpdateLeaseSmoke.exe"
+          $sources = @('desktop/DesktopUpdateLease.cs', 'desktop/DesktopUpdateLeaseSmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }
+          & $csc /nologo /platform:x64 /target:exe "/out:$env:CHEZHI_DESKTOP_LEASE_FIXTURE" $sources
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test -v ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go vet ./...

@@ -1,3 +1,5 @@
+//go:build windows
+
 // This binary drives synthetic Velopack installers in Windows CI only.
 package main
 
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"chezhi.local/windowsupdater/installtxn"
+	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/velopackbundle"
 )
 
@@ -23,9 +26,33 @@ type fixture struct {
 	journal        string
 	original       []byte
 	newPackage     string
+	lease          *os.File
+}
+
+func (f *fixture) holdLease() error {
+	root := filepath.Join(f.base, wintransaction.RootName)
+	if err := wintransaction.EnsurePrivateDirectory(root); err != nil {
+		return err
+	}
+	lease, err := wintransaction.Acquire(root)
+	if err != nil {
+		return err
+	}
+	f.lease = lease
+	return nil
+}
+
+func (f *fixture) releaseLease() {
+	if f.lease != nil {
+		_ = f.lease.Close()
+		f.lease = nil
+	}
 }
 
 func (f fixture) updater(pkg string) error {
+	if f.lease == nil {
+		return errors.New("installer lease required")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	c := exec.CommandContext(ctx, filepath.Join(f.base, "installation", "Update.exe"), "apply", "--norestart", "--package", pkg)
@@ -65,7 +92,10 @@ func (f fixture) oldIdentity() velopackbundle.Identity {
 	return velopackbundle.Identity{ID: filepath.Base(f.base), Version: "1.0.0", MainExe: "VelopackFixture.exe"}
 }
 
-func (f fixture) Preflight() error {
+func (f *fixture) Preflight() error {
+	if err := f.holdLease(); err != nil {
+		return err
+	}
 	if err := f.health("A", false); err != nil {
 		return err
 	}
@@ -82,7 +112,8 @@ func (f fixture) Preflight() error {
 	return nil
 }
 
-func (f fixture) Apply() error {
+func (f *fixture) Apply() error {
+	defer f.releaseLease()
 	pkg := f.newPackage
 	if pkg == "" {
 		pkg = filepath.Join(f.base, "bundle-B.nupkg")
@@ -95,7 +126,11 @@ func (f fixture) VerifyNew() error {
 	}
 	return f.health("B", f.scenario == "unhealthy")
 }
-func (f fixture) Restore() error {
+func (f *fixture) Restore() error {
+	if err := f.holdLease(); err != nil {
+		return err
+	}
+	defer f.releaseLease()
 	old, err := installtxn.OpenRollback(f.journal, os.Open)
 	if err != nil {
 		return err
@@ -217,8 +252,9 @@ func run() error {
 	}
 	path := filepath.Join(base, "journal-"+scenario)
 	f := fixture{base: base, scenario: scenario, journal: path, original: original, newPackage: newPackage}
+	defer f.releaseLease()
 	if action == "recover" && scenario == "crash" {
-		err = installtxn.Recover(path, f)
+		err = installtxn.Recover(path, &f)
 		if errors.Is(err, installtxn.ErrRecovered) && errors.Is(err, installtxn.ErrInterrupted) {
 			fmt.Println("FIXTURE_VELOPACK_INTERRUPTED_PROCESS_RESTORED_PASS")
 			return nil
@@ -228,10 +264,13 @@ func run() error {
 	if action != "install" {
 		return errors.New("invalid action")
 	}
-	if err = os.Mkdir(path, 0700); err != nil {
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return errors.New("fixture transaction directory already exists")
+	}
+	if err = wintransaction.EnsurePrivateDirectory(path); err != nil {
 		return err
 	}
-	err = installtxn.Install(path, f)
+	err = installtxn.Install(path, &f)
 	if scenario == "unhealthy" {
 		if !errors.Is(err, installtxn.ErrRecovered) {
 			return fmt.Errorf("unhealthy fixture did not recover: %v", err)

@@ -42,8 +42,14 @@ internal static class Program
     private static int Main(string[] args)
     {
 #if CHEZHI_VELOPACK
-        // Apply is owned by the signed update transaction, including on restart.
-        Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
+        // Fast hooks run inside Velopack's installation operation. Ordinary
+        // startup takes the desktop lease before Velopack cache housekeeping.
+        if (args.Length == 2 && (args[0] == "--veloapp-install" || args[0] == "--veloapp-updated" ||
+            args[0] == "--veloapp-obsolete" || args[0] == "--veloapp-uninstall"))
+        {
+            Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
+            return 2;
+        }
 #endif
         if (args.Length == 1 && args[0] == "--admin-prepare")
         {
@@ -109,11 +115,31 @@ internal static class Program
                     MessageBox.Show("澈知科技已在运行，请到系统托盘双击图标打开。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
             }
+#if CHEZHI_VELOPACK
+            FileStream updateLease;
+            try { updateLease = DesktopUpdateLease.TryAcquireDefault(); }
+            catch (Exception e)
+            {
+                if (!(e is IOException || e is UnauthorizedAccessException || e is System.Security.SecurityException || e is System.ComponentModel.Win32Exception)) throw;
+                MessageBox.Show("无法验证更新目录权限，请检查 Windows 用户配置。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+            if (updateLease == null)
+            {
+                // Do not hold the versioned executable open while asking
+                // the user to dismiss a dialog owned by a racing launch.
+                return 1;
+            }
+            using (updateLease)
+#endif
             using (var showEvent = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, eventName))
             using (var shutdown = new System.Threading.ManualResetEvent(false))
             {
         try
         {
+#if CHEZHI_VELOPACK
+            Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
+#endif
             ExtractCore();
             using (var window = new MainWindow())
             {
