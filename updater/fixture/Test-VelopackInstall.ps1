@@ -22,6 +22,20 @@ function Invoke-Cli {
     if ($LASTEXITCODE -ne 0) { throw "CLI returned $LASTEXITCODE" }
 }
 
+function Invoke-Installer {
+    param([string] $Binary, [string[]] $Arguments)
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $Binary
+    $info.UseShellExecute = $false
+    $info.WorkingDirectory = $base
+    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    $child = [Diagnostics.Process]::Start($info)
+    try {
+        if (!$child.WaitForExit(90000)) { throw 'Fixture installer did not exit within 90 seconds' }
+        if ($child.ExitCode -ne 0) { throw "Fixture installer returned $($child.ExitCode)" }
+    } finally { $child.Dispose() }
+}
+
 function Invoke-Fixture([int] $Expected) {
     $path = Join-Path $root 'current\VelopackFixture.exe'
     $process = Start-Process -FilePath $path -ArgumentList '--m10b-fixture' -PassThru -WindowStyle Hidden
@@ -65,19 +79,19 @@ try {
     $setup = @(Get-ChildItem -LiteralPath $a -File -Filter '*Setup.exe')
     if ($setup.Count -ne 1) { throw 'Expected one installer' }
     # Unique product id and path keep this fixture independent of real CheZhi.
-    Invoke-Cli $setup[0].FullName @('--silent', '--installto', $root)
+    Invoke-Installer $setup[0].FullName @('--silent', '--installto', $root)
     Invoke-Fixture 0
     $original = Read-Health 'A'
     $cipher = (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash
     $updater = Join-Path $root 'Update.exe'
-    Invoke-Cli $updater @('apply', '--norestart', '--package', (Get-FullPackage $b))
+    Invoke-Installer $updater @('apply', '--norestart', '--package', (Get-FullPackage $b))
     Invoke-Fixture 0
     if ((Read-Health 'B') -ne $original) { throw 'Upgrade changed DPAPI identity' }
     Write-Output 'FIXTURE_VELOPACK_A_TO_B_DPAPI_PASS'
 
     $env:CHEZHI_M10B_FIXTURE_FAIL_B = '1'
     Invoke-Fixture 21
-    Invoke-Cli $updater @('apply', '--norestart', '--package', (Get-FullPackage $a))
+    Invoke-Installer $updater @('apply', '--norestart', '--package', (Get-FullPackage $a))
     Invoke-Fixture 0
     if ((Read-Health 'A') -ne $original -or (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash -ne $cipher) {
         throw 'Rollback changed DPAPI identity or ciphertext'
