@@ -3,7 +3,11 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"chezhi.local/windowsupdater/updatefeed"
 )
@@ -62,5 +67,39 @@ func TestWindowsUpdateMutex(t *testing.T) {
 	if close, err := mutex(); err == nil {
 		close()
 		t.Fatal("second updater accepted")
+	}
+}
+
+func TestFetchCatalogRejectsFirstInstallBelowFloor(t *testing.T) {
+	key, secret, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	value := updatefeed.Catalog{Schema: updatefeed.Schema, Channel: "internal", Sequence: 12, Issued: now, Expires: now.Add(time.Hour)}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(secret, raw)
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body []byte
+		switch req.URL.Path {
+		case "/internal/catalog.json":
+			body = raw
+		case "/internal/catalog.sig":
+			body = sig
+		default:
+			t.Fatal("unexpected update route")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})}
+	keys := []ed25519.PublicKey{key}
+	empty := updatefeed.Checkpoint{}
+	if _, state, err := fetchCatalog(client, keys, "internal", empty, 13, now); err == nil || state != empty {
+		t.Fatalf("below-floor response accepted: %+v, %v", state, err)
+	}
+	if _, state, err := fetchCatalog(client, keys, "internal", empty, 12, now); err != nil || state.Sequence != 12 {
+		t.Fatalf("at-floor response rejected: %+v, %v", state, err)
 	}
 }

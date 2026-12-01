@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +28,7 @@ const origin = "https://update.082515.online"
 
 var trustedKeys string // Release tooling must pin distinct Ed25519 public keys.
 var currentVersion string
+var minimumSequence string // Linker-pinned initial replay protection.
 var channel = "stable"
 
 func readLimited(reader io.Reader, max int64) ([]byte, error) {
@@ -223,6 +225,25 @@ func publisher(path, expected string) error {
 	return nil
 }
 
+func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
+	raw, err := get(client, "/"+channel+"/catalog.json", updatefeed.MaxFeed)
+	if err != nil {
+		return updatefeed.Catalog{}, checkpoint, err
+	}
+	sig, err := get(client, "/"+channel+"/catalog.sig", ed25519.SignatureSize)
+	if err != nil {
+		return updatefeed.Catalog{}, checkpoint, err
+	}
+	catalog, next, err := updatefeed.Accept(raw, sig, keys, channel, checkpoint, now)
+	if err != nil {
+		return updatefeed.Catalog{}, checkpoint, err
+	}
+	if catalog.Sequence < floor {
+		return updatefeed.Catalog{}, checkpoint, errors.New("catalog below trusted sequence floor")
+	}
+	return catalog, next, nil
+}
+
 func run(operation string) error {
 	if operation != "check" && operation != "stage" {
 		return errors.New("use check or stage")
@@ -232,6 +253,10 @@ func run(operation string) error {
 	}
 	if _, err := updatefeed.IsNewer(currentVersion, currentVersion); err != nil {
 		return errors.New("updater has no build-time version")
+	}
+	floor, err := strconv.ParseUint(minimumSequence, 10, 64)
+	if err != nil || floor == 0 {
+		return errors.New("updater has no trusted sequence floor")
 	}
 	var keys []ed25519.PublicKey
 	for _, value := range strings.Split(trustedKeys, ",") {
@@ -273,19 +298,19 @@ func run(operation string) error {
 		return err
 	}
 	client := &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	raw, err := get(client, "/"+channel+"/catalog.json", updatefeed.MaxFeed)
-	if err != nil {
-		return err
+	refresh := func() (updatefeed.Catalog, error) {
+		catalog, next, err := fetchCatalog(client, keys, channel, checkpoint, floor, time.Now())
+		if err != nil {
+			return updatefeed.Catalog{}, err
+		}
+		if err := saveCheckpoint(path, next); err != nil {
+			return updatefeed.Catalog{}, err
+		}
+		checkpoint = next
+		return catalog, nil
 	}
-	sig, err := get(client, "/"+channel+"/catalog.sig", ed25519.SignatureSize)
+	catalog, err := refresh()
 	if err != nil {
-		return err
-	}
-	catalog, next, err := updatefeed.Accept(raw, sig, keys, channel, checkpoint, time.Now())
-	if err != nil {
-		return err
-	}
-	if err = saveCheckpoint(path, next); err != nil {
 		return err
 	}
 	if catalog.Release == nil {
@@ -303,6 +328,13 @@ func run(operation string) error {
 	if operation == "stage" {
 		if err := stage(client, root, *catalog.Release); err != nil {
 			return err
+		}
+		latest, err := refresh()
+		if err != nil {
+			return err
+		}
+		if latest.Release == nil || *latest.Release != *catalog.Release {
+			return errors.New("staged update was withdrawn or changed")
 		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(catalog.Release)
