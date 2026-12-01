@@ -102,6 +102,12 @@ internal static class DesktopUpdateLease
 
     internal static bool NeedsRecovery(string root)
     {
+        return FindRecovery(root) != null;
+    }
+
+    internal static string FindRecovery(string root)
+    {
+        string pendingJournal = null;
         foreach (var path in Directory.EnumerateFileSystemEntries(root, "transaction-*"))
         {
             var type = File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint);
@@ -111,9 +117,15 @@ internal static class DesktopUpdateLease
             bool restored = HasMarker(path, "restored");
             if ((committed && restored) || (!pending && (committed || restored)))
                 throw new SecurityException("Invalid transaction state.");
-            if (pending && !committed && !restored) return true;
+            if (pending && !committed && !restored)
+            {
+                if (pendingJournal != null) throw new SecurityException("Multiple transactions need recovery.");
+                using (var identity = WindowsIdentity.GetCurrent())
+                    Verify(Directory.GetAccessControl(path), identity.User, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+                pendingJournal = path;
+            }
         }
-        return false;
+        return pendingJournal;
     }
 
     private static bool HasMarker(string root, string name)

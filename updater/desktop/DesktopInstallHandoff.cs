@@ -29,12 +29,53 @@ internal sealed class DesktopInstallHandoff : IDisposable
         int pid;
         using (desktop) pid = desktop.Id;
         var worker = await Task.Run(() => Start(offer, pid)).ConfigureAwait(false);
+        return await WaitForWorker(worker, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+    }
+
+    internal static async Task RecoverAtStartupAsync()
+    {
+        if (!IsInstalled()) throw new IOException("Recovery requires the installed desktop.");
+        Process worker;
+        using (var desktop = Process.GetCurrentProcess())
+        {
+            string directory = DesktopUpdateLease.PrepareWorkerDirectory();
+            string journal = DesktopUpdateLease.FindRecovery(Path.GetDirectoryName(directory));
+            if (journal == null) throw new IOException("Recovery journal is missing.");
+            string plan = Path.Combine(journal, "recovery.txt");
+            if ((File.GetAttributes(plan) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Unexpected recovery plan link.");
+            string[] fields;
+            using (var file = new FileStream(plan, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var reader = new StreamReader(file))
+            {
+                if (file.Length > 128) throw new IOException("Invalid recovery plan size.");
+                fields = reader.ReadToEnd().Split('\n');
+            }
+            if (fields.Length != 3 || fields[2] != "" ||
+                !Regex.IsMatch(fields[0], @"\A(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}\z") ||
+                !Regex.IsMatch(fields[1], @"\A[a-f0-9]{64}\z"))
+                throw new IOException("Invalid recovery plan.");
+            string path = Path.Combine(directory, Helper);
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Unexpected recovery worker link.");
+            using (var image = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Verify(image, fields[1]);
+                worker = StartWorker(path, "recover " + desktop.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), directory);
+            }
+        }
+        using (var handoff = await WaitForWorker(worker, TimeSpan.FromSeconds(10)).ConfigureAwait(false))
+            handoff.ApproveExit();
+    }
+
+    private static async Task<DesktopInstallHandoff> WaitForWorker(Process worker, TimeSpan timeout)
+    {
         var handoff = new DesktopInstallHandoff(worker);
         try
         {
             var response = new char[6];
             var read = worker.StandardOutput.ReadBlockAsync(response, 0, response.Length);
-            if (await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false) != read ||
+            if (await Task.WhenAny(read, Task.Delay(timeout)).ConfigureAwait(false) != read ||
                 await read.ConfigureAwait(false) != response.Length || new String(response) != "READY\n")
                 throw new IOException("Update worker did not accept the handoff.");
             return handoff;
@@ -58,7 +99,7 @@ internal sealed class DesktopInstallHandoff : IDisposable
         {
             using (var image = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                Verify(image);
+                Verify(image, UpdateBuildInfo.HelperHash);
                 image.Position = 0;
                 using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
@@ -74,24 +115,29 @@ internal sealed class DesktopInstallHandoff : IDisposable
             else File.Move(temp, path);
             using (var image = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                Verify(image);
-                return Process.Start(new ProcessStartInfo(path, "install " + offer + " " +
-                    pid.ToString(System.Globalization.CultureInfo.InvariantCulture)) {
-                    WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
-                    RedirectStandardInput = true, RedirectStandardOutput = true,
-                });
+                Verify(image, UpdateBuildInfo.HelperHash);
+                return StartWorker(path, "install " + offer + " " +
+                    pid.ToString(System.Globalization.CultureInfo.InvariantCulture), directory);
             }
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
-    private static void Verify(FileStream image)
+    private static Process StartWorker(string path, string arguments, string directory)
+    {
+        return Process.Start(new ProcessStartInfo(path, arguments) {
+            WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true,
+        });
+    }
+
+    private static void Verify(FileStream image, string expected)
     {
         if (image.Length < 1 || image.Length > 128L * 1024 * 1024) throw new IOException("Invalid update helper size.");
         using (var hash = SHA256.Create())
         {
             string actual = BitConverter.ToString(hash.ComputeHash(image)).Replace("-", "");
-            if (!String.Equals(actual, UpdateBuildInfo.HelperHash, StringComparison.OrdinalIgnoreCase))
+            if (!String.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Update helper integrity check failed.");
         }
     }

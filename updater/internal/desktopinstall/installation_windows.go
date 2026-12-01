@@ -169,6 +169,19 @@ func (i *Installation) OpenVerifiedProgram(path string, candidate velopackbundle
 		return nil, err
 	}
 	defer bundle.Close()
+	return i.openVerifiedProgram(bundle, candidate)
+}
+
+func (i *Installation) OpenRestoredProgram(old velopackbundle.Identity) (*os.File, error) {
+	bundle, err := installtxn.OpenRollback(i.journal, wintransaction.OpenReadLocked)
+	if err != nil {
+		return nil, err
+	}
+	defer bundle.Close()
+	return i.openVerifiedProgram(bundle, old)
+}
+
+func (i *Installation) openVerifiedProgram(bundle *os.File, candidate velopackbundle.Identity) (*os.File, error) {
 	info, err := bundle.Stat()
 	if err != nil {
 		return nil, err

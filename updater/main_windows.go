@@ -455,6 +455,28 @@ func run(operation, approved string, desktopPID uint32) error {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "recover" {
+		var pid uint64
+		var err error
+		switch len(os.Args) {
+		case 2:
+		case 3:
+			pid, err = strconv.ParseUint(os.Args[2], 10, 32)
+			if err == nil && pid == 0 {
+				err = errors.New("invalid recovery desktop process ID")
+			}
+		default:
+			err = errors.New("invalid recovery arguments")
+		}
+		if err == nil {
+			err = recoverInstalled(uint32(pid))
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 2 || len(os.Args) > 4 || (os.Args[1] == "install") != (len(os.Args) == 4) {
 		fmt.Fprintln(os.Stderr, "use check, stage <offer_sha256>, or the desktop install handoff")
 		os.Exit(2)

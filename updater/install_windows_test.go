@@ -7,10 +7,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"chezhi.local/windowsupdater/internal/wintransaction"
+	"chezhi.local/windowsupdater/velopackbundle"
 	"golang.org/x/sys/windows"
 )
 
@@ -77,3 +80,72 @@ func TestInstallHandoffRequiresApprovalAndCleanDesktopExit(t *testing.T) {
 }
 
 func bytePtr(value byte) *byte { return &value }
+
+func TestRecoveryPlanRejectsInvalidRecords(t *testing.T) {
+	root := t.TempDir()
+	digest := strings.Repeat("a", 64)
+	for _, tc := range []struct{ version, pin string }{
+		{"../1.0.0", digest}, {"01.0.0", digest}, {"1.0.0", strings.ToUpper(digest)}, {"1.0.0", "broken"},
+	} {
+		if err := saveRecoveryPlan(root, tc.version, tc.pin); err == nil {
+			t.Fatalf("accepted invalid recovery evidence %q", tc.version)
+		}
+	}
+	if err := saveRecoveryPlan(root, "1.0.0", digest); err != nil {
+		t.Fatal(err)
+	}
+	if version, pin, err := readRecoveryPlan(root); err != nil || version != "1.0.0" || pin != digest {
+		t.Fatalf("recovery plan changed: %q %q %v", version, pin, err)
+	}
+	if err := saveRecoveryPlan(root, "1.0.0", digest); err == nil {
+		t.Fatal("existing recovery plan was overwritten")
+	}
+	if err := os.WriteFile(filepath.Join(root, recoveryPlan), []byte("1.0.0\n"+digest+"\nextra\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readRecoveryPlan(root); err == nil {
+		t.Fatal("oversupplied recovery plan was accepted")
+	}
+}
+
+func TestOfflineRestoreReopensRetainedDesktop(t *testing.T) {
+	base := os.Getenv("CHEZHI_TEST_TRANSACTION_FIXTURE")
+	if base == "" {
+		t.Skip("requires the isolated Windows installation fixture")
+	}
+	if !strings.HasPrefix(filepath.Base(base), "CheZhiM10BFixture") {
+		t.Fatal("unexpected isolated product")
+	}
+	tx := &desktopTransaction{
+		root: filepath.Join(base, "installation"), state: filepath.Join(base, wintransaction.RootName),
+		old: velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe", Version: "1.0.0"},
+	}
+	defer tx.unlock()
+	if err := tx.lock(); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(base, "journal-crash")
+	worker, err := os.Executable()
+	if err != nil || verifyRecoveryWorker(journal, worker, tx.old) != nil {
+		t.Fatal("retained rollback package did not authorize the recovery worker")
+	}
+	wrong := filepath.Join(t.TempDir(), "CheZhi.Update.exe")
+	if err := os.WriteFile(wrong, []byte("changed worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyRecoveryWorker(journal, wrong, tx.old); err == nil {
+		t.Fatal("recovery accepted substituted worker")
+	}
+	t.Log("FIXTURE_OFFLINE_RECOVERY_WORKER_PIN_PASS")
+	if err := tx.recover(journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.receipt.Wait(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	committed, err := os.ReadFile(filepath.Join(base, "data", "committed.txt"))
+	if err != nil || string(committed) != "A" {
+		t.Fatal("restored desktop did not complete startup")
+	}
+	t.Log("FIXTURE_OFFLINE_RECOVERY_REOPENED_A_PASS")
+}

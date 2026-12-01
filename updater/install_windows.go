@@ -43,6 +43,7 @@ type desktopTransaction struct {
 	lease                *os.File
 	receipt              *startup.Receipt
 	authorize            func() error
+	workerPin            string
 }
 
 func (t *desktopTransaction) lock() error {
@@ -79,20 +80,27 @@ func (t *desktopTransaction) VerifyNew() error {
 	if err := t.installation.VerifyApplied(t.payload, t.candidate); err != nil {
 		return err
 	}
+	var err error
+	t.receipt, err = t.startVerified(t.candidate.Version, func() (*os.File, error) {
+		return t.installation.OpenVerifiedProgram(t.payload, t.candidate)
+	})
+	return err
+}
+
+func (t *desktopTransaction) startVerified(version string, open func() (*os.File, error)) (*startup.Receipt, error) {
 	current := filepath.Join(t.root, "current")
 	closeCurrent, err := wintransaction.LeaseDirectories(current)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer closeCurrent()
-	program, err := t.installation.OpenVerifiedProgram(t.payload, t.candidate)
+	program, err := open()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer program.Close()
 	t.unlock()
-	t.receipt, err = startup.Start(program.Name(), current, t.candidate.Version, nil, 30*time.Second)
-	return err
+	return startup.Start(program.Name(), current, version, nil, 30*time.Second)
 }
 
 func (t *desktopTransaction) Restore() error {
@@ -165,37 +173,50 @@ func awaitDesktopExit(pid uint32, input *os.File, output *os.File) error {
 		currentVersion == "" || trustedKeys == "" || minimumSequence == "" {
 		return errors.New("install handoff requires a configured desktop updater")
 	}
-	for _, pipe := range []*os.File{input, output} {
-		kind, err := windows.GetFileType(windows.Handle(pipe.Fd()))
-		if err != nil || kind != windows.FILE_TYPE_PIPE {
-			return errors.New("install handoff requires redirected desktop pipes")
-		}
-	}
-	var ownerSession, workerSession uint32
-	if windows.ProcessIdToSessionId(pid, &ownerSession) != nil ||
-		windows.ProcessIdToSessionId(uint32(os.Getpid()), &workerSession) != nil || ownerSession != workerSession {
-		return errors.New("desktop is outside the update worker session")
-	}
-	handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(handle)
 	local, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
 	if err != nil {
 		return err
 	}
 	root, state := filepath.Join(local, desktopProduct), filepath.Join(local, wintransaction.RootName)
+	if err := checkDetachedWorker(state, root); err != nil {
+		return err
+	}
+	return handoffFromDesktop(pid, root, input, output)
+}
+
+func handoffFromDesktop(pid uint32, root string, input, output *os.File) error {
+	for _, pipe := range []*os.File{input, output} {
+		kind, err := windows.GetFileType(windows.Handle(pipe.Fd()))
+		if err != nil || kind != windows.FILE_TYPE_PIPE {
+			return errors.New("handoff requires redirected desktop pipes")
+		}
+	}
+	handle, err := openDesktopProcess(pid, root)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
+	return waitForApprovedExit(handle, input, output, 30*time.Second)
+}
+
+func openDesktopProcess(pid uint32, root string) (windows.Handle, error) {
+	var ownerSession, workerSession uint32
+	if pid == 0 || pid == uint32(os.Getpid()) || windows.ProcessIdToSessionId(pid, &ownerSession) != nil ||
+		windows.ProcessIdToSessionId(uint32(os.Getpid()), &workerSession) != nil || ownerSession != workerSession {
+		return 0, errors.New("desktop is outside the update worker session")
+	}
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return 0, err
+	}
 	path := make([]uint16, 32768)
 	size := uint32(len(path))
 	err = windows.QueryFullProcessImageName(handle, 0, &path[0], &size)
 	if err != nil || !strings.EqualFold(windows.UTF16ToString(path[:size]), filepath.Join(root, "current", desktopExe)) {
-		return errors.New("unexpected desktop executable for installation handoff")
+		windows.CloseHandle(handle)
+		return 0, errors.New("unexpected desktop executable for installation handoff")
 	}
-	if err := checkDetachedWorker(state, root); err != nil {
-		return err
-	}
-	return waitForApprovedExit(handle, input, output, 30*time.Second)
+	return handle, nil
 }
 
 func waitForApprovedExit(handle windows.Handle, input io.Reader, output io.Writer, timeout time.Duration) error {
@@ -229,27 +250,39 @@ func waitForApprovedExit(handle windows.Handle, input io.Reader, output io.Write
 }
 
 func awaitingRecovery(state string) (bool, error) {
+	journal, err := findRecoveryJournal(state)
+	return journal != "", err
+}
+
+func findRecoveryJournal(state string) (string, error) {
 	entries, err := os.ReadDir(state)
 	if err != nil {
-		return false, err
+		return "", err
 	}
+	var found string
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), journalPrefix) {
 			continue
 		}
 		path := filepath.Join(state, entry.Name())
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return false, errors.New("invalid transaction directory")
+			return "", errors.New("invalid transaction directory")
 		}
 		if err := wintransaction.EnsurePrivateDirectory(path); err != nil {
-			return false, err
+			return "", err
 		}
 		pending, err := installtxn.NeedsRecovery(path)
-		if err != nil || pending {
-			return pending, err
+		if err != nil {
+			return "", err
+		}
+		if pending {
+			if found != "" {
+				return "", errors.New("multiple desktop transactions need recovery")
+			}
+			found = path
 		}
 	}
-	return false, nil
+	return found, nil
 }
 
 func installStaged(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), desktopPID uint32) error {
@@ -287,6 +320,11 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 	if err := checkDetachedWorker(state, root); err != nil {
 		return err
 	}
+	image, err := imageSHA(filepath.Join(state, workerDir, workerExe))
+	if err != nil {
+		return err
+	}
+	tx.workerPin = hex.EncodeToString(image)
 
 	return withInstallPayload(cache, release, tx.candidate, refresh, func(payload string) error {
 		if err := awaitDesktopExit(desktopPID, os.Stdin, os.Stdout); err != nil {
@@ -315,12 +353,29 @@ func (t *desktopTransaction) install(payload string) error {
 	}
 	defer installation.Close()
 	t.installation, t.payload = installation, payload
+	if t.workerPin != "" {
+		if err := saveRecoveryPlan(journal, t.old.Version, t.workerPin); err != nil {
+			return err
+		}
+	}
 	defer func() {
 		if t.receipt != nil {
 			t.receipt.Abort()
 		}
 	}()
 	if err := installtxn.Install(journal, t); err != nil {
+		if t.workerPin != "" {
+			if errors.Is(err, installtxn.ErrRecovered) {
+				return errors.Join(err, t.restartOld())
+			}
+			// A post-backup catalog failure may leave the installation entirely
+			// unchanged. Reopen it only after verifying the retained package and
+			// confirming that no incomplete mutation is recorded.
+			if pending, stateErr := installtxn.NeedsRecovery(journal); stateErr == nil && !pending &&
+				t.installation.VerifyRestored(t.old) == nil {
+				return errors.Join(err, t.restartOld())
+			}
+		}
 		return err
 	}
 	if err := t.receipt.Commit(); err != nil {

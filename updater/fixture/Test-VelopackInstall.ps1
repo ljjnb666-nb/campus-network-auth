@@ -103,6 +103,10 @@ try {
         if ($defines.Count) { $args += ('/define:' + ($defines -join ',')) }
         Invoke-Cli $csc $args
         Copy-Item -LiteralPath $VelopackAssembly, $JsonAssembly -Destination $build
+        $workerFixture = if ($SignedHandoffFixture) { $SignedHandoffFixture } else { $TransactionEntryFixture }
+        if ($workerFixture) {
+            Copy-Item -LiteralPath $workerFixture -Destination (Join-Path $build 'CheZhi.Update.exe')
+        }
         $version = if ($label -eq 'A') { '1.0.0' } else { '1.1.0' }
         Invoke-Cli $Dotnet @($Vpk, 'pack', '--packId', $identity, '--packVersion', $version, '--packDir', $build,
             '--mainExe', 'VelopackFixture.exe', '--runtime', 'win-x64', '--outputDir', $output)
@@ -163,7 +167,17 @@ try {
     Invoke-Cli $TransactionDriver @($base, 'wrong-receipt', 'install')
     & $TransactionDriver $base 'crash' 'install'
     if ($LASTEXITCODE -ne 73) { throw 'Expected intentional transaction process exit' }
-    Invoke-Cli $TransactionDriver @($base, 'crash', 'recover')
+    $recoveryTest = if ($SignedHandoffFixture) { $SignedHandoffFixture } else { $TransactionEntryFixture }
+    if ($recoveryTest) {
+        $env:CHEZHI_TEST_TRANSACTION_FIXTURE = $base
+        try {
+            Invoke-Cli $recoveryTest @('-test.run', '^TestOfflineRestoreReopensRetainedDesktop$', '-test.v')
+        } finally {
+            Remove-Item Env:CHEZHI_TEST_TRANSACTION_FIXTURE -ErrorAction SilentlyContinue
+        }
+    } else {
+        Invoke-Cli $TransactionDriver @($base, 'crash', 'recover')
+    }
     & $TransactionDriver $base 'crash-after-receipt' 'install'
     if ($LASTEXITCODE -ne 74) { throw 'Expected intentional exit after startup receipt' }
     Invoke-Cli $TransactionDriver @($base, 'crash-after-receipt', 'recover')

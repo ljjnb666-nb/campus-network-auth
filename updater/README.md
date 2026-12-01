@@ -53,7 +53,9 @@ Windows 安装接管使用个人 LocalAppData 中的 `CheZhi.Update.Transactions
 
 Windows 安装适配器由真实 Velopack 隔离流程调用。它固定安装根和事务目录的路径句柄，要求事务目录位于安装根之外，拒绝重解析点和多硬链接的安装器或安装包。运行 Update.exe 前按保留的旧版包校验已打开的可执行文件，并保持读句柄到进程创建。普通桌面升级要求新旧包携带相同的 Velopack 引擎。引擎替换需要单独的恢复流程；包内澈知更新辅助程序属于桌面载荷。隔离测试在事务已经保存回滚包后替换 Update.exe，验证升级和回滚都拒绝执行该文件，再放回已核验引擎并恢复。证据标记为 `FIXTURE_UNTRUSTED_VELOPACK_ENGINE_REFUSED_PASS`。
 
-安装工作进程仅由构建时指定 `-X main.installProduct=CheZhiCampus` 的辅助程序提供。桌面以 `-EnableUpdateInstall` 构建，并在 Windows LocalAppData 的固定产品位置安装后，已核验的下载可通过「退出并安装」确认。桌面验证并启动私有目录内的辅助程序副本。工作进程先检查签名发布状态和下载包，再通过继承管道核对确切桌面进程的批准和正常退出。认证或服务操作进行中时桌面不会批准。备份后再次检查签名发布状态。更新后核对落盘文件和启动镜像，收到新版回执后才提交。桌面遇到待恢复事务会退出，自动恢复入口尚待接通。候选构建默认关闭安装入口。隔离安装事务证据为 `FIXTURE_PRODUCTION_TRANSACTION_ENTRY_PASS`。
+安装工作进程仅由构建时指定 `-X main.installProduct=CheZhiCampus` 的辅助程序提供。桌面以 `-EnableUpdateInstall` 构建，并在 Windows LocalAppData 的固定产品位置安装后，已核验的下载可通过「退出并安装」确认。桌面验证并启动私有目录内的辅助程序副本。工作进程先检查签名发布状态和下载包，再通过继承管道核对确切桌面进程的批准和正常退出。认证或服务操作进行中时桌面不会批准。备份后再次检查签名发布状态。更新后核对落盘文件和启动镜像，收到新版回执后才提交。候选构建默认关闭安装入口。隔离安装事务证据为 `FIXTURE_PRODUCTION_TRANSACTION_ENTRY_PASS`。
+
+中断后启动桌面会检查唯一待恢复事务。桌面发现中断时从用户私有目录交接给原更新工作进程。该进程核验事务记录和回滚包中的原更新程序，再使用经过校验的 Velopack 恢复并启动旧版。恢复无需联网。桌面程序无法打开时，可以从本机非管理员 PowerShell 运行 `& "$env:LOCALAPPDATA\CheZhi.Update.Transactions\worker\CheZhi.Update.exe" recover`。文件校验失败、存在多个待恢复事务或恢复引擎无法启动时，流程停止并保留证据。隔离验收标记为 `FIXTURE_OFFLINE_RECOVERY_WORKER_PIN_PASS` 和 `FIXTURE_OFFLINE_RECOVERY_REOPENED_A_PASS`。
 
 正式客户端的安装确认和正常退出流程、生产安装目录 ACL、认证会话保护，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。
 

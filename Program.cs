@@ -143,7 +143,14 @@ internal static class Program
         {
 #if CHEZHI_VELOPACK
             if (updateNonce == null && DesktopUpdateLease.NeedsRecoveryDefault())
+            {
+#if CHEZHI_DESKTOP_HANDOFF
+                DesktopInstallHandoff.RecoverAtStartupAsync().GetAwaiter().GetResult();
+                return 0;
+#else
                 return 1;
+#endif
+            }
             Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
 #endif
             ExtractCore();

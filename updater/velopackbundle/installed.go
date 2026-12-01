@@ -26,6 +26,10 @@ func VerifyProgram(src io.ReaderAt, size int64, want Identity, program io.Reader
 	return verifyPackageFile(src, size, want, "lib/app/"+want.MainExe, program)
 }
 
+func VerifyDesktopWorker(src io.ReaderAt, size int64, want Identity, worker io.Reader) error {
+	return verifyPackageFile(src, size, want, "lib/app/CheZhi.Update.exe", worker)
+}
+
 func verifyPackageFile(src io.ReaderAt, size int64, want Identity, name string, installed io.Reader) error {
 	if err := ValidateArchive(src, size, want); err != nil {
 		return err
