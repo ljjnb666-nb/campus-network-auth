@@ -70,7 +70,7 @@ func leaseDirectories(root string) (func(), error) {
 // passing a read-locked package to a synchronous installation adapter.
 // The caller owns the updater mutex and supplies the same catalog refresh
 // that enforces signature, expiration, channel and the sequence checkpoint.
-func withInstallPayload(root string, approved updatefeed.Release, refresh func() (updatefeed.Catalog, error), apply func(string) error) error {
+func withInstallPayload(root string, approved updatefeed.Release, identity velopackbundle.Identity, refresh func() (updatefeed.Catalog, error), apply func(string) error) error {
 	closeDirectories, err := leaseDirectories(root)
 	if err != nil {
 		return err
@@ -91,6 +91,10 @@ func withInstallPayload(root string, approved updatefeed.Release, refresh func()
 	}
 	payload, err := velopackbundle.Payload(outer, approved.Bytes)
 	if err != nil {
+		return err
+	}
+	identity.Version = approved.Version
+	if err := velopackbundle.ValidateArchive(payload, payload.Size(), identity); err != nil {
 		return err
 	}
 

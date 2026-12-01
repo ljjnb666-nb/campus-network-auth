@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"chezhi.local/windowsupdater/updatefeed"
+	"chezhi.local/windowsupdater/velopackbundle"
 )
 
 func TestDirectoryLeaseBlocksReplacementAndLinks(t *testing.T) {
@@ -115,18 +116,23 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	if err := stage(client, root, *offer.Release); err != nil {
 		t.Fatal(err)
 	}
+	driver, base := os.Getenv("CHEZHI_HANDOFF_DRIVER"), os.Getenv("CHEZHI_HANDOFF_BASE")
+	if driver == "" || base == "" {
+		t.Fatal("missing installer fixture")
+	}
+	identity := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe"}
 	refuse := func(_ string) error { t.Fatal("unexpected apply"); return nil }
 	wrongSigner := release
 	wrongSigner.PublisherSHA256 = strings.Repeat("0", 64)
-	if err := withInstallPayload(root, wrongSigner, refresh, refuse); err == nil || !strings.Contains(err.Error(), "Authenticode") {
+	if err := withInstallPayload(root, wrongSigner, identity, refresh, refuse); err == nil || !strings.Contains(err.Error(), "Authenticode") {
 		t.Fatalf("wrong publisher result: %v", err)
 	}
-	if err := withInstallPayload(root, release, func() (updatefeed.Catalog, error) {
+	if err := withInstallPayload(root, release, identity, func() (updatefeed.Catalog, error) {
 		return updatefeed.Catalog{}, errors.New("test distribution offline")
 	}, refuse); err == nil {
 		t.Fatal("unavailable catalog accepted")
 	}
-	if err := withInstallPayload(root, release, refresh, func(path string) error {
+	if err := withInstallPayload(root, release, identity, refresh, func(path string) error {
 		f, err := os.Open(path)
 		if err != nil {
 			return err
@@ -143,10 +149,6 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		if err := os.Rename(outer, outer+".moved"); err == nil {
 			return errors.New("verified Setup could be replaced during apply")
 		}
-		driver, base := os.Getenv("CHEZHI_HANDOFF_DRIVER"), os.Getenv("CHEZHI_HANDOFF_BASE")
-		if driver == "" || base == "" {
-			return errors.New("missing installer fixture")
-		}
 		command := exec.Command(driver, base, "healthy", "install", path)
 		command.Stdout, command.Stderr = os.Stdout, os.Stderr
 		return command.Run()
@@ -154,7 +156,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	withdrawn.Store(true)
-	if err := withInstallPayload(root, release, refresh, refuse); err == nil || !strings.Contains(err.Error(), "withdrawn") {
+	if err := withInstallPayload(root, release, identity, refresh, refuse); err == nil || !strings.Contains(err.Error(), "withdrawn") {
 		t.Fatalf("withdrawn manifest result: %v", err)
 	}
 	t.Log("FIXTURE_SIGNED_HTTPS_INSTALL_HANDOFF_PASS")

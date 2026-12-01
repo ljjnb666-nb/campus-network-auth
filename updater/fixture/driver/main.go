@@ -101,6 +101,15 @@ func extractFixtureBundle(base, label string) error {
 	if _, err := velopackbundle.Payload(setup, info.Size()-512); err == nil {
 		return errors.New("truncated Setup accepted")
 	}
+	version := "1.0.0"
+	if label == "B" {
+		version = "1.1.0"
+	}
+	if err := velopackbundle.ValidateArchive(payload, payload.Size(), velopackbundle.Identity{
+		ID: filepath.Base(base), Version: version, MainExe: "VelopackFixture.exe",
+	}); err != nil {
+		return err
+	}
 	reference, err := os.Open(packages[0])
 	if err != nil {
 		return err
