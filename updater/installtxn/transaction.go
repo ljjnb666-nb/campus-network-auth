@@ -30,6 +30,12 @@ const (
 	restored  phase = "restored"
 )
 
+// NeedsRecovery reports a durable outstanding rollback obligation.
+func NeedsRecovery(root string) (bool, error) {
+	state, err := load(root)
+	return state == pending, err
+}
+
 func marker(root string, state phase) error {
 	f, err := os.OpenFile(filepath.Join(root, string(state)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {

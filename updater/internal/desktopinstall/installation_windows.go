@@ -161,6 +161,32 @@ func (i *Installation) VerifyApplied(path string, candidate velopackbundle.Ident
 	return i.verifyInstalled(bundle, candidate)
 }
 
+// OpenVerifiedProgram pins the application image for process creation.
+// The caller holds the ancestry leases for current and the approved package.
+func (i *Installation) OpenVerifiedProgram(path string, candidate velopackbundle.Identity) (*os.File, error) {
+	bundle, err := wintransaction.OpenReadLocked(path)
+	if err != nil {
+		return nil, err
+	}
+	defer bundle.Close()
+	info, err := bundle.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if err := velopackbundle.ValidateArchive(bundle, info.Size(), candidate); err != nil {
+		return nil, err
+	}
+	program, err := wintransaction.OpenReadLocked(filepath.Join(i.root, "current", candidate.MainExe))
+	if err != nil {
+		return nil, err
+	}
+	if err := velopackbundle.VerifyProgram(bundle, info.Size(), candidate, program); err != nil {
+		program.Close()
+		return nil, err
+	}
+	return program, nil
+}
+
 func (i *Installation) VerifyRestored(old velopackbundle.Identity) error {
 	bundle, err := installtxn.OpenRollback(i.journal, wintransaction.OpenReadLocked)
 	if err != nil {

@@ -123,8 +123,8 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	if err := stageSelected(client, root, offer.Release, approved, refresh); err != nil || downloadRequests.Load() != 1 {
 		t.Fatal(err)
 	}
-	driver, base := os.Getenv("CHEZHI_HANDOFF_DRIVER"), os.Getenv("CHEZHI_HANDOFF_BASE")
-	if driver == "" || base == "" {
+	base := os.Getenv("CHEZHI_HANDOFF_BASE")
+	if base == "" {
 		t.Fatal("missing installer fixture")
 	}
 	identity := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe"}
@@ -156,9 +156,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		if err := os.Rename(outer, outer+".moved"); err == nil {
 			return errors.New("verified Setup could be replaced during apply")
 		}
-		command := exec.Command(driver, base, "healthy", "install", path)
-		command.Stdout, command.Stderr = os.Stdout, os.Stderr
-		return command.Run()
+		return applyDesktopFixture(t, base, path, func() error { return revalidateInstallOffer(root, release, refresh) })
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,4 +168,57 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		t.Fatalf("withdrawn manifest result: %v", err)
 	}
 	t.Log("FIXTURE_SIGNED_HTTPS_INSTALL_HANDOFF_PASS")
+}
+
+func TestDesktopTransactionFixture(t *testing.T) {
+	base := os.Getenv("CHEZHI_TEST_TRANSACTION_FIXTURE")
+	if base == "" {
+		t.Skip("requires the isolated Windows installation fixture")
+	}
+	path := filepath.Join(base, "bundle-B.nupkg")
+	if err := applyDesktopFixture(t, base, path, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func applyDesktopFixture(t *testing.T, base, payload string, authorize func() error) error {
+	if !strings.HasPrefix(filepath.Base(base), "CheZhiM10BFixture") {
+		return errors.New("unexpected isolated product")
+	}
+	state := filepath.Join(base, wintransaction.RootName)
+	if err := wintransaction.EnsurePrivateDirectory(state); err != nil {
+		return err
+	}
+	old := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe", Version: "1.0.0"}
+	next := old
+	next.Version = "1.1.0"
+	tx := &desktopTransaction{root: filepath.Join(base, "installation"), state: state, old: old, candidate: next,
+		authorize: func() error { return errOfferChanged }}
+	if err := tx.lock(); err != nil {
+		return err
+	}
+	defer tx.unlock()
+	if err := tx.install(payload); !errors.Is(err, errOfferChanged) {
+		return fmt.Errorf("post-backup authorization was not enforced: %v", err)
+	}
+	if pending, err := awaitingRecovery(state); err != nil || pending {
+		return errors.New("failed preflight left a rollback obligation")
+	}
+	tx.authorize = authorize
+	if err := tx.install(payload); err != nil {
+		return err
+	}
+	if err := tx.receipt.Wait(5 * time.Second); err != nil {
+		return err
+	}
+	original, err := os.ReadFile(filepath.Join(base, "data", "identity.txt"))
+	if err != nil {
+		return err
+	}
+	health, err := os.ReadFile(filepath.Join(base, "data", "health.txt"))
+	if err != nil || !bytes.Equal(health, append([]byte("B:"), original...)) {
+		return errors.New("candidate did not report the installed identity")
+	}
+	t.Log("FIXTURE_PRODUCTION_TRANSACTION_ENTRY_PASS")
+	return nil
 }

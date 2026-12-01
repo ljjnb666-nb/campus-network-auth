@@ -142,6 +142,8 @@ internal static class Program
         try
         {
 #if CHEZHI_VELOPACK
+            if (updateNonce == null && DesktopUpdateLease.NeedsRecoveryDefault())
+                return 1;
             Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
 #endif
             ExtractCore();

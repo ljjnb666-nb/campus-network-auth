@@ -26,6 +26,7 @@ import (
 
 	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/updatefeed"
+	"golang.org/x/sys/windows"
 )
 
 const origin = "https://update.082515.online"
@@ -339,13 +340,16 @@ func run(operation, approved string) error {
 		if approved != "" {
 			return errors.New("check does not take an offer digest")
 		}
-	case "stage":
+	case "stage", "install":
 		if pin, err := hex.DecodeString(approved); err != nil || len(pin) != sha256.Size ||
 			approved != strings.ToLower(approved) {
-			return errors.New("stage requires the selected offer digest")
+			return errors.New("operation requires the selected offer digest")
+		}
+		if operation == "install" && installProduct != desktopProduct {
+			return errors.New("this build does not enable desktop installation")
 		}
 	default:
-		return errors.New("use check or stage <offer_sha256>")
+		return errors.New("use check, stage <offer_sha256>, or install <offer_sha256>")
 	}
 	if channel != "stable" && channel != "internal" {
 		return errors.New("unsupported update channel")
@@ -370,7 +374,7 @@ func run(operation, approved string) error {
 		return err
 	}
 	defer releaseLock()
-	cache, err := os.UserCacheDir()
+	cache, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
 	if err != nil {
 		return err
 	}
@@ -415,7 +419,7 @@ func run(operation, approved string) error {
 	if err != nil {
 		return err
 	}
-	if operation == "stage" && !matchesOffer(catalog.Release, approved) {
+	if operation != "check" && !matchesOffer(catalog.Release, approved) {
 		fmt.Println("offer-changed")
 		return nil
 	}
@@ -430,6 +434,9 @@ func run(operation, approved string) error {
 	if !policy.Eligible {
 		fmt.Println("up-to-date")
 		return nil
+	}
+	if operation == "install" {
+		return installStaged(root, *catalog.Release, refresh)
 	}
 	if operation == "stage" {
 		if err := stageSelected(client, root, catalog.Release, approved, refresh); errors.Is(err, errOfferChanged) {
@@ -449,7 +456,7 @@ func run(operation, approved string) error {
 
 func main() {
 	if len(os.Args) < 2 || len(os.Args) > 3 {
-		fmt.Fprintln(os.Stderr, "use check or stage <offer_sha256>")
+		fmt.Fprintln(os.Stderr, "use check, stage <offer_sha256>, or install <offer_sha256>")
 		os.Exit(2)
 	}
 	var approved string

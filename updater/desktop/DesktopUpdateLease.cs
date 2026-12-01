@@ -69,6 +69,39 @@ internal static class DesktopUpdateLease
         return TryAcquire(Path.Combine(local, RootName));
     }
 
+    internal static bool NeedsRecoveryDefault()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (String.IsNullOrEmpty(local)) throw new IOException("Windows LocalAppData is unavailable.");
+        return NeedsRecovery(Path.Combine(local, RootName));
+    }
+
+    internal static bool NeedsRecovery(string root)
+    {
+        foreach (var path in Directory.EnumerateFileSystemEntries(root, "transaction-*"))
+        {
+            var type = File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint);
+            if (type != FileAttributes.Directory) throw new SecurityException("Invalid transaction directory.");
+            bool pending = HasMarker(path, "pending");
+            bool committed = HasMarker(path, "committed");
+            bool restored = HasMarker(path, "restored");
+            if ((committed && restored) || (!pending && (committed || restored)))
+                throw new SecurityException("Invalid transaction state.");
+            if (pending && !committed && !restored) return true;
+        }
+        return false;
+    }
+
+    private static bool HasMarker(string root, string name)
+    {
+        var marker = new FileInfo(Path.Combine(root, name));
+        try {
+            if ((File.GetAttributes(marker.FullName) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || marker.Length != 0)
+                throw new SecurityException("Invalid transaction marker.");
+            return true;
+        } catch (FileNotFoundException) { return false; }
+    }
+
     internal static FileStream TryAcquire(string root)
     {
         SecurityIdentifier user;

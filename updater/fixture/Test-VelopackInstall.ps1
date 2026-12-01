@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory)][string] $JsonAssembly,
     [Parameter(Mandatory)][string] $EvidenceRoot,
     [string] $SdkFixtureBin,
-    [string] $SignedHandoffFixture
+    [string] $SignedHandoffFixture,
+    [string] $TransactionEntryFixture
 )
 $ErrorActionPreference = 'Stop'
 $identity = 'CheZhiM10BFixture' + ([Guid]::NewGuid().ToString('N').Substring(0, 12))
@@ -139,12 +140,18 @@ try {
             $env:CHEZHI_HANDOFF_PUBLISHER = (Get-FileHash -LiteralPath $certificateFile).Hash.ToLowerInvariant()
             $env:CHEZHI_HANDOFF_REFERENCE = Get-FullPackage $b
             $env:CHEZHI_HANDOFF_BASE = $base
-            $env:CHEZHI_HANDOFF_DRIVER = $TransactionDriver
             Invoke-Cli $SignedHandoffFixture @('-test.run', '^TestSignedVelopackInstallHandoff$', '-test.v')
         } finally {
             Remove-Item -LiteralPath ("Cert:\LocalMachine\Root\" + $certificate.Thumbprint) -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $certificate.Thumbprint) -DeleteKey -ErrorAction SilentlyContinue
-            Remove-Item Env:CHEZHI_HANDOFF_SETUP, Env:CHEZHI_HANDOFF_PUBLISHER, Env:CHEZHI_HANDOFF_REFERENCE, Env:CHEZHI_HANDOFF_BASE, Env:CHEZHI_HANDOFF_DRIVER -ErrorAction SilentlyContinue
+            Remove-Item Env:CHEZHI_HANDOFF_SETUP, Env:CHEZHI_HANDOFF_PUBLISHER, Env:CHEZHI_HANDOFF_REFERENCE, Env:CHEZHI_HANDOFF_BASE -ErrorAction SilentlyContinue
+        }
+    } elseif ($TransactionEntryFixture) {
+        $env:CHEZHI_TEST_TRANSACTION_FIXTURE = $base
+        try {
+            Invoke-Cli $TransactionEntryFixture @('-test.run', '^TestDesktopTransactionFixture$', '-test.v')
+        } finally {
+            Remove-Item Env:CHEZHI_TEST_TRANSACTION_FIXTURE -ErrorAction SilentlyContinue
         }
     } else {
         Invoke-Cli $TransactionDriver @($base, 'healthy', 'install')

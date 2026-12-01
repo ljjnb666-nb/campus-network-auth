@@ -16,6 +16,17 @@ var ErrUpdaterMismatch = errors.New("installed Velopack engine differs from the 
 // VerifyUpdater checks the actual opened Update.exe against the engine in
 // an already authenticated full package, including before a rollback.
 func VerifyUpdater(src io.ReaderAt, size int64, want Identity, updater io.Reader) error {
+	if err := verifyPackageFile(src, size, want, "lib/app/Squirrel.exe", updater); err != nil {
+		return errors.Join(ErrUpdaterMismatch, err)
+	}
+	return nil
+}
+
+func VerifyProgram(src io.ReaderAt, size int64, want Identity, program io.Reader) error {
+	return verifyPackageFile(src, size, want, "lib/app/"+want.MainExe, program)
+}
+
+func verifyPackageFile(src io.ReaderAt, size int64, want Identity, name string, installed io.Reader) error {
 	if err := ValidateArchive(src, size, want); err != nil {
 		return err
 	}
@@ -24,7 +35,7 @@ func VerifyUpdater(src io.ReaderAt, size int64, want Identity, updater io.Reader
 		return err
 	}
 	for _, entry := range reader.File {
-		if entry.Name != "lib/app/Squirrel.exe" {
+		if entry.Name != name {
 			continue
 		}
 		archive, err := entry.Open()
@@ -37,13 +48,13 @@ func VerifyUpdater(src io.ReaderAt, size int64, want Identity, updater io.Reader
 		if err != nil {
 			return err
 		}
-		actual, err := fileDigest(updater, size)
+		actual, err := fileDigest(installed, size)
 		if err == nil && bytes.Equal(actual, expected) {
 			return nil
 		}
-		return ErrUpdaterMismatch
+		return errors.New("installed bytes differ from full package")
 	}
-	return errors.New("full package lacks the Velopack engine")
+	return errors.New("file is absent from full package")
 }
 
 // VerifyInstalled compares a Velopack full package to the live version it

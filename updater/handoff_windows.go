@@ -74,6 +74,13 @@ func withInstallPayload(root string, approved updatefeed.Release, identity velop
 		return errors.New("extracted package changed before handoff")
 	}
 
+	if err := revalidateInstallOffer(root, approved, refresh); err != nil {
+		return err
+	}
+	return apply(path)
+}
+
+func revalidateInstallOffer(root string, approved updatefeed.Release, refresh func() (updatefeed.Catalog, error)) error {
 	catalog, err := refresh()
 	if err != nil {
 		return err
@@ -90,5 +97,5 @@ func withInstallPayload(root string, approved updatefeed.Release, identity velop
 			return errors.New("staged update does not apply to this rollout cohort")
 		}
 	}
-	return apply(path)
+	return nil
 }

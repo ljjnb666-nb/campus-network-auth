@@ -111,3 +111,34 @@ func TestDesktopAndUpdaterExcludeEachOtherAcrossProcesses(t *testing.T) {
 	}
 	t.Log("desktop and updater honored the same Windows lease in separate processes")
 }
+
+func TestDesktopStartupRecognizesDurableRecoveryObligation(t *testing.T) {
+	exe := os.Getenv("CHEZHI_DESKTOP_LEASE_FIXTURE")
+	if exe == "" {
+		t.Skip("desktop lease fixture built by Windows contract workflow")
+	}
+	root := filepath.Join(t.TempDir(), RootName)
+	if err := EnsurePrivateDirectory(root); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(root, "transaction-fixture")
+	if err := EnsurePrivateDirectory(journal); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		actual, err := exec.Command(exe, root, "journal").CombinedOutput()
+		if err != nil || strings.TrimSpace(string(actual)) != want {
+			t.Fatalf("want %q, got %q: %v", want, actual, err)
+		}
+	}
+	check("READY")
+	if err := os.WriteFile(filepath.Join(journal, "pending"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("PENDING")
+	if err := os.WriteFile(filepath.Join(journal, "committed"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("READY")
+}
