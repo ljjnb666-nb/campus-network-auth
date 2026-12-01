@@ -1,10 +1,10 @@
 name: M10-B Windows Velopack installation fixture
 on:
   pull_request:
-    paths: ['updater/**', '.github/workflows/m10b-velopack-fixture.yml']
+    paths: ['updater/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
   push:
     branches: [codex/m10b-client-updates]
-    paths: ['updater/**', '.github/workflows/m10b-velopack-fixture.yml']
+    paths: ['updater/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
 permissions:
   contents: read
 jobs:
@@ -57,6 +57,11 @@ jobs:
           $json = Join-Path $tools.FullName 'Json130r4.zip'
           if ((Get-FileHash $json).Hash.ToLowerInvariant() -ne '838078652a64d96dff911fda42d0dcc66411b3cffb621a48c4b56beb01251400') { throw 'Newtonsoft.Json digest mismatch' }
           Expand-Archive -LiteralPath $json -DestinationPath (Join-Path $tools.FullName 'json')
+      - name: Compile the licensed desktop and verify Velopack lifecycle entry points
+        shell: pwsh
+        run: |
+          $tools = "$env:RUNNER_TEMP/m10b-tools"
+          & ./scripts/Test-LicensedCandidateCompile.ps1 -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll"
       - name: Build the pinned native license SDK and disposable HTTPS server
         working-directory: license-sdk-fixture
         shell: pwsh

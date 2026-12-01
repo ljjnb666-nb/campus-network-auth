@@ -40,3 +40,5 @@
 独立 Windows 工作流在临时托管运行器上签发本次运行专用的测试代码签名证书。签名包通过回环 HTTPS 上的 Ed25519 清单下载，交接检查错误发布者、分发不可达及撤回，随后由本地 Velopack Update.exe 安装。可通过 `FIXTURE_SIGNED_HTTPS_INSTALL_HANDOFF_PASS` 核对这条链路。测试证书只用于该运行器。
 
 正式客户端的安装确认和正常退出流程、生产安装目录 ACL、认证会话保护，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。
+
+许可桌面候选的构建可额外传入 `-VelopackAssemblyPath` 和 `-NewtonsoftAssemblyPath`，并同时提供已核验的更新辅助程序、SHA256 和版本。构建核对指定两份程序集的固定 SHA256，调用 Velopack 启动钩子时禁用自动应用待更新包。普通启动和安装钩子由同一入口处理，原许可检查与更新清单验证继续使用已配置的信任材料。

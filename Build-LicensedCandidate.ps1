@@ -11,7 +11,9 @@ param(
     [string]$CaDerPath = '',
     [string]$UpdateHelperPath = '',
     [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$UpdateHelperSha256,
-    [ValidatePattern('^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$')][string]$UpdateVersion
+    [ValidatePattern('^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$')][string]$UpdateVersion,
+    [string]$VelopackAssemblyPath = '',
+    [string]$NewtonsoftAssemblyPath = ''
 )
 $ErrorActionPreference='Stop'
 $uri=$null
@@ -37,6 +39,12 @@ function HexBase64([string]$hex) {
     $bytes=New-Object byte[] ($hex.Length/2)
     for ($i=0;$i -lt $bytes.Length;$i++) { $bytes[$i]=[Convert]::ToByte($hex.Substring($i*2,2),16) }
     return [Convert]::ToBase64String($bytes)
+}
+function Copy-PinnedAssembly([string]$InputPath, [string]$Destination, [string]$Sha256) {
+    $item=Get-Item -LiteralPath $InputPath
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid runtime assembly path' }
+    Copy-Item -LiteralPath $item.FullName -Destination $Destination
+    if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash -ne $Sha256) { throw 'Unexpected runtime assembly digest' }
 }
 $out=Join-Path $PSScriptRoot ('build-licensed-candidate-'+[Guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $out)
@@ -64,7 +72,8 @@ internal static class CandidateTrust {
     $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.ServiceProcess.dll','/r:System.Management.dll','/r:System.Security.dll')
     $sources=@('Program.cs','CredentialStore.cs','ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs','licensing/AuthorizationState.cs','licensing/WindowsDeviceKey.cs','licensing/DeviceEnrollment.cs','licensing/NativeLicenseClient.cs','licensing/LicenseCoordinator.cs','licensing/DesktopLicenseGate.cs','licensing/LicenseCardStore.cs','licensing/LicenseRenewalSchedule.cs','licensing/LicenseCardInput.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $_)).Path }
-    $arguments=@('/nologo','/target:winexe','/platform:x64','/optimize+','/define:CHEZHI_LICENSED',"/out:$exe",('/win32icon:'+(Join-Path $PSScriptRoot 'chezhi.ico')),('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),("/resource:$coreCopy"+',Chezhi.AuthCore'),('/resource:'+(Join-Path $PSScriptRoot 'Licenses.txt')+',Chezhi.Licenses'))
+    $arguments=@('/nologo','/target:winexe','/platform:x64','/optimize+',"/out:$exe",('/win32icon:'+(Join-Path $PSScriptRoot 'chezhi.ico')),('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),("/resource:$coreCopy"+',Chezhi.AuthCore'),('/resource:'+(Join-Path $PSScriptRoot 'Licenses.txt')+',Chezhi.Licenses'))
+    $defines=@('CHEZHI_LICENSED')
     $updateStamp=$null
     if ($UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion) {
         if (!$UpdateHelperPath -or !$UpdateHelperSha256 -or !$UpdateVersion) { throw 'Update preview requires helper, trusted digest and version together' }
@@ -76,9 +85,19 @@ internal static class CandidateTrust {
         $updateStamp=Join-Path $out 'UpdateBuildInfo.cs'
         "internal static class UpdateBuildInfo { internal const string Version = ""$UpdateVersion""; internal const string HelperHash = ""$UpdateHelperSha256""; }" |
             Set-Content -LiteralPath $updateStamp -Encoding UTF8
-        $arguments = $arguments | ForEach-Object { if ($_ -eq '/define:CHEZHI_LICENSED') { '/define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW' } else { $_ } }
+        $defines += 'CHEZHI_UPDATE_PREVIEW'
         $sources += @((Join-Path $PSScriptRoot 'updater/desktop/UpdatePanel.cs'), $updateStamp)
     }
+    if ($VelopackAssemblyPath -or $NewtonsoftAssemblyPath) {
+        if (!$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath -or !$updateStamp) { throw 'Velopack requires both pinned assemblies and the signed updater configuration' }
+        $velopack=Join-Path $out 'Velopack.dll'
+        $newtonsoft=Join-Path $out 'Newtonsoft.Json.dll'
+        Copy-PinnedAssembly $VelopackAssemblyPath $velopack '56CE5247B40CA20F6EBFFA7CB388FB847BD666BA778D85B7494FD8F10F263E17'
+        Copy-PinnedAssembly $NewtonsoftAssemblyPath $newtonsoft 'E0C40CFC6AA59C6DCA061D5054FAA9DD6EC8C8F1E626E34B713C157A9EB202B3'
+        $refs += @("/r:$velopack", "/r:$newtonsoft")
+        $defines += 'CHEZHI_VELOPACK'
+    }
+    $arguments += '/define:'+($defines -join ',')
     & $csc $arguments $refs $sources $trust
     if ($LASTEXITCODE -ne 0) { throw 'Licensed candidate compile failed' }
     if ($updateStamp) { Remove-Item -LiteralPath $updateStamp -Force }
@@ -86,6 +105,7 @@ internal static class CandidateTrust {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($exe+'.config')
     $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='57369b9097534530db1b018e2ff9adbaa24c6578';sdkSha256=$SdkSha256;coreSha256=$m.Groups[1].Value;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
+    if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'candidate-manifest.json') -Encoding UTF8
     Write-Host "NON-RELEASE candidate: $out"
 } catch {

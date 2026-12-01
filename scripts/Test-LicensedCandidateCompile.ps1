@@ -1,5 +1,10 @@
 # Compile-only source check, with deliberately unusable trust configuration.
 # No resources embedded or uploaded. Negative-only CLI and UI probes execute.
+[CmdletBinding()]
+param(
+    [string]$VelopackAssemblyPath,
+    [string]$NewtonsoftAssemblyPath
+)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('chezhi-license-compile-'+[Guid]::NewGuid().ToString('N'))
@@ -73,6 +78,23 @@ internal static class CandidateTrust {
     )
     Test-DeniedProcessBatch -Binary $exe -Cases $negativeCases
     Write-Host 'PASS licensed candidate x64 compile, privileged prepare and self-test denial; concurrent negative CLI probes'
+    if ($VelopackAssemblyPath -or $NewtonsoftAssemblyPath) {
+        if (!$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath) { throw 'Both pinned runtime assemblies are required' }
+        $velo=(Copy-Item -LiteralPath $VelopackAssemblyPath -Destination (Join-Path $temp 'Velopack.dll') -PassThru).FullName
+        $json=(Copy-Item -LiteralPath $NewtonsoftAssemblyPath -Destination (Join-Path $temp 'Newtonsoft.Json.dll') -PassThru).FullName
+        if ((Get-FileHash -LiteralPath $velo).Hash -ne '56CE5247B40CA20F6EBFFA7CB388FB847BD666BA778D85B7494FD8F10F263E17' -or
+            (Get-FileHash -LiteralPath $json).Hash -ne 'E0C40CFC6AA59C6DCA061D5054FAA9DD6EC8C8F1E626E34B713C157A9EB202B3') {
+            throw 'Runtime assembly digest mismatch'
+        }
+        $installerCandidate=Join-Path $temp 'installer-compile-only.exe'
+        & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_VELOPACK "/out:$installerCandidate" "/r:$velo" "/r:$json" $refs $sources $trust $updateSource $previewTrust
+        if ($LASTEXITCODE -ne 0) { throw 'Licensed Velopack startup compile failed' }
+        Test-DeniedProcessBatch -Binary $installerCandidate -Cases ($negativeCases + @(
+            @{arg='--veloapp-install 1.0.0';code=0;label='Velopack install lifecycle exit'},
+            @{arg='--veloapp-updated 1.1.0';code=0;label='Velopack update lifecycle exit'}
+        ))
+        Write-Host 'PASS licensed candidate Velopack lifecycle hooks and CLI boundary'
+    }
     $fixture=Join-Path $temp 'negative-ui-fixture.exe'
     & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST "/out:$fixture" $refs $sources $trust
     if ($LASTEXITCODE -ne 0) { throw 'Negative-only licensed UI fixture compile failed' }

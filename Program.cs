@@ -41,6 +41,10 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+#if CHEZHI_VELOPACK
+        // Apply is owned by the signed update transaction, including on restart.
+        Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
+#endif
         if (args.Length == 1 && args[0] == "--admin-prepare")
         {
 #if CHEZHI_LICENSED
