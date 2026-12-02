@@ -70,7 +70,7 @@ func mutex() (func(), error) {
 	return closeHandle, nil
 }
 
-func saveCheckpoint(path string, state updatefeed.Checkpoint) error {
+func saveCheckpoint(path string, state any) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".state-")
 	if err != nil {
 		return err
@@ -88,33 +88,6 @@ func saveCheckpoint(path string, state updatefeed.Checkpoint) error {
 		return closed
 	}
 	return os.Rename(f.Name(), path)
-}
-
-// catalogSession keeps the checkpoint outside the replaceable application
-// directory. An updater from any installed version resumes the same sequence.
-func catalogSession(root string, client *http.Client, keys []ed25519.PublicKey, name string, floor uint64) (func() (updatefeed.Catalog, error), error) {
-	path := filepath.Join(root, "checkpoint.json")
-	var checkpoint updatefeed.Checkpoint
-	if f, err := wintransaction.OpenReadLocked(path); err == nil {
-		body, err := readLimited(f, 2048)
-		f.Close()
-		if err != nil || json.Unmarshal(body, &checkpoint) != nil {
-			return nil, errors.New("invalid update checkpoint")
-		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	return func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalog(client, keys, name, checkpoint, floor, time.Now())
-		if err != nil {
-			return updatefeed.Catalog{}, err
-		}
-		if err := saveCheckpoint(path, next); err != nil {
-			return updatefeed.Catalog{}, err
-		}
-		checkpoint = next
-		return catalog, nil
-	}, nil
 }
 
 type downloadProgress struct {
