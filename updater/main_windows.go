@@ -44,26 +44,10 @@ func readLimited(reader io.Reader, max int64) ([]byte, error) {
 	return data, err
 }
 
-func response(client *http.Client, path string, offset int64) (*http.Response, error) {
-	req, err := http.NewRequest(http.MethodGet, origin+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept-Encoding", "identity")
-	if offset != 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-	}
-	res, err := client.Do(req)
+func get(client *http.Client, path string, max int64) ([]byte, error) {
+	res, err := distributionResponse(client, origin+path, 0)
 	if err != nil {
 		return nil, errors.New("update distribution unavailable")
-	}
-	return res, nil
-}
-
-func get(client *http.Client, path string, max int64) ([]byte, error) {
-	res, err := response(client, path, 0)
-	if err != nil {
-		return nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
@@ -168,54 +152,8 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 		return err
 	}
 	defer partial.Close()
-	info, err := partial.Stat()
-	if err != nil {
+	if err := downloadPackage(client, partial, release, packageMirrorHost); err != nil {
 		return err
-	}
-	offset := info.Size()
-	if offset > release.Bytes {
-		return errors.New("partial package exceeds signed size")
-	}
-	if offset < release.Bytes {
-		res, err := response(client, "/packages/"+release.PackageSHA256+".exe", offset)
-		if err != nil {
-			return err
-		}
-		defer res.Body.Close()
-		if res.StatusCode == http.StatusPartialContent && offset > 0 {
-			expected := fmt.Sprintf("bytes %d-%d/%d", offset, release.Bytes-1, release.Bytes)
-			if res.Header.Get("Content-Range") != expected {
-				return errors.New("invalid resume range")
-			}
-		} else if res.StatusCode == 200 {
-			offset = 0
-		} else {
-			return errors.New("unexpected package response")
-		}
-		remaining := release.Bytes - offset
-		if res.ContentLength >= 0 && res.ContentLength != remaining {
-			return errors.New("package response length mismatch")
-		}
-		if _, err := partial.Seek(offset, io.SeekStart); err != nil {
-			return err
-		}
-		if offset == 0 {
-			if err := partial.Truncate(0); err != nil {
-				return err
-			}
-		}
-		now := time.Now()
-		progress := &downloadProgress{downloaded: offset, total: release.Bytes, started: now, reported: now}
-		written, err := io.Copy(io.MultiWriter(partial, progress), io.LimitReader(res.Body, remaining+1))
-		if err == nil {
-			err = partial.Sync()
-		}
-		if err != nil {
-			return errors.New("download interrupted; partial saved")
-		}
-		if written != remaining {
-			return errors.New("package download size mismatch")
-		}
 	}
 	if _, err := partial.Seek(0, io.SeekStart); err != nil {
 		return err

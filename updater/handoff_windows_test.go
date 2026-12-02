@@ -141,6 +141,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 		t.Fatal("WinForms did not retrieve the signed package from distribution")
 	}
 	identity := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe"}
+	t.Run("package mirror", func(t *testing.T) { testSignedPackageMirror(t, body, release, identity) })
 	refuse := func(_ string) error { t.Fatal("unexpected apply"); return nil }
 	wrongSigner := release
 	wrongSigner.PublisherSHA256 = strings.Repeat("0", 64)
