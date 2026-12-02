@@ -136,7 +136,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	if err := os.WriteFile(ca, server.Certificate().Raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	runInstalledUpdatePanel(t, base, approved, "signed", server.URL, ca)
+	runInstalledUpdatePanel(t, base, approved, "signed", server.URL, ca, pin)
 	if downloadRequests.Load() != 2 {
 		t.Fatal("WinForms did not retrieve the signed package from distribution")
 	}

@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,7 +52,7 @@ func TestRecoveryGrantReplacesPoisonedSequenceWithoutResettingNewEpoch(t *testin
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
 	})}
 	active := func(keys ...ed25519.PublicKey) (func() (updatefeed.Catalog, error), error) {
-		return catalogSession(root, client, keys, "internal", 40)
+		return catalogSession(root, client, keys, "internal", 40, []string{strings.Repeat("c", 64)})
 	}
 	refresh := func(keys ...ed25519.PublicKey) func() (updatefeed.Catalog, error) {
 		t.Helper()
@@ -128,5 +130,56 @@ func TestRecoveryGrantReplacesPoisonedSequenceWithoutResettingNewEpoch(t *testin
 	recoveryGrant, recoverySignature = "", ""
 	if _, err := active(oldPub); err == nil {
 		t.Fatal("epoch-aware updater downgraded the recovered state")
+	}
+}
+
+func TestCatalogCannotAuthorizeAnUnpinnedPublisher(t *testing.T) {
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, next := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	pins, err := parseTrustedPublishers(first + "," + next)
+	if err != nil || len(pins) != 2 {
+		t.Fatalf("could not pin two publishers: %v", err)
+	}
+	for _, bad := range []string{"", first + "," + first, strings.Repeat("0", 64), strings.ToUpper(first)} {
+		if _, err := parseTrustedPublishers(bad); err == nil {
+			t.Fatal("invalid publisher policy accepted")
+		}
+	}
+	now := time.Now().UTC().Add(-time.Minute)
+	release := &updatefeed.Release{Version: "1.2.3", Commit: strings.Repeat("c", 40), Policy: "recommended",
+		PackageSHA256: strings.Repeat("d", 64), PublisherSHA256: strings.Repeat("e", 64), Bytes: 128, MinimumVersion: "1.2.3"}
+	catalog := updatefeed.Catalog{Schema: updatefeed.Schema, Channel: "internal", Sequence: 9999, Issued: now,
+		Expires: now.Add(time.Hour), Release: release}
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		raw, err := json.Marshal(catalog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(map[string][]byte{"catalog": raw, "signature": ed25519.Sign(private, raw)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})}
+	root := t.TempDir()
+	refresh, err := catalogSession(root, client, []ed25519.PublicKey{pub}, "internal", 40, pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refresh(); !errors.Is(err, errUntrustedPublisher) {
+		t.Fatalf("signature authorized its own publisher: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "checkpoint.json")); !os.IsNotExist(err) {
+		t.Fatal("unapproved publisher advanced the on-disk checkpoint")
+	}
+	for seq, pin := range pins {
+		catalog.Sequence = uint64(40 + seq)
+		release.PublisherSHA256 = pin
+		if _, err := refresh(); err != nil {
+			t.Fatalf("pinned publisher refused during rollover: %v", err)
+		}
 	}
 }

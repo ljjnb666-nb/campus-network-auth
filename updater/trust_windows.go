@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"chezhi.local/windowsupdater/internal/wintransaction"
@@ -19,6 +21,25 @@ import (
 var recoveryAuthority string
 var recoveryGrant string
 var recoverySignature string
+
+// SHA256 digests of independently trusted Authenticode certificates.
+var trustedPublishers string
+
+var errUntrustedPublisher = errors.New("catalog publisher is outside the updater trust pins")
+
+func parseTrustedPublishers(value string) ([]string, error) {
+	pins := strings.Split(value, ",")
+	if len(pins) > 2 || (len(pins) == 2 && pins[0] == pins[1]) {
+		return nil, errors.New("one or two distinct Authenticode publisher pins required")
+	}
+	for _, pin := range pins {
+		certDigest, err := hex.DecodeString(pin)
+		if err != nil || len(certDigest) != 32 || strings.ToLower(pin) != pin || strings.Trim(pin, "0") == "" {
+			return nil, errors.New("updater has no valid build-time Authenticode publisher pin")
+		}
+	}
+	return pins, nil
+}
 
 type recoveryCheckpoint struct {
 	Authority   string
@@ -59,7 +80,10 @@ func buildRecoveryTrust(name string, floor uint64, keys []ed25519.PublicKey) (ui
 
 // The recovered state is a separate atomic record so a pre-recovery binary
 // cannot overwrite it by saving to the legacy checkpoint path.
-func catalogSession(root string, client *http.Client, keys []ed25519.PublicKey, name string, floor uint64) (func() (updatefeed.Catalog, error), error) {
+func catalogSession(root string, client *http.Client, keys []ed25519.PublicKey, name string, floor uint64, publishers []string) (func() (updatefeed.Catalog, error), error) {
+	if len(publishers) == 0 {
+		return nil, errors.New("Authenticode publisher pins are required")
+	}
 	epoch, digest, err := buildRecoveryTrust(name, floor, keys)
 	if err != nil {
 		return nil, err
@@ -93,6 +117,9 @@ func catalogSession(root string, client *http.Client, keys []ed25519.PublicKey, 
 		catalog, next, err := fetchCatalog(client, keys, name, checkpoint, floor, time.Now())
 		if err != nil {
 			return updatefeed.Catalog{}, err
+		}
+		if catalog.Release != nil && !slices.Contains(publishers, catalog.Release.PublisherSHA256) {
+			return updatefeed.Catalog{}, errUntrustedPublisher
 		}
 		if epoch == 1 {
 			err = saveCheckpoint(legacyPath, next)

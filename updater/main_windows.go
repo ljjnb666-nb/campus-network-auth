@@ -293,6 +293,10 @@ func run(operation, approved string, desktopPID uint32) error {
 	if err != nil {
 		return err
 	}
+	publishers, err := parseTrustedPublishers(trustedPublishers)
+	if err != nil {
+		return err
+	}
 	releaseLock, err := mutex()
 	if err != nil {
 		return err
@@ -317,7 +321,7 @@ func run(operation, approved string, desktopPID uint32) error {
 	}
 	defer closeDirectories()
 	client := &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	refresh, err := catalogSession(root, client, keys, channel, floor)
+	refresh, err := catalogSession(root, client, keys, channel, floor, publishers)
 	if err != nil {
 		return err
 	}

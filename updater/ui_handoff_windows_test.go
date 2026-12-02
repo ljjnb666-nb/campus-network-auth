@@ -118,8 +118,12 @@ func fixtureUpdateCommand(mode string) error {
 	if err != nil {
 		return err
 	}
+	publishers, err := parseTrustedPublishers(os.Getenv("CHEZHI_TEST_UI_PUBLISHER"))
+	if err != nil {
+		return err
+	}
 	root := filepath.Join(base, "data", "ui-inbox")
-	refresh, err := catalogSession(root, client, keys, channel, floor)
+	refresh, err := catalogSession(root, client, keys, channel, floor, publishers)
 	if err != nil {
 		return err
 	}
@@ -158,7 +162,7 @@ func uiFixtureSigner() ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(seed[:])
 }
 
-func runInstalledUpdatePanel(t *testing.T, base, pin, mode, serverURL, ca string) {
+func runInstalledUpdatePanel(t *testing.T, base, pin, mode, serverURL, ca, publisherPin string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
@@ -166,7 +170,7 @@ func runInstalledUpdatePanel(t *testing.T, base, pin, mode, serverURL, ca string
 	cmd := exec.CommandContext(ctx, program)
 	cmd.Env = append(os.Environ(),
 		"CHEZHI_TEST_TRANSACTION_FIXTURE="+base, "CHEZHI_TEST_UI_WORKER="+mode,
-		"CHEZHI_TEST_UI_APPROVED="+pin, "CHEZHI_TEST_UI_ENDPOINT="+serverURL, "CHEZHI_TEST_UI_CA="+ca)
+		"CHEZHI_TEST_UI_APPROVED="+pin, "CHEZHI_TEST_UI_ENDPOINT="+serverURL, "CHEZHI_TEST_UI_CA="+ca, "CHEZHI_TEST_UI_PUBLISHER="+publisherPin)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("WinForms update interaction failed: %v\n%s", err, out)
 	}
@@ -188,5 +192,5 @@ func runInstalledUpdatePanel(t *testing.T, base, pin, mode, serverURL, ca string
 
 func TestInstalledUpdatePanelInteraction(t *testing.T) {
 	base := selfUpgradeFixtureBase(t)
-	runInstalledUpdatePanel(t, base, strings.Repeat("a", 64), "synthetic", "", "")
+	runInstalledUpdatePanel(t, base, strings.Repeat("a", 64), "synthetic", "", "", "")
 }

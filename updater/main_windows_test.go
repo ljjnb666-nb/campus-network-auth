@@ -267,7 +267,7 @@ func TestCatalogSessionPreservesReplayFloorAcrossKeyRotation(t *testing.T) {
 	root := t.TempDir()
 	start := func(keys ...ed25519.PublicKey) func() (updatefeed.Catalog, error) {
 		t.Helper()
-		refresh, err := catalogSession(root, client, keys, "internal", 40)
+		refresh, err := catalogSession(root, client, keys, "internal", 40, []string{strings.Repeat("c", 64)})
 		if err != nil {
 			t.Fatal(err)
 		}

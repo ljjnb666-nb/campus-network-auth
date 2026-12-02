@@ -82,7 +82,7 @@ func TestInstalledWorkerCatalogProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := filepath.Join(base, "data", "worker-checkpoint")
-	refresh, err := catalogSession(cache, client, keys, channel, floor)
+	refresh, err := catalogSession(cache, client, keys, channel, floor, []string{strings.Repeat("c", 64)})
 	if err != nil {
 		t.Fatal(err)
 	}
