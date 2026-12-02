@@ -27,7 +27,7 @@ $manifest = Get-Content -LiteralPath (Join-Path $source.FullName 'candidate-mani
 $version = $manifest.updateVersion
 if ($manifest.status -cne 'NON_RELEASE_CANDIDATE' -or $manifest.updateInstall -isnot [bool] -or
     !$manifest.updateInstall -or $manifest.velopackVersion -cne '1.2.161' -or
-    $version -notmatch '^(0|[1-9][0-9]{0,4}).(0|[1-9][0-9]{0,4}).(0|[1-9][0-9]{0,4})$') {
+    $version -notmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z') {
     throw 'Expected an installation-enabled licensed candidate built with Velopack 1.2.161.'
 }
 $config = Join-Path $PSScriptRoot '../app.config'
