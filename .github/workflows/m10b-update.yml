@@ -1,0 +1,50 @@
+name: M10-B Windows update contract
+on:
+  pull_request:
+    paths: ['updater/**', '.github/workflows/m10b-update.yml']
+  push:
+    branches: [codex/m10b-client-updates]
+permissions:
+  contents: read
+jobs:
+  windows-contract:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ljjnb666-nb/chezhi-license
+          ref: 6114cb5c02078dad3acb69aa9453abcd67ebf79b
+          path: server-contract
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Compare protocol sources
+        shell: bash
+        run: |
+          git diff --no-index --ignore-cr-at-eol updater/updatefeed/feed.go server-contract/updatefeed/feed.go
+          git diff --no-index --ignore-cr-at-eol updater/updatefeed/recovery.go server-contract/updatefeed/recovery.go
+          git diff --no-index --ignore-cr-at-eol updater/updatefeed/outcomes.go server-contract/updatefeed/outcomes.go
+          git diff --no-index --ignore-cr-at-eol updater/updatefeed/feed_test.go server-contract/updatefeed/feed_test.go
+          git diff --no-index --ignore-cr-at-eol updater/updatefeed/policy_test.go server-contract/updatefeed/policy_test.go
+      - name: Windows verifier tests and build
+        shell: pwsh
+        working-directory: updater
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $env:CHEZHI_DESKTOP_LEASE_FIXTURE = "$env:RUNNER_TEMP/DesktopUpdateLeaseSmoke.exe"
+          $sources = @('desktop/DesktopUpdateLease.cs', 'desktop/DesktopUpdateLeaseSmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }
+          & $csc /nologo /platform:x64 /target:exe "/out:$env:CHEZHI_DESKTOP_LEASE_FIXTURE" $sources
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -v ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go vet ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -o "$env:RUNNER_TEMP/CheZhi.Update.exe" .

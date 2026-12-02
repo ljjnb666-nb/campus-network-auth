@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -41,6 +41,18 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        string updateNonce = null;
+#if CHEZHI_VELOPACK
+        updateNonce = DesktopUpdateHealth.GetNonce(args);
+        // Fast hooks run inside Velopack's installation operation. Ordinary
+        // startup takes the desktop lease before Velopack cache housekeeping.
+        if (args.Length == 2 && (args[0] == "--veloapp-install" || args[0] == "--veloapp-updated" ||
+            args[0] == "--veloapp-obsolete" || args[0] == "--veloapp-uninstall"))
+        {
+            Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
+            return 2;
+        }
+#endif
         if (args.Length == 1 && args[0] == "--admin-prepare")
         {
 #if CHEZHI_LICENSED
@@ -53,7 +65,7 @@ internal static class Program
 #endif
         }
 #if CHEZHI_LICENSED && CHEZHI_LICENSED_TEST
-        // Resource-less negative fixture has exactly one test entrypoint.
+        // The isolated fixture has exactly one test entrypoint.
         // It cannot restore a service, run legacy probes, or open the
         // production startup path. The prepare refusal above is retained.
         if (args.Length == 1 && args[0] == "--self-test-license-boundary") return LicensedBoundaryTests();
@@ -62,7 +74,7 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--admin-restore") return ChangeService(false);
 #if CHEZHI_LICENSED
         // Production-shaped candidate accepts no offline self-test commands.
-        if (args.Length != 0) return 2;
+        if (args.Length != 0 && updateNonce == null) return 2;
 #endif
 #endif
         if (args.Length == 1 && args[0] == "--self-test-logic") return LogicTests();
@@ -90,7 +102,7 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--self-test-ui-stress") return ApplicationLifecycleTests(true);
         if (args.Length == 1 && args[0] == "--self-test-stub") return StubTestChild();
         if (args.Length == 2 && args[0] == "--self-test-credential-read") return CredentialReadTest(args[1]);
-        if (args.Length != 0) return 2;
+        if (args.Length != 0 && updateNonce == null) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         string identity = WindowsIdentity.GetCurrent().User.Value;
@@ -101,19 +113,54 @@ internal static class Program
         {
             if (!created)
             {
+                if (updateNonce != null) return 1;
                 if (!SignalExistingWindow(eventName))
                     MessageBox.Show("澈知科技已在运行，请到系统托盘双击图标打开。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
             }
+#if CHEZHI_VELOPACK
+            FileStream updateLease;
+            try { updateLease = DesktopUpdateLease.TryAcquireDefault(); }
+            catch (Exception e)
+            {
+                if (!(e is IOException || e is UnauthorizedAccessException || e is System.Security.SecurityException || e is System.ComponentModel.Win32Exception)) throw;
+                if (updateNonce != null) return 1;
+                MessageBox.Show("无法验证更新目录权限，请检查 Windows 用户配置。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+            if (updateLease == null)
+            {
+                // Do not hold the versioned executable open while asking
+                // the user to dismiss a dialog owned by a racing launch.
+                return 1;
+            }
+            using (updateLease)
+#endif
             using (var showEvent = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, eventName))
             using (var shutdown = new System.Threading.ManualResetEvent(false))
             {
         try
         {
+#if CHEZHI_VELOPACK
+            if (updateNonce == null && DesktopUpdateLease.NeedsRecoveryDefault())
+            {
+#if CHEZHI_DESKTOP_HANDOFF
+                DesktopInstallHandoff.RecoverAtStartupAsync().GetAwaiter().GetResult();
+                return 0;
+#else
+                return 1;
+#endif
+            }
+            Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
+#endif
             ExtractCore();
             using (var window = new MainWindow())
             {
                 var handle = window.Handle;
+#if CHEZHI_VELOPACK
+                if (updateNonce != null && !DesktopUpdateHealth.WaitForCommit(UpdateBuildInfo.Version, updateNonce))
+                    return 1;
+#endif
                 var listener = new System.Threading.Thread(delegate() {
                     var handles = new System.Threading.WaitHandle[] { showEvent, shutdown };
                     while (System.Threading.WaitHandle.WaitAny(handles) == 0)
@@ -132,6 +179,7 @@ internal static class Program
         }
         catch (Exception)
         {
+            if (updateNonce != null) return 1;
             MessageBox.Show("程序初始化失败，请确认临时文件目录可用后重试。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
@@ -1323,6 +1371,12 @@ internal static class Program
             if (!denied || corePath != null) return 1;
             using (var window = new MainWindow(dir, true))
             {
+#if CHEZHI_DESKTOP_HANDOFF
+                if (!window.CheckUpdateAdmissionForTest()) return 1;
+#if CHEZHI_UPDATE_NATIVE_PROBE
+                if (!window.CheckNativeCoreUpdateRefusalForTest()) return 1;
+#endif
+#endif
                 window.Show(); Application.DoEvents();
                 if (!window.CheckLicensedBoundaryForTest()) return 1;
                 window.Dispose();
@@ -1339,6 +1393,30 @@ internal static class Program
 #endif
 
 #if CHEZHI_LICENSED && CHEZHI_LICENSE_UI_TEST
+#if NATIVE_CORE_UPGRADE_FIXTURE
+    internal static int RunInstalledUpdateWindowFixture(string root, Func<Form, int> receipt)
+    {
+        Guid id = Guid.Parse(File.ReadAllText(Path.Combine(root, "profile-id.txt")));
+        string credentials = Path.Combine(root, "campus-credentials-fixture");
+        using (var window = new MainWindow(credentials, true, id))
+        {
+            int result = 32;
+            window.Shown += async delegate {
+                try
+                {
+                    if (await window.CheckInstalledUpdateWindowFixture())
+                        result = receipt(window);
+                }
+                catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name); }
+                finally { Application.ExitThread(); }
+            };
+            Application.Run(window);
+            window.Dispose();
+            return window.CheckDisposedResourcesForTest() && corePath == null ? result : 32;
+        }
+    }
+#endif
+
     internal static async Task CheckOnlineMainWindowFixture(Guid id, string card)
     {
         string dir = Path.Combine(Path.GetTempPath(), "ChezhiOnlineMainWindow-" + Guid.NewGuid().ToString("N"));
@@ -1641,6 +1719,10 @@ internal static class Program
         private bool loadedCredential;
         private Process running;
         private bool stopping, closingAfterStop, serviceBusy, exitRequested;
+#if CHEZHI_UPDATE_PREVIEW
+        private readonly UpdatePolicyLease releasePolicy = new UpdatePolicyLease();
+        private int updateQueryGeneration;
+#endif
         // —— 有界自动恢复（A06，不变量：用户主动停止/退出后绝不自动重启）——
         private bool userStopped;      // 用户主动停止或退出：取消一切待执行重试
         private bool runSawProgress;   // 本轮核心是否到达过"等待网络/认证成功/已联网"（未到达即失败=疑似凭据问题，不自动重试）
@@ -2020,6 +2102,17 @@ internal static class Program
             trayRecover = trayMenu.Items.Add("核对遗留服务事务", null, async delegate { ShowFromTray(); await RecoverInterruptedJournalAsync(); });
             trayMenu.Opening += delegate { RefreshOperationPermissions(); };
             trayMenu.Items.Add(new ToolStripSeparator());
+#if CHEZHI_UPDATE_PREVIEW
+            if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
+#if CHEZHI_DESKTOP_HANDOFF
+                using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
+                    DesktopInstallHandoff.IsInstalled() ? (Func<UpdatePanel.Offer, Task<bool>>)PrepareUpdateHandoffAsync : null))
+                    if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate();
+#else
+                using (var updates = new UpdatePanel(null, ObserveReleaseOffer)) updates.ShowDialog(this);
+#endif
+            });
+#endif
             trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); exitRequested = true; Close(); });
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += delegate { ShowFromTray(); };
@@ -2076,6 +2169,9 @@ internal static class Program
                 else if (loadedCredential) SetStatus("已载入保存的账号，正在检查天翼服务状态……", ToneOk);
                 else SetStatus("正在检查天翼服务状态……", ToneInfo);
                 if (!isSelfTest) { SubscribeNetworkChanges(); RunStartupChecksAsync(); }
+#if CHEZHI_UPDATE_PREVIEW
+                if (!isSelfTest) CheckStartupUpdate();
+#endif
             };
             evidenceTimer.Interval = 5000;
             evidenceTimer.Tick += async delegate {
@@ -3054,6 +3150,14 @@ internal static class Program
         {
             if (!condition) throw new InvalidOperationException(label);
         }
+#if NATIVE_CORE_UPGRADE_FIXTURE
+        internal async Task<bool> CheckInstalledUpdateWindowFixture()
+        {
+            return isSelfTest && loadedCredential && !licenseGate.Allowed &&
+                await licenseGate.VerifyAsync(this, false) && licenseGate.Allowed &&
+                licenseGate.FixtureDialogCount == 0 && CheckNativeCoreUpdateRefusalForTest();
+        }
+#endif
         internal async Task CheckOnlineLicenseForTest(string card)
         {
             RequireFixture(isSelfTest && !licenseGate.Allowed && running == null && corePath == null,
@@ -4073,6 +4177,19 @@ internal static class Program
             bool ready = false;
             try
             {
+#if CHEZHI_UPDATE_INSTALL
+                if (!isSelfTest && !automaticRetry)
+                {
+                    await RefreshReleaseOfferAsync();
+                    if (HandoffCancelled(generation, true)) return;
+                    string required = releasePolicy.RequiredVersion(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Stopwatch.GetTimestamp());
+                    if (required != null)
+                    {
+                        SetHandoff(ConnectionStates.HandoffState.Blocked, "当前版本低于发布要求。请从托盘检查更新，安装 " + required + " 或更高版本后再连接。", ToneWarn);
+                        return;
+                    }
+                }
+#endif
 #if CHEZHI_LICENSED
                 if (!await licenseGate.VerifyAsync(this, !automaticRetry) || HandoffCancelled(generation, true))
                 {
@@ -4624,8 +4741,163 @@ internal static class Program
             catch { SetStatus("结束失败，请保持窗口开启稍后再试。", ToneFail); }
         }
 
+#if CHEZHI_UPDATE_PREVIEW
+        private void ObserveReleaseOffer(UpdatePanel.Offer offer)
+        {
+            updateQueryGeneration++;
+            releasePolicy.Observe(offer, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Stopwatch.GetTimestamp());
+        }
+
+        private async Task<UpdatePanel.Offer> RefreshReleaseOfferAsync()
+        {
+            int generation = ++updateQueryGeneration;
+            try {
+                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4))) {
+                    var offer = await UpdatePanel.Query(null, null, timeout.Token);
+                    if (generation != updateQueryGeneration || IsDisposed || Disposing) return null;
+                    ObserveReleaseOffer(offer);
+                    return offer;
+                }
+            } catch (IOException) { } catch (System.ComponentModel.Win32Exception) { } catch (OperationCanceledException) { } catch (InvalidOperationException) { } catch (ArgumentException) { }
+            return null;
+        }
+
+        private async void CheckStartupUpdate()
+        {
+            var offer = await RefreshReleaseOfferAsync();
+            if (offer == null || IsDisposed || Disposing) return;
+            tray.BalloonTipTitle = offer.required ? "澈知科技需要更新" : offer.policy == "recommended" ? "澈知科技推荐更新" : "澈知科技有新版本";
+            tray.BalloonTipText = "版本 " + offer.version + "。可从托盘菜单查看更新。";
+            tray.ShowBalloonTip(4000);
+        }
+#endif
+
+#if CHEZHI_DESKTOP_HANDOFF
+        private DesktopInstallHandoff updateHandoff;
+
+        private bool IsIdleForUpdate()
+        {
+            if (IsDisposed || Disposing || serviceBusy || connectCheckPending || activeTask != null ||
+                retryTimer.Enabled || stopping || powerSuspended || pendingServiceChild != null ||
+                state.Auth != ConnectionStates.AuthState.Idle) return false;
+            try { return running == null || running.HasExited; }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+
+#if CHEZHI_LICENSED_TEST
+        internal bool CheckUpdateAdmissionForTest()
+        {
+            if (!isSelfTest || !IsIdleForUpdate()) return false;
+            activeTask = new AuthTask("fixture-user", "fixture-only", 1, false);
+            try { if (IsIdleForUpdate()) return false; }
+            finally { activeTask = null; }
+            serviceBusy = true;
+            try { if (IsIdleForUpdate()) return false; }
+            finally { serviceBusy = false; }
+            state.TrySetAuth(ConnectionStates.AuthState.Authenticating, "update fixture");
+            state.TrySetAuth(ConnectionStates.AuthState.Authenticated, "update fixture");
+            bool refused = state.Auth == ConnectionStates.AuthState.Authenticated && !IsIdleForUpdate();
+            state.TrySetAuth(ConnectionStates.AuthState.Idle, "update fixture done");
+            return refused && IsIdleForUpdate();
+        }
+
+#if CHEZHI_UPDATE_NATIVE_PROBE
+        internal bool CheckNativeCoreUpdateRefusalForTest()
+        {
+            if (!isSelfTest || !IsIdleForUpdate()) return false;
+            Process child = null;
+            using (var ready = new System.Threading.ManualResetEvent(false))
+            using (var stopped = new System.Threading.ManualResetEvent(false))
+            {
+                try
+                {
+                    ExtractCore();
+                    child = LaunchCore("--ephemeral-probe", "dummy-user", "dummy-pass", 1,
+                        delegate(Process sender, string value)
+                        {
+                            if (value == "probe_ready") ready.Set();
+                            if (value == "stop_accepted") stopped.Set();
+                        });
+                    running = child;
+                    if (!ready.WaitOne(5000) || child.HasExited || IsIdleForUpdate()) return false;
+                    var refusal = PrepareUpdateHandoffAsync(new UpdatePanel.Offer());
+                    if (!refusal.IsCompleted || refusal.GetAwaiter().GetResult() ||
+                        updateHandoff != null || child.HasExited) return false;
+                    return RequestStop(child) && stopped.WaitOne(5000) && child.WaitForExit(5000) &&
+                        child.ExitCode == 0 && IsIdleForUpdate();
+                }
+                finally
+                {
+                    running = null;
+                    if (child != null) ReapOfflineOrFailedCore(child);
+                    CleanupCore();
+                }
+            }
+        }
+#endif
+#endif
+
+        private async Task<bool> PrepareUpdateHandoffAsync(UpdatePanel.Offer offer)
+        {
+            if (updateHandoff != null || !IsIdleForUpdate() || exitRequested) return false;
+            DesktopInstallHandoff handoff;
+            try { handoff = await DesktopInstallHandoff.PrepareAsync(offer.offer_sha256); }
+            catch (DesktopUpdateSpaceException) { throw; }
+            catch (Exception e)
+            {
+                if (e is IOException || e is InvalidOperationException || e is UnauthorizedAccessException ||
+                    e is System.ComponentModel.Win32Exception || e is System.Security.SecurityException) return false;
+                throw;
+            }
+            if (IsIdleForUpdate() && !exitRequested)
+            {
+                updateHandoff = handoff;
+                return true;
+            }
+            handoff.Dispose();
+            return false;
+        }
+
+        private void CloseForUpdate()
+        {
+            if (updateHandoff == null) return;
+            exitRequested = true;
+            Close();
+        }
+#endif
+
         private void OnClosing(object sender, FormClosingEventArgs e)
         {
+#if CHEZHI_DESKTOP_HANDOFF
+            if (updateHandoff != null)
+            {
+                var handoff = updateHandoff;
+                updateHandoff = null;
+                using (handoff)
+                {
+                    if (e.CloseReason == CloseReason.UserClosing && exitRequested && IsIdleForUpdate())
+                    {
+                        try
+                        {
+                            handoff.ApproveExit();
+                            userStopped = true;
+                            taskGeneration++;
+                            return;
+                        }
+                        catch (IOException) { }
+                        catch (InvalidOperationException) { }
+                    }
+                }
+                if (e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    exitRequested = false;
+                    SetStatus("安装交接已取消。请结束认证或服务操作后重试。", ToneWarn);
+                    return;
+                }
+            }
+#endif
             if (e.CloseReason == CloseReason.UserClosing && !exitRequested)
             {
                 e.Cancel = true;

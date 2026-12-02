@@ -1,0 +1,267 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+internal sealed class UpdatePanel : Form
+{
+    public sealed class Offer
+    {
+        public string version { get; set; }
+        public string notes { get; set; }
+        public string policy { get; set; }
+        public string offer_sha256 { get; set; }
+        public bool required { get; set; }
+        public long policy_valid_until { get; set; }
+    }
+
+    public sealed class Transfer
+    {
+        public long downloaded { get; set; }
+        public long remaining { get; set; }
+        public long bytes_per_second { get; set; }
+    }
+
+    private readonly Label state = new Label();
+    private readonly TextBox notes = new TextBox();
+    private readonly Button check = new Button();
+    private readonly Button download = new Button();
+    private readonly Button cancel = new Button();
+    private CancellationTokenSource operation;
+    private Offer selectedOffer;
+    private readonly Action<Offer> onOffer;
+#if CHEZHI_DESKTOP_HANDOFF
+    private readonly Button install = new Button();
+    private readonly Func<Offer, Task<bool>> onInstall;
+    private bool preparingInstall;
+#endif
+    private static readonly Regex OfferDigest = new Regex(@"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
+
+    private sealed class OfferChangedException : IOException { }
+
+    internal UpdatePanel(Offer initial, Action<Offer> onOffer = null
+#if CHEZHI_DESKTOP_HANDOFF
+        , Func<Offer, Task<bool>> onInstall = null
+#endif
+        )
+    {
+        this.onOffer = onOffer;
+        Text = "软件更新";
+        ClientSize = new Size(480, 300);
+        MinimumSize = new Size(410, 270);
+        StartPosition = FormStartPosition.CenterParent;
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), RowCount = 4, ColumnCount = 1 };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        layout.Controls.Add(new Label { Text = "当前版本 " + UpdateBuildInfo.Version, Dock = DockStyle.Fill, AutoEllipsis = true }, 0, 0);
+        state.Dock = DockStyle.Fill;
+        layout.Controls.Add(state, 0, 1);
+        notes.Multiline = true;
+        notes.ReadOnly = true;
+        notes.ScrollBars = ScrollBars.Vertical;
+        notes.Dock = DockStyle.Fill;
+        layout.Controls.Add(notes, 0, 2);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
+        check.Text = "检查更新";
+        download.Text = "下载更新";
+        cancel.Text = "取消下载";
+        foreach (var button in new[] { cancel, download, check }) {
+            button.AutoSize = true;
+            actions.Controls.Add(button);
+        }
+#if CHEZHI_DESKTOP_HANDOFF
+        this.onInstall = onInstall;
+        install.Text = "退出并安装";
+        install.AutoSize = true;
+        install.Visible = onInstall != null;
+        actions.Controls.Add(install);
+        install.Click += async delegate { await ConfirmInstall(); };
+        FormClosing += delegate(object sender, FormClosingEventArgs e) {
+            if (preparingInstall && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+        };
+#endif
+        layout.Controls.Add(actions, 0, 3);
+        Controls.Add(layout);
+        check.Click += async delegate { await Perform(false); };
+        download.Click += async delegate { await Perform(true); };
+        cancel.Click += delegate { if (operation != null) operation.Cancel(); };
+        FormClosing += delegate { if (operation != null) operation.Cancel(); };
+        SetOffer(initial);
+        Shown += async delegate { if (initial == null) await Perform(false); };
+    }
+
+    private void SetOffer(Offer offer)
+    {
+        selectedOffer = offer;
+        download.Enabled = offer != null;
+        cancel.Enabled = false;
+#if CHEZHI_DESKTOP_HANDOFF
+        install.Enabled = false;
+#endif
+        if (offer == null) {
+            state.Text = "暂无可用更新";
+            notes.Clear();
+        } else {
+            state.Text = (offer.required ? "必须更新 " : offer.policy == "recommended" ? "推荐更新 " : "发现版本 ") + offer.version;
+            notes.Text = offer.notes;
+        }
+    }
+
+    private async Task Perform(bool stage)
+    {
+        var approved = stage ? selectedOffer : null;
+        if (operation != null || (stage && approved == null)) return;
+        using (var tokenSource = new CancellationTokenSource()) {
+            operation = tokenSource;
+            check.Enabled = download.Enabled = false;
+            cancel.Enabled = stage;
+#if CHEZHI_DESKTOP_HANDOFF
+            install.Enabled = false;
+#endif
+            state.Text = stage ? "正在下载并核验…" : "正在检查…";
+            var progress = new Progress<Transfer>(value => {
+                if (!IsDisposed && !tokenSource.IsCancellationRequested)
+                    state.Text = String.Format("已下载 {0:N1} MB，剩余 {1:N1} MB · {2:N0} KB/s",
+                        value.downloaded / 1048576.0, Math.Max(value.remaining, 0) / 1048576.0, value.bytes_per_second / 1024.0);
+            });
+            try {
+                var offer = await Query(approved, progress, tokenSource.Token);
+                if (IsDisposed) return;
+                SetOffer(offer);
+                if (onOffer != null) onOffer(offer);
+                if (stage && offer != null) {
+                    state.Text = "已下载并核验版本 " + offer.version;
+#if CHEZHI_DESKTOP_HANDOFF
+                    install.Enabled = onInstall != null;
+#endif
+                }
+            } catch (OfferChangedException) {
+                if (!IsDisposed) {
+                    SetOffer(null);
+                    state.Text = "更新发布已变更，请重新检查";
+                }
+            } catch (OperationCanceledException) {
+                if (!IsDisposed) {
+                    state.Text = "已取消，可再次选择下载继续";
+                    download.Enabled = stage;
+                }
+            } catch {
+                if (!IsDisposed) {
+                    state.Text = stage ? "下载或验证失败，可重试" : "暂时无法检查更新";
+                    download.Enabled = stage;
+                }
+            } finally {
+                operation = null;
+                if (!IsDisposed) {
+                    check.Enabled = true;
+                    cancel.Enabled = false;
+                }
+            }
+        }
+    }
+
+#if CHEZHI_DESKTOP_HANDOFF
+    private async Task ConfirmInstall()
+    {
+        var offer = selectedOffer;
+        if (preparingInstall || operation != null || !install.Enabled || offer == null || onInstall == null) return;
+        if (MessageBox.Show(this, "安装 " + offer.version + " 需要退出澈知科技。请先结束正在使用的认证会话，并选择可以短暂关闭软件的时间。现在继续？",
+            "确认安装更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+        preparingInstall = true;
+        check.Enabled = download.Enabled = install.Enabled = false;
+        try {
+            if (await onInstall(offer) && !IsDisposed) {
+                preparingInstall = false;
+                DialogResult = DialogResult.OK;
+                Close();
+                return;
+            }
+            if (!IsDisposed) state.Text = "暂时无法交接安装。请结束认证或服务操作后重试。";
+        }
+        catch (DesktopUpdateSpaceException) {
+            if (!IsDisposed) state.Text = "可用磁盘空间不足，无法保留回滚所需空间。请释放空间后重试。";
+        }
+        finally {
+            preparingInstall = false;
+            if (!IsDisposed) check.Enabled = download.Enabled = install.Enabled = true;
+        }
+    }
+#endif
+
+    internal static Task<Offer> Query(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation)
+    {
+        return Task.Run(() => {
+            cancellation.ThrowIfCancellationRequested();
+            string digest = approved == null ? null : approved.offer_sha256;
+            if (approved != null && (digest == null || !OfferDigest.IsMatch(digest))) throw new IOException("Invalid approved offer digest");
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CheZhi.Update.exe");
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Unexpected updater link");
+            // Retain the read lease through process creation to prevent an in-place swap.
+            using (var image = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var hash = SHA256.Create()) {
+                string actual = BitConverter.ToString(hash.ComputeHash(image)).Replace("-", "");
+                if (!actual.Equals(UpdateBuildInfo.HelperHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Unexpected updater digest");
+                var info = new ProcessStartInfo(path, approved == null ? "check" : "stage " + digest) {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                };
+                using (var process = new Process { StartInfo = info }) {
+                    process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) {
+                        var data = args.Data;
+                        if (progress == null || String.IsNullOrEmpty(data) || data.Length > 256 || data[0] != '{') return;
+                        try { progress.Report(new JavaScriptSerializer().Deserialize<Transfer>(data)); } catch (ArgumentException) { } catch (InvalidOperationException) { }
+                    };
+                    process.Start();
+                    process.BeginErrorReadLine();
+                    using (cancellation.Register(delegate {
+                        try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+                    })) {
+                        string result = process.StandardOutput.ReadToEnd().Trim();
+                        process.WaitForExit();
+                        cancellation.ThrowIfCancellationRequested();
+                        if (process.ExitCode != 0) throw new IOException("Update operation failed");
+                        if (result == "offer-changed") throw new OfferChangedException();
+                        if (result == "up-to-date" || result == "no-release") return null;
+                        var offer = new JavaScriptSerializer().Deserialize<Offer>(result);
+                        if (offer == null || String.IsNullOrWhiteSpace(offer.version) ||
+                            offer.offer_sha256 == null || !OfferDigest.IsMatch(offer.offer_sha256) ||
+                            (offer.required && offer.policy_valid_until <= 0)) throw new IOException("Invalid update result");
+                        if (approved != null && !String.Equals(digest, offer.offer_sha256, StringComparison.Ordinal)) throw new OfferChangedException();
+                        return offer;
+                    }
+                }
+            }
+        }, cancellation);
+    }
+}
+
+// A failed fetch leaves only an already-verified, bounded in-process lease.
+// A verified withdrawal or non-mandatory response explicitly clears it.
+internal sealed class UpdatePolicyLease
+{
+    private string requiredVersion;
+    private long expiresAtUtc, expiresAtTick;
+
+    internal void Observe(UpdatePanel.Offer offer, long utcSeconds, long tick)
+    {
+        requiredVersion = null;
+        if (offer == null || !offer.required || offer.policy_valid_until <= utcSeconds) return;
+        long seconds = Math.Min(300, offer.policy_valid_until - utcSeconds);
+        expiresAtUtc = offer.policy_valid_until;
+        expiresAtTick = tick + seconds * Stopwatch.Frequency;
+        requiredVersion = offer.version;
+    }
+
+    internal string RequiredVersion(long utcSeconds, long tick)
+    {
+        return utcSeconds < expiresAtUtc && tick < expiresAtTick ? requiredVersion : null;
+    }
+}

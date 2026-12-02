@@ -1,5 +1,11 @@
 # Compile-only source check, with deliberately unusable trust configuration.
-# No resources embedded or uploaded. Negative-only CLI and UI probes execute.
+# The optional hosted native probe embeds only the core built from this checkout.
+[CmdletBinding()]
+param(
+    [string]$VelopackAssemblyPath,
+    [string]$NewtonsoftAssemblyPath,
+    [switch]$HostedSourceCoreProbe
+)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('chezhi-license-compile-'+[Guid]::NewGuid().ToString('N'))
@@ -45,6 +51,20 @@ internal static class CandidateTrust {
     $exe=Join-Path $temp 'compile-only.exe'
     & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED "/out:$exe" $refs $sources $trust
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'Licensed candidate source compile failed' }
+    $previewTrust=Join-Path $temp 'UpdateTrust.cs'
+    'internal static class UpdateBuildInfo { internal const string Version = "1.2.0"; internal static readonly string HelperHash = new string(''0'',64); }' |
+        Set-Content -LiteralPath $previewTrust -Encoding UTF8
+    $preview=Join-Path $temp 'update-preview-compile-only.exe'
+    $updateSource=Join-Path $root 'updater/desktop/UpdatePanel.cs'
+    & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW "/out:$preview" $refs $sources $trust $updateSource $previewTrust
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $preview)) { throw 'Licensed update preview compile failed' }
+    Write-Host 'PASS .NET Framework licensed WinForms update preview compile'
+    $policySmoke=Join-Path $temp 'update-policy-smoke.exe'
+    $policySource=Join-Path $root 'updater/desktop/UpdatePolicySmoke.cs'
+    & $csc /nologo /target:exe /platform:x64 "/out:$policySmoke" $refs $updateSource $previewTrust $policySource
+    if ($LASTEXITCODE -ne 0) { throw 'Update policy fixture compile failed' }
+    & $policySmoke
+    if ($LASTEXITCODE -ne 0) { throw 'Update policy expiry fixture failed' }
     # These exact paths must return before any service/network/core access.
     # Do not invoke restore or general startup in the resource-less fixture.
     foreach ($test in @(@{arg='--admin-prepare';code=28},@{arg='--not-a-supported-command';code=2},@{arg='--self-test-license-boundary';code=2},@{arg='--self-test-core';code=2})) {
@@ -65,8 +85,51 @@ internal static class CandidateTrust {
     )
     Test-DeniedProcessBatch -Binary $exe -Cases $negativeCases
     Write-Host 'PASS licensed candidate x64 compile, privileged prepare and self-test denial; concurrent negative CLI probes'
+    if ($VelopackAssemblyPath -or $NewtonsoftAssemblyPath) {
+        if (!$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath) { throw 'Both pinned runtime assemblies are required' }
+        $velo=(Copy-Item -LiteralPath $VelopackAssemblyPath -Destination (Join-Path $temp 'Velopack.dll') -PassThru).FullName
+        $json=(Copy-Item -LiteralPath $NewtonsoftAssemblyPath -Destination (Join-Path $temp 'Newtonsoft.Json.dll') -PassThru).FullName
+        if ((Get-FileHash -LiteralPath $velo).Hash -ne '56CE5247B40CA20F6EBFFA7CB388FB847BD666BA778D85B7494FD8F10F263E17' -or
+            (Get-FileHash -LiteralPath $json).Hash -ne 'E0C40CFC6AA59C6DCA061D5054FAA9DD6EC8C8F1E626E34B713C157A9EB202B3') {
+            throw 'Runtime assembly digest mismatch'
+        }
+        $installerCandidate=Join-Path $temp 'installer-compile-only.exe'
+        $leaseSource=Join-Path $root 'updater/desktop/DesktopUpdateLease.cs'
+        $healthSource=Join-Path $root 'updater/desktop/DesktopUpdateHealth.cs'
+        $handoffSource=Join-Path $root 'updater/desktop/DesktopInstallHandoff.cs'
+        & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_VELOPACK,CHEZHI_UPDATE_INSTALL,CHEZHI_DESKTOP_HANDOFF "/out:$installerCandidate" "/r:$velo" "/r:$json" $refs $sources $trust $updateSource $previewTrust $leaseSource $healthSource $handoffSource
+        if ($LASTEXITCODE -ne 0) { throw 'Licensed Velopack startup compile failed' }
+        Test-DeniedProcessBatch -Binary $installerCandidate -Cases ($negativeCases + @(
+            @{arg='--chezhi-update-health abc';code=2;label='malformed startup receipt nonce'},
+            @{arg='--veloapp-install 1.0.0';code=0;label='Velopack install lifecycle exit'},
+            @{arg='--veloapp-updated 1.1.0';code=0;label='Velopack update lifecycle exit'}
+        ))
+        Write-Host 'PASS licensed candidate Velopack lifecycle hooks and CLI boundary'
+    }
     $fixture=Join-Path $temp 'negative-ui-fixture.exe'
-    & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST "/out:$fixture" $refs $sources $trust
+    $handoffFixture=@('updater/desktop/DesktopUpdateLease.cs','updater/desktop/DesktopInstallHandoff.cs') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    $fixtureSources = $sources
+    $fixtureDefines = 'CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF'
+    $fixtureResources = @()
+    if ($HostedSourceCoreProbe) {
+        if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
+            throw 'The source-core update probe requires an isolated GitHub-hosted runner.'
+        }
+        $core = (Resolve-Path -LiteralPath (Join-Path $root 'build-core/认证核心-源码重建.exe')).Path
+        $coreHash = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash
+        $original = Join-Path $root 'Program.cs'
+        $program = Get-Content -LiteralPath $original -Raw -Encoding UTF8
+        $pattern = 'private const string CoreHash = "[0-9A-Fa-f]{64}";'
+        if ([regex]::Matches($program, $pattern).Count -ne 1) { throw 'Cannot locate the embedded core digest.' }
+        $program = [regex]::Replace($program, $pattern, ('private const string CoreHash = "' + $coreHash + '";'))
+        $generated = Join-Path $temp 'Program.native-probe.cs'
+        Set-Content -LiteralPath $generated -Value $program -Encoding UTF8
+        $fixtureSources = @($sources | Where-Object { $_ -cne $original }) + @($generated)
+        $fixtureDefines += ',CHEZHI_UPDATE_NATIVE_PROBE'
+        $fixtureResources = @("/resource:$core,Chezhi.AuthCore")
+    }
+    & $csc /nologo /target:winexe /platform:x64 "/define:$fixtureDefines" "/out:$fixture" $refs $fixtureSources $fixtureResources $trust $updateSource $previewTrust $handoffFixture
     if ($LASTEXITCODE -ne 0) { throw 'Negative-only licensed UI fixture compile failed' }
     Test-DeniedProcessBatch -Binary $fixture -Cases ($negativeCases+@(
         @{arg='--admin-restore';code=2;label='fixture restore forbidden'},
@@ -80,7 +143,8 @@ internal static class CandidateTrust {
         if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'Licensed UI negative fixture timed out' }
         if ($p.ExitCode -ne 0) { throw "Licensed UI negative fixture failed: $($p.ExitCode)" }
     } finally { $p.Dispose() }
-    Write-Host 'PASS licensed negative-only UI/core admission, cancellation, restore availability, tray and disposal (no service/network changes)'
+    Write-Host 'PASS licensed negative-only UI/core admission, active-session update refusal, cancellation, restore availability, tray and disposal (no service/network changes)'
+    if ($HostedSourceCoreProbe) { Write-Host 'FIXTURE_LICENSED_NATIVE_CORE_UPDATE_REFUSAL_GRACEFUL_STOP_PASS' }
     # Standalone journal fixture cannot call the production service helper.
     $journalSources=@('ServiceJournal.cs','CredentialStore.cs','licensing/JournalProcessSmoke.cs') | ForEach-Object {(Resolve-Path -LiteralPath (Join-Path $root $_)).Path}
     $journalExe=Join-Path $temp 'journal-process-smoke.exe'

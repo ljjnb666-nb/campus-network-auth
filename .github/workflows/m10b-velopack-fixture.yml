@@ -1,0 +1,302 @@
+name: M10-B Windows Velopack installation fixture
+on:
+  pull_request:
+    paths: ['updater/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
+  push:
+    branches: [codex/m10b-client-updates]
+    paths: ['updater/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
+permissions:
+  contents: read
+jobs:
+  installer-fixture:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ljjnb666-nb/chezhi-license
+          ref: 57369b9097534530db1b018e2ff9adbaa24c6578
+          path: license-sdk-fixture
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ljjnb666-nb/chezhi-license
+          ref: e8687aa9e350aaec095dfd08d35a432f9cff5ab7
+          path: license-postgres-fixture
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Download and verify the fixture tools
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tools = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-tools"
+          $runtimeVersion = '10.0.15'
+          $metadata = Invoke-RestMethod 'https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/10.0/releases.json'
+          $release = @($metadata.releases | Where-Object { $_.runtime.version -eq $runtimeVersion })[0]
+          $asset = @($release.runtime.files | Where-Object { $_.name -eq 'dotnet-runtime-win-x64.zip' })[0]
+          if (!$asset -or ([uri]$asset.url).Host -ne 'builds.dotnet.microsoft.com' -or $asset.hash -notmatch '^[0-9a-f]{128}$') {
+            throw 'Invalid runtime metadata'
+          }
+          $runtimeZip = Join-Path $tools.FullName 'runtime.zip'
+          Invoke-WebRequest -Uri $asset.url -OutFile $runtimeZip
+          if ((Get-FileHash -Algorithm SHA512 $runtimeZip).Hash.ToLowerInvariant() -ne $asset.hash) { throw 'Runtime digest mismatch' }
+          Expand-Archive -LiteralPath $runtimeZip -DestinationPath (Join-Path $tools.FullName 'runtime')
+          gh release download 1.2.161 -R velopack/velopack -p 'vpk.1.2.161.nupkg' -D $tools.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = Join-Path $tools.FullName 'vpk.1.2.161.nupkg'
+          if ((Get-FileHash $archive).Hash.ToLowerInvariant() -ne '2b56ce117f803fc70c103cb423bd040e395e40370f6ff6e10818e9ff9c26a323') { throw 'Vpk digest mismatch' }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, (Join-Path $tools.FullName 'vpk'))
+          gh release download 1.2.161 -R velopack/velopack -p 'Velopack.1.2.161.nupkg' -D $tools.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sdk = Join-Path $tools.FullName 'Velopack.1.2.161.nupkg'
+          if ((Get-FileHash $sdk).Hash.ToLowerInvariant() -ne '6eea6cb720651fca0e28eae7567a4e228ed977a1b42ab4fdda748b47756d7cbc') { throw 'Velopack SDK digest mismatch' }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($sdk, (Join-Path $tools.FullName 'sdk'))
+          gh release download 13.0.4 -R JamesNK/Newtonsoft.Json -p 'Json130r4.zip' -D $tools.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $json = Join-Path $tools.FullName 'Json130r4.zip'
+          if ((Get-FileHash $json).Hash.ToLowerInvariant() -ne '838078652a64d96dff911fda42d0dcc66411b3cffb621a48c4b56beb01251400') { throw 'Newtonsoft.Json digest mismatch' }
+          Expand-Archive -LiteralPath $json -DestinationPath (Join-Path $tools.FullName 'json')
+      - name: Compile the licensed desktop and verify Velopack lifecycle entry points
+        shell: pwsh
+        run: |
+          $tools = "$env:RUNNER_TEMP/m10b-tools"
+          & ./scripts/Test-LicensedCandidateCompile.ps1 -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: third-party
+          key: curl-8.23.0-E3DE77CFA6367083C776A26647FC9F633B538C06C3BAA73D931A252AC8F72B49
+      - name: Set up the native authentication core toolchain
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Build the native core and its licensed desktop update gate
+        shell: pwsh
+        env:
+          MSYS2_TOOLCHAIN: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $root = @($env:MSYS2_TOOLCHAIN, 'C:\msys64', "$env:RUNNER_TEMP\msys64", 'D:\a\_msys64') |
+            Where-Object { $_ -and (Test-Path (Join-Path $_ 'ucrt64\bin\gcc.exe')) } |
+            Select-Object -First 1
+          if (!$root) { throw 'UCRT64 compiler not found' }
+          $bin = Join-Path $root 'ucrt64/bin'
+          ./Build-Core.ps1 -CMake (Get-Command cmake.exe).Source `
+            -Gcc (Join-Path $bin 'gcc.exe') -Gxx (Join-Path $bin 'g++.exe') -Ninja (Join-Path $bin 'ninja.exe')
+      - name: Build the pinned native license SDK and disposable HTTPS server
+        working-directory: license-sdk-fixture
+        shell: pwsh
+        run: |
+          $tools = "$env:RUNNER_TEMP/m10b-tools"
+          $gcc = Get-Command gcc.exe -ErrorAction SilentlyContinue
+          $env:CC = if ($gcc) { $gcc.Source } else { 'C:\mingw64\bin\gcc.exe' }
+          if ((& $env:CC -dumpmachine) -notmatch '^x86_64-.*mingw') { throw 'x64 MinGW toolchain required' }
+          $env:GOTOOLCHAIN = 'local'
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '1'
+          go build -trimpath -buildmode=c-shared -o "$tools/chezhi_license_sdk.dll" ./cmd/windows-license-sdk
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -tags sdkfixture -o "$tools/SdkTestServer.exe" ./cmd/sdk-test-server
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package the actual licensed desktop with the fixed updater product identity
+        shell: pwsh
+        run: |
+          $tools = "$env:RUNNER_TEMP/m10b-tools"
+          $context = "$env:RUNNER_TEMP/m10b-candidate-source"
+          $snapshot = "$env:RUNNER_TEMP/m10b-candidate-source.zip"
+          git archive --format=zip -o $snapshot HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath $snapshot -DestinationPath $context
+          $core = (Resolve-Path -LiteralPath 'build-core/认证核心-源码重建.exe').Path
+          $program = Join-Path $context 'Program.cs'
+          $digest = (Get-FileHash -LiteralPath $core).Hash
+          $text = Get-Content -LiteralPath $program -Raw -Encoding utf8
+          $pattern = 'private const string CoreHash = "[0-9A-Fa-f]{64}";'
+          if ([regex]::Matches($text, $pattern).Count -ne 1) { throw 'Cannot locate authentication core digest' }
+          [regex]::Replace($text, $pattern, ('private const string CoreHash = "' + $digest + '";')) |
+            Set-Content -LiteralPath $program -Encoding utf8
+          $worker = "$tools/packaging-update.exe"
+          Push-Location updater
+          try {
+            $env:GOARCH = 'amd64'
+            $env:CGO_ENABLED = '0'
+            $stamps = '-X main.installProduct=CheZhiCampus -X main.currentVersion=1.0.0 -X main.channel=internal -X main.minimumSequence=40'
+            go build -trimpath "-ldflags=$stamps" -o $worker .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          $sdk = "$tools/chezhi_license_sdk.dll"
+          & "$context/Build-LicensedCandidate.ps1" -CorePath $core -SdkPath $sdk -SdkSha256 (Get-FileHash $sdk).Hash `
+            -Origin 'https://127.0.0.1:1' -Deployment ('1' * 64) -SigningKey ('2' * 64) `
+            -UpdateHelperPath $worker -UpdateHelperSha256 (Get-FileHash $worker).Hash -UpdateVersion '1.0.0' `
+            -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EnableUpdateInstall
+          $candidate = @(Get-ChildItem -LiteralPath $context -Directory -Filter 'build-licensed-candidate-*')
+          if ($candidate.Count -ne 1) { throw 'Expected a single licensed candidate' }
+          $runtime = "$tools/runtime/dotnet.exe"
+          $out = "$env:RUNNER_TEMP/m10b-packaging-result"
+          ./updater/Pack-WindowsCandidate.ps1 -CandidateDirectory $candidate[0].FullName -VpkArchive "$tools/vpk.1.2.161.nupkg" `
+            -Dotnet $runtime -DotnetSha256 (Get-FileHash $runtime).Hash -OutputDirectory $out
+          $wrong = "$env:RUNNER_TEMP/incorrect-full.nupkg"
+          [IO.File]::WriteAllText($wrong, 'deliberately different')
+          Push-Location updater
+          try {
+            $result = go run ./cmd/audit-bundle "$out/CheZhiCampus-win-Setup.exe" $wrong '1.0.0' 2>&1
+            if ($LASTEXITCODE -ne 1 -or (($result -join ' ') -notmatch 'Setup payload does not match')) {
+              throw 'Full package mismatch must fail before publication'
+            }
+            # The expected rejection must not become the GitHub step exit code.
+            $global:LASTEXITCODE = 0
+          } finally { Pop-Location }
+          Write-Host 'FIXTURE_ACTUAL_LICENSED_DESKTOP_PACKAGE_IDENTITY_PASS'
+          ./updater/fixture/Test-InstalledCandidateStartup.ps1 -Setup "$out/CheZhiCampus-win-Setup.exe" -Version '1.0.0'
+          $workerB = "$tools/packaging-update-b.exe"
+          Push-Location updater
+          try {
+            $stampsB = $stamps.Replace('currentVersion=1.0.0', 'currentVersion=1.1.0')
+            go build -trimpath "-ldflags=$stampsB" -o $workerB .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          $health = Join-Path $context 'updater/desktop/DesktopUpdateHealth.cs'
+          $healthSource = Get-Content -LiteralPath $health -Raw
+          $needle = 'GetBytes("health-v1 " + version'
+          if (!$healthSource.Contains($needle)) { throw 'Missing startup receipt fault injection point' }
+          $setups = @{}
+          $known = @($candidate[0].FullName)
+          foreach ($mode in 'healthy','unhealthy') {
+            if ($mode -ceq 'unhealthy') {
+              $healthSource.Replace($needle, 'GetBytes("health-v1 invalid-" + version') |
+                Set-Content -LiteralPath $health -Encoding utf8
+            }
+            & "$context/Build-LicensedCandidate.ps1" -CorePath $core -SdkPath $sdk -SdkSha256 (Get-FileHash $sdk).Hash `
+              -Origin 'https://127.0.0.1:1' -Deployment ('1' * 64) -SigningKey ('2' * 64) `
+              -UpdateHelperPath $workerB -UpdateHelperSha256 (Get-FileHash $workerB).Hash -UpdateVersion '1.1.0' `
+              -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EnableUpdateInstall
+            $new = @(Get-ChildItem -LiteralPath $context -Directory -Filter 'build-licensed-candidate-*' |
+              Where-Object { $_.FullName -notin $known })
+            if ($new.Count -ne 1) { throw 'Expected a single new licensed candidate' }
+            $known += $new[0].FullName
+            $output = "$env:RUNNER_TEMP/m10b-packaging-$mode"
+            ./updater/Pack-WindowsCandidate.ps1 -CandidateDirectory $new[0].FullName -VpkArchive "$tools/vpk.1.2.161.nupkg" `
+              -Dotnet $runtime -DotnetSha256 (Get-FileHash $runtime).Hash -OutputDirectory $output
+            $setups[$mode] = "$output/CheZhiCampus-win-Setup.exe"
+          }
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Expected a disposable runner' }
+          $publisher = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=CheZhi Hosted Rollback $([Guid]::NewGuid())" `
+            -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
+          $cert = "$env:RUNNER_TEMP/m10b-packaging-signer.cer"
+          try {
+            Export-Certificate -Cert $publisher -FilePath $cert | Out-Null
+            Import-Certificate -FilePath $cert -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+            $installed = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'CheZhiCampus/current/CheZhi-LicensedCandidate.exe'))
+            $env:CHEZHI_HOSTED_EXPECTED_B_WORKER = (Get-FileHash -LiteralPath $workerB).Hash
+            foreach ($mode in 'unhealthy','healthy') {
+              $setup = $setups[$mode]
+              if ((Set-AuthenticodeSignature -FilePath $setup -Certificate $publisher -HashAlgorithm SHA256).Status -ne 'Valid') {
+                throw 'Test Setup signing failed'
+              }
+              Push-Location updater
+              try {
+                $env:CHEZHI_HOSTED_SIGNED_CANDIDATE_SETUP = $setup
+                $env:CHEZHI_HOSTED_CANDIDATE_SIGNER = (Get-FileHash -LiteralPath $cert).Hash.ToLowerInvariant()
+                $env:CHEZHI_HOSTED_HEALTHY_CANDIDATE = if ($mode -ceq 'healthy') { '1' } else { '0' }
+                go test -count=1 -v -run '^TestActualInstalledCandidateUpgrade$' .
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              } finally { Pop-Location }
+              # Reap only the client from this clean runner's test installation.
+              $running = @(Get-Process -Name 'CheZhi-LicensedCandidate' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq $installed })
+              if ($running.Count -ne 1) { throw 'Expected exactly one restarted desktop at the test installation' }
+              $running[0].Kill()
+              if (!$running[0].WaitForExit(5000)) { throw 'Test desktop did not exit' }
+            }
+          } finally {
+            Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($publisher.Thumbprint)","Cert:\CurrentUser\My\$($publisher.Thumbprint)" -ErrorAction SilentlyContinue
+          }
+      - name: Build the real PostgreSQL licensing fixture
+        working-directory: license-postgres-fixture
+        shell: pwsh
+        run: |
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          go test -c -trimpath -o "$env:RUNNER_TEMP/m10b-tools/PostgresLicenseFixture.exe" .
+          exit $LASTEXITCODE
+      - name: Verify signed authorization through install, upgrade and recovery
+        shell: pwsh
+        env:
+          CHEZHI_FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $tools = "$env:RUNNER_TEMP/m10b-tools"
+          $entryRoot = "$tools/vpk/tools/net10.0/any"
+          [xml] $config = Get-Content -LiteralPath "$entryRoot/DotnetToolSettings.xml" -Raw
+          $entry = $config.DotNetCliTool.Commands.Command.EntryPoint
+          if ($entry -notmatch '^[A-Za-z0-9_.-]+\.dll$') { throw 'Unexpected Vpk entrypoint' }
+          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-fixture"
+          $driver = "$tools/VelopackFixtureDriver.exe"
+          $handoff = "$tools/SignedHandoffFixture.exe"
+          Push-Location updater
+          try {
+            go build -trimpath -o $driver ./fixture/driver
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            go test -c -trimpath -o $handoff .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          & ./updater/fixture/Invoke-WithPostgresFixture.ps1 -Action {
+              & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export" -PostgresFixtureServer "$tools/PostgresLicenseFixture.exe" -NativeCore "$((Resolve-Path -LiteralPath 'build-core/认证核心-源码重建.exe').Path)"
+          }
+      - name: Replay the verified A and B archive
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Replay trust is limited to a disposable runner' }
+          $art = "$env:RUNNER_TEMP/m10b-windows-audit-export"
+          $zip = "$env:RUNNER_TEMP/m10b-replay-input.zip"
+          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-replay"
+          Compress-Archive -Path "$art/*" -DestinationPath $zip
+          $certPath = Join-Path $art 'fixture-publisher.cer'
+          $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certPath)
+          $temporaryTrust = "Cert:\LocalMachine\Root\$($publisher.Thumbprint)"
+          if (Test-Path -LiteralPath $temporaryTrust) { throw 'Replay certificate unexpectedly already trusted' }
+          try {
+            Import-Certificate -FilePath $certPath -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+            & ./updater/fixture/Replay-VelopackFixture.ps1 -Bundle $zip -BundleSha256 (Get-FileHash -LiteralPath $zip).Hash -EvidenceRoot $evidence.FullName -DisposableVm
+            $tools = "$env:RUNNER_TEMP/m10b-tools"
+            & ./updater/fixture/Test-StandardUserReplay.ps1 -Bundle $zip -TestDriver "$tools/VelopackFixtureDriver.exe" -SignedController "$tools/SignedHandoffFixture.exe"
+          } finally {
+            if (Test-Path -LiteralPath $temporaryTrust) { Remove-Item -LiteralPath $temporaryTrust }
+            $publisher.Dispose()
+          }
+      - name: Verify native Windows disk exhaustion leaves release A intact
+        shell: pwsh
+        run: |
+          $fixtures = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/m10b-fixture" -Directory)
+          if ($fixtures.Count -ne 1) { throw 'Expected one isolated installation fixture' }
+          & ./updater/fixture/Test-Win32DiskFull.ps1 -TestBinary "$env:RUNNER_TEMP/m10b-tools/SignedHandoffFixture.exe" -FixtureRoot $fixtures[0].FullName -PackageA "$env:RUNNER_TEMP/m10b-windows-audit-export/Full-A.nupkg"
+      - name: Upload isolated test builds and provenance
+        if: ${{ github.event.repository.private == true }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: m10b-windows-isolated-audit
+          path: ${{ runner.temp }}/m10b-windows-audit-export/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload signed test build evidence
+        if: ${{ github.event.repository.private == false }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: m10b-windows-isolated-evidence
+          path: |
+            ${{ runner.temp }}/m10b-windows-audit-export/fixture.json
+            ${{ runner.temp }}/m10b-windows-audit-export/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
