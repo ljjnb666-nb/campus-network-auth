@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][string] $JsonAssembly,
     [Parameter(Mandatory)][string] $EvidenceRoot,
     [string] $SdkFixtureBin,
+    [string] $PostgresFixtureServer,
     [string] $SignedHandoffFixture,
     [string] $TransactionEntryFixture,
     [string] $ArtifactRoot
@@ -165,10 +166,21 @@ $certificate=$null
 try {
     if ($SdkFixtureBin) {
         $serverDir=(New-Item -ItemType Directory -Path (Join-Path $data 'licensing-server')).FullName
-        $server=Start-Process -FilePath (Join-Path $SdkFixtureBin 'SdkTestServer.exe') -ArgumentList ('"'+$serverDir+'"') -PassThru -WindowStyle Hidden
+        if ($PostgresFixtureServer) {
+            $env:CHEZHI_M10B_PG_FIXTURE_DIR = $serverDir
+            $postgresFixtureLog = Join-Path $base 'postgres-license-fixture.log'
+            $server=Start-Process -FilePath $PostgresFixtureServer -ArgumentList '-test.run=^TestServePostgresWindowsUpgradeFixture$','-test.v' -PassThru -WindowStyle Hidden -RedirectStandardOutput $postgresFixtureLog
+        } else {
+            $server=Start-Process -FilePath (Join-Path $SdkFixtureBin 'SdkTestServer.exe') -ArgumentList ('"'+$serverDir+'"') -PassThru -WindowStyle Hidden
+        }
         $cfg=Join-Path $serverDir 'fixture.txt'
         for($i=0; $i -lt 100 -and !(Test-Path -LiteralPath $cfg); $i++){
-            if($server.HasExited){throw 'License fixture exited'}
+            if ($server.HasExited) {
+                if ($PostgresFixtureServer -and (Test-Path -LiteralPath $postgresFixtureLog)) {
+                    Get-Content -LiteralPath $postgresFixtureLog | Select-Object -Last 20
+                }
+                throw 'License fixture exited'
+            }
             Start-Sleep -Milliseconds 100
         }
         if(!(Test-Path -LiteralPath $cfg)){throw 'License fixture startup timed out'}
@@ -330,6 +342,15 @@ try {
     }
     Invoke-WorkerAssay 'restored'
     if ($workerFixtureRunner) { Invoke-WorkerAssay 'new-key-only' }
+    if ($PostgresFixtureServer) {
+        New-Item -ItemType File -Path (Join-Path $serverDir 'finish') | Out-Null
+        if (!$server.WaitForExit(30000)) { throw 'PostgreSQL fixture did not finish' }
+        $proof = @(Get-Content -LiteralPath $postgresFixtureLog)
+        $proof | Select-Object -Last 20
+        if ($server.ExitCode -ne 0 -or !($proof -match 'FIXTURE_REAL_POSTGRES_SINGLE_BINDING_PASS')) {
+            throw 'PostgreSQL licensing fixture did not confirm upgrade and rollback binding integrity'
+        }
+    }
     if ($SdkFixtureBin) {
         Write-Output 'FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS'
         Write-Output 'FIXTURE_CREDENTIAL_STORE_DPAPI_AND_CHANNEL_ACROSS_INSTALL_AND_ROLLBACK_PASS'
@@ -351,5 +372,5 @@ try {
         Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $certificate.Thumbprint) -DeleteKey -ErrorAction SilentlyContinue
     }
     if ($server) { if (!$server.HasExited) { $server.Kill(); $server.WaitForExit(5000) | Out-Null }; $server.Dispose() }
-    Remove-Item Env:CHEZHI_M10B_FIXTURE_DATA, Env:CHEZHI_M10B_FIXTURE_FAIL_B -ErrorAction SilentlyContinue
+    Remove-Item Env:CHEZHI_M10B_FIXTURE_DATA, Env:CHEZHI_M10B_FIXTURE_FAIL_B, Env:CHEZHI_M10B_PG_FIXTURE_DIR -ErrorAction SilentlyContinue
 }

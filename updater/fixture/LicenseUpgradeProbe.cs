@@ -27,6 +27,8 @@ internal static class LicenseUpgradeProbe
     {
         string server = Path.Combine(root, "licensing-server");
         var config = File.ReadAllLines(Path.Combine(server, "fixture.txt"));
+        var issuedCard = Path.Combine(server, "fixture-card.txt");
+        var fixtureCard = File.Exists(issuedCard) ? File.ReadAllText(issuedCard).Trim() : SyntheticCard;
         var uri = new Uri(config[0]);
         if (uri.Scheme != "https" || uri.Host != "127.0.0.1") return false;
         CandidateTrust.Origin = config[0];
@@ -47,7 +49,7 @@ internal static class LicenseUpgradeProbe
             owner.Shown += async delegate {
                 try {
                     if (seed) {
-                        gate.FixtureCard = SyntheticCard;
+                        gate.FixtureCard = fixtureCard;
                         gate.FixtureRemember = true;
                         gate.FixtureFirst = true;
                     }
@@ -56,7 +58,7 @@ internal static class LicenseUpgradeProbe
                         string fp = Convert.ToBase64String(key.Fingerprint);
                         byte[] saved = cardStore.Load(key.Fingerprint, CandidateTrust.Scope);
                         try {
-                            if (saved == null || System.Text.Encoding.ASCII.GetString(saved) != SyntheticCard) return;
+                            if (saved == null || System.Text.Encoding.ASCII.GetString(saved) != fixtureCard) return;
                             string cipherDigest;
                             using (var registry = Registry.CurrentUser.OpenSubKey(cardStore.FixturePath))
                             using (var sha = SHA256.Create()) {
