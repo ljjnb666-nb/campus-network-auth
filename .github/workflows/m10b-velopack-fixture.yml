@@ -110,6 +110,44 @@ jobs:
           $env:CGO_ENABLED = '0'
           go build -trimpath -tags sdkfixture -o "$tools/SdkTestServer.exe" ./cmd/sdk-test-server
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package the actual licensed desktop with the fixed updater product identity
+        shell: pwsh
+        run: |
+          $tools = "$env:RUNNER_TEMP/m10b-tools"
+          $context = "$env:RUNNER_TEMP/m10b-candidate-source"
+          $snapshot = "$env:RUNNER_TEMP/m10b-candidate-source.zip"
+          git archive --format=zip -o $snapshot HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath $snapshot -DestinationPath $context
+          $core = (Resolve-Path -LiteralPath 'build-core/认证核心-源码重建.exe').Path
+          $program = Join-Path $context 'Program.cs'
+          $digest = (Get-FileHash -LiteralPath $core).Hash
+          $text = Get-Content -LiteralPath $program -Raw -Encoding utf8
+          $pattern = 'private const string CoreHash = "[0-9A-Fa-f]{64}";'
+          if ([regex]::Matches($text, $pattern).Count -ne 1) { throw 'Cannot locate authentication core digest' }
+          [regex]::Replace($text, $pattern, ('private const string CoreHash = "' + $digest + '";')) |
+            Set-Content -LiteralPath $program -Encoding utf8
+          $worker = "$tools/packaging-update.exe"
+          Push-Location updater
+          try {
+            $env:GOARCH = 'amd64'
+            $env:CGO_ENABLED = '0'
+            $stamps = '-X main.installProduct=CheZhiCampus -X main.currentVersion=1.0.0 -X main.channel=internal -X main.minimumSequence=40'
+            go build -trimpath "-ldflags=$stamps" -o $worker .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          $sdk = "$tools/chezhi_license_sdk.dll"
+          & "$context/Build-LicensedCandidate.ps1" -CorePath $core -SdkPath $sdk -SdkSha256 (Get-FileHash $sdk).Hash `
+            -Origin 'https://127.0.0.1:1' -Deployment ('1' * 64) -SigningKey ('2' * 64) `
+            -UpdateHelperPath $worker -UpdateHelperSha256 (Get-FileHash $worker).Hash -UpdateVersion '1.0.0' `
+            -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EnableUpdateInstall
+          $candidate = @(Get-ChildItem -LiteralPath $context -Directory -Filter 'build-licensed-candidate-*')
+          if ($candidate.Count -ne 1) { throw 'Expected a single licensed candidate' }
+          $runtime = "$tools/runtime/dotnet.exe"
+          $out = "$env:RUNNER_TEMP/m10b-packaging-result"
+          ./updater/Pack-WindowsCandidate.ps1 -CandidateDirectory $candidate[0].FullName -VpkArchive "$tools/vpk.1.2.161.nupkg" `
+            -Dotnet $runtime -DotnetSha256 (Get-FileHash $runtime).Hash -OutputDirectory $out
+          Write-Host 'FIXTURE_ACTUAL_LICENSED_DESKTOP_PACKAGE_IDENTITY_PASS'
       - name: Build the real PostgreSQL licensing fixture
         working-directory: license-postgres-fixture
         shell: pwsh
