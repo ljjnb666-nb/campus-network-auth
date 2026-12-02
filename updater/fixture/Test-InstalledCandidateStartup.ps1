@@ -26,8 +26,8 @@ function Close-TestProcess([Diagnostics.Process]$Process) {
     } finally { $Process.Dispose() }
 }
 
-# Suppress ordinary first launch by forwarding a switch rejected by the candidate.
-$installer = Start-TestProcess (Resolve-Path -LiteralPath $Setup).Path @('--silent','--installto',$root,'--','--fixture-do-not-launch')
+# Velopack silent installation runs the install hook and skips first launch.
+$installer = Start-TestProcess (Resolve-Path -LiteralPath $Setup).Path @('--silent','--installto',$root)
 try {
     if (!$installer.WaitForExit(90000) -or $installer.ExitCode -ne 0) {
         throw 'The actual Velopack Setup did not complete.'
