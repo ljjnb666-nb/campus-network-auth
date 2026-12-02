@@ -138,7 +138,7 @@ function Export-FixtureArtifacts($Sources, $Signer) {
         license_sdk_commit = '57369b9097534530db1b018e2ff9adbaa24c6578'
         checks = @('signed WinForms download and confirmation', 'detached updater and clean old exit',
             'Velopack update and startup receipt', 'offline rollback and restart',
-            'DPAPI and device identity preserved', 'replay checkpoint and withdrawal preserved')
+            'DPAPI and device identity preserved', 'credential store and channel preserved', 'replay checkpoint and withdrawal preserved')
     }
     $manifest | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $artifact 'fixture.json') -Encoding UTF8
     @'
@@ -191,7 +191,9 @@ try {
             $defines += @('LICENSE_UPGRADE_FIXTURE', 'CHEZHI_LICENSED', 'CHEZHI_LICENSE_UI_TEST', 'CHEZHI_SDK_TEST', 'CHEZHI_CARD_TEST')
             $args += @(
                 '/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll',
-                (Join-Path $PSScriptRoot 'LicenseUpgradeProbe.cs'))
+                (Join-Path $PSScriptRoot 'LicenseUpgradeProbe.cs'),
+                (Join-Path $PSScriptRoot 'CredentialStoreUpgradeProbe.cs'),
+                (Join-Path $repo 'CredentialStore.cs'))
             $args += @('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs',
                 'LicenseCoordinator.cs','DesktopLicenseGate.cs','LicenseCardStore.cs','LicenseRenewalSchedule.cs','LicenseCardInput.cs') |
                 ForEach-Object { Join-Path $repo ('licensing/'+$_) }
@@ -315,7 +317,10 @@ try {
         throw 'Rollback changed DPAPI identity or ciphertext'
     }
     Invoke-WorkerAssay 'restored'
-    if ($SdkFixtureBin) { Write-Output "FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS" }
+    if ($SdkFixtureBin) {
+        Write-Output 'FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS'
+        Write-Output 'FIXTURE_CREDENTIAL_STORE_DPAPI_AND_CHANNEL_ACROSS_INSTALL_AND_ROLLBACK_PASS'
+    }
     if ($ArtifactRoot) {
         Export-FixtureArtifacts ([ordered]@{
             'Setup-A.exe' = $setupA

@@ -27,6 +27,7 @@ internal static class VelopackFixture
 #endif
 #if LICENSE_UPGRADE_FIXTURE
         if (!LicenseUpgradeProbe.Verify(root, Version == "A")) return 30;
+        if (!CredentialStoreUpgradeProbe.Verify(root, Version == "A")) return 31;
 #endif
         using (var window = new Form()) {
             var state = Path.Combine(root, "fixture.dpapi");

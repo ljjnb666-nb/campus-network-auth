@@ -77,6 +77,8 @@ Windows 验收使用实际 WinForms 更新窗口和系统确认对话框，依�
 
 更新器通过 Windows 查询当前用户可用的卷容量。解出全量包前检查暂存空间，桌面退出前和取得维护锁后检查新版解包、旧版回滚及备份空间。若退出前容量不足，桌面提示释放空间并继续运行。安装目录的现存文件也会在写入待恢复事务前检查 Windows 删除共享权限。该探针只尝试获取句柄。隔离测试用真实锁定句柄验证旧版字节保持不变，标记为 `FIXTURE_WINDOWS_OCCUPIED_INSTALL_REFUSED_NO_MUTATION_PASS`。容量预检用例使用真实系统查询判定超出可用容量的请求。另有 Windows 托管运行器测试在一次性 192 MiB VHD 上耗尽实际可写空间，要求回滚包备份返回 Win32 磁盘已满、清理本次半成品、未写入待恢复标记，且旧版仍与原包逐文件一致。通过标记为 `FIXTURE_WINDOWS_NATIVE_DISK_FULL_ROLLBACK_BACKUP_NO_MUTATION_PASS`。独立用例在记录待恢复事务之后耗尽安装卷，请求原生 Velopack 应用新版并要求观察到磁盘已满错误，再释放测试占用，核对原生回滚后的完整旧版和事务状态。通过标记为 `FIXTURE_WINDOWS_NATIVE_DISK_FULL_VELOPACK_RESTORED_A_PASS`。
 
-正式客户端的安装确认和正常退出流程、生产安装目录 ACL、认证会话保护，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。
+归档还会在同一临时 Windows 虚拟机中新建的标准用户账户下复测。子进程核对账户 SID、Users 组、管理员组缺席及专用 Windows 用户配置文件。安装和数据位于该账户的 LocalAppData。签名安装、在线升级和失败回滚通过后才输出 `FIXTURE_STANDARD_USER_SIGNED_INSTALL_UPGRADE_ROLLBACK_PASS`。测试使用正式 `CredentialStore` 代码，在隔离目录保存合成凭据及渠道选择，分别由 A、B 和恢复的 A 读取，并核对 DPAPI 密文摘要。探针无需启动认证核心连接校园网。
+
+正式客户端候选的原生认证核心进程生命周期、生产安装目录 ACL 和使用 PostgreSQL 的端到端验收仍需单独验证。
 
 许可桌面候选的构建可额外传入 `-VelopackAssemblyPath` 和 `-NewtonsoftAssemblyPath`，并同时提供已核验的更新辅助程序、SHA256 和版本。构建核对指定两份程序集的固定 SHA256，调用 Velopack 启动钩子时禁用自动应用待更新包。普通启动和安装钩子由同一入口处理，原许可检查与更新清单验证继续使用已配置的信任材料。
