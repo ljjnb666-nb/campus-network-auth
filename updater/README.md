@@ -65,6 +65,8 @@ Windows 验收使用实际 WinForms 更新窗口和系统确认对话框，依�
 
 托管 Windows 使用固定文件名归集该次测试实际使用的 A、B 签名 Setup、对应全量包、回环授权服务、公开测试证书、摘要和构建记录。签名安装、回滚和数据保留测试通过后，公开仓库只上传构建记录与 SHA256 摘要，产物名为 `m10b-windows-isolated-evidence`。若工作流在私有仓库运行，才上传完整的 `m10b-windows-isolated-audit`。两种产物的保留期均为七天。测试证书仅适用于一次性 Windows 虚拟机，签名有效期见 `fixture.json`。
 
+`fixture.json` 分别记录分支源提交和构建检出的提交。在 PR 工作流中，构建检出的是 GitHub 生成的临时合并提交。
+
 正式客户端的安装确认和正常退出流程、生产安装目录 ACL、认证会话保护，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。
 
 许可桌面候选的构建可额外传入 `-VelopackAssemblyPath` 和 `-NewtonsoftAssemblyPath`，并同时提供已核验的更新辅助程序、SHA256 和版本。构建核对指定两份程序集的固定 SHA256，调用 Velopack 启动钩子时禁用自动应用待更新包。普通启动和安装钩子由同一入口处理，原许可检查与更新清单验证继续使用已配置的信任材料。

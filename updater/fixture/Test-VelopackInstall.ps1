@@ -112,6 +112,11 @@ function Export-FixtureArtifacts($Sources, $Signer) {
     if (Compare-Object -ReferenceObject $allowedNames -DifferenceObject @($Sources.Keys) -CaseSensitive) {
         throw 'Unexpected fixture export file list'
     }
+    $checkout = & git rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $checkout -cnotmatch '^[a-f0-9]{40}$' -or
+        $checkout -cne $env:GITHUB_SHA -or $env:CHEZHI_FIXTURE_SOURCE_SHA -cnotmatch '^[a-f0-9]{40}$') {
+        throw 'Invalid fixture build provenance'
+    }
     $artifact = (New-Item -ItemType Directory -Path $ArtifactRoot).FullName
     foreach ($name in $allowedNames) {
         $source = Get-Item -LiteralPath $Sources[$name]
@@ -122,7 +127,8 @@ function Export-FixtureArtifacts($Sources, $Signer) {
     }
     $manifest = [ordered]@{
         classification = 'isolated-test-only'
-        commit = $env:GITHUB_SHA
+        source_commit = $env:CHEZHI_FIXTURE_SOURCE_SHA
+        checkout_commit = $checkout
         run = $env:GITHUB_RUN_ID
         architecture = 'windows-amd64'
         product = $identity
