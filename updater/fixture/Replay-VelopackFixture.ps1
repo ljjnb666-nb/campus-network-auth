@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string] $BundleSha256,
     [Parameter(Mandatory)][string] $EvidenceRoot,
     [Parameter(Mandatory)][switch] $DisposableVm,
-    [ValidateSet('signed', 'local-unsigned')][string] $Mode = 'signed'
+    [ValidateSet('signed', 'local-unsigned')][string] $Mode = 'signed',
+    [string] $TestDriver,
+    [string] $SignedController
 )
 $ErrorActionPreference = 'Stop'
 if (!$DisposableVm -or !$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
@@ -106,17 +108,23 @@ try {
     $env:GITHUB_ACTIONS='true'
     $env:CHEZHI_M10B_FIXTURE_DATA=$data
     $env:CHEZHI_M10B_FIXTURE_FAIL_B='0'
-    $driver = Join-Path $base 'FixtureDriver.exe'
-    $controller = Join-Path $base 'FixtureController.exe'
-    Push-Location (Join-Path $PSScriptRoot '..')
-    try {
-        go build -trimpath -o $driver ./fixture/driver
-        if ($LASTEXITCODE -ne 0) { throw 'Could not build the fixture driver' }
-        if ($Mode -eq 'signed') {
-            go test -c -trimpath -o $controller .
-            if ($LASTEXITCODE -ne 0) { throw 'Could not build the signed fixture controller' }
-        }
-    } finally { Pop-Location }
+    if ($TestDriver -or $SignedController) {
+        if (!$TestDriver -or !$SignedController -or $Mode -ne 'signed') { throw 'Supply both prebuilt signed replay helpers together' }
+        $driver = (Resolve-Path -LiteralPath $TestDriver).ProviderPath
+        $controller = (Resolve-Path -LiteralPath $SignedController).ProviderPath
+    } else {
+        $driver = Join-Path $base 'FixtureDriver.exe'
+        $controller = Join-Path $base 'FixtureController.exe'
+        Push-Location (Join-Path $PSScriptRoot '..')
+        try {
+            go build -trimpath -o $driver ./fixture/driver
+            if ($LASTEXITCODE -ne 0) { throw 'Could not build the fixture driver' }
+            if ($Mode -eq 'signed') {
+                go test -c -trimpath -o $controller .
+                if ($LASTEXITCODE -ne 0) { throw 'Could not build the signed fixture controller' }
+            }
+        } finally { Pop-Location }
+    }
     Invoke-FixtureProcess $driver @($base, 'bundle', 'extract')
     $serverDir = (New-Item -ItemType Directory -Path (Join-Path $data 'licensing-server')).FullName
     $server = Start-Process -FilePath (Join-Path $inputDir 'SdkTestServer.exe') -ArgumentList ('"'+$serverDir+'"') -PassThru -WindowStyle Hidden

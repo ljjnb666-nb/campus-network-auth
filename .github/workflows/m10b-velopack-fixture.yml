@@ -115,6 +115,8 @@ jobs:
           try {
             Import-Certificate -FilePath $certPath -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
             & ./updater/fixture/Replay-VelopackFixture.ps1 -Bundle $zip -BundleSha256 (Get-FileHash -LiteralPath $zip).Hash -EvidenceRoot $evidence.FullName -DisposableVm
+            $tools = "$env:RUNNER_TEMP/m10b-tools"
+            & ./updater/fixture/Test-StandardUserReplay.ps1 -Bundle $zip -TestDriver "$tools/VelopackFixtureDriver.exe" -SignedController "$tools/SignedHandoffFixture.exe"
           } finally {
             if (Test-Path -LiteralPath $temporaryTrust) { Remove-Item -LiteralPath $temporaryTrust }
             $publisher.Dispose()
