@@ -65,7 +65,7 @@ internal static class Program
 #endif
         }
 #if CHEZHI_LICENSED && CHEZHI_LICENSED_TEST
-        // Resource-less negative fixture has exactly one test entrypoint.
+        // The isolated fixture has exactly one test entrypoint.
         // It cannot restore a service, run legacy probes, or open the
         // production startup path. The prepare refusal above is retained.
         if (args.Length == 1 && args[0] == "--self-test-license-boundary") return LicensedBoundaryTests();

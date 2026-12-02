@@ -68,6 +68,32 @@ jobs:
         run: |
           $tools = "$env:RUNNER_TEMP/m10b-tools"
           & ./scripts/Test-LicensedCandidateCompile.ps1 -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: third-party
+          key: curl-8.23.0-E3DE77CFA6367083C776A26647FC9F633B538C06C3BAA73D931A252AC8F72B49
+      - name: Set up the native authentication core toolchain
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Build the native core and its licensed desktop update gate
+        shell: pwsh
+        env:
+          MSYS2_TOOLCHAIN: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $root = @($env:MSYS2_TOOLCHAIN, 'C:\msys64', "$env:RUNNER_TEMP\msys64", 'D:\a\_msys64') |
+            Where-Object { $_ -and (Test-Path (Join-Path $_ 'ucrt64\bin\gcc.exe')) } |
+            Select-Object -First 1
+          if (!$root) { throw 'UCRT64 compiler not found' }
+          $bin = Join-Path $root 'ucrt64/bin'
+          ./Build-Core.ps1 -CMake (Get-Command cmake.exe).Source `
+            -Gcc (Join-Path $bin 'gcc.exe') -Gxx (Join-Path $bin 'g++.exe') -Ninja (Join-Path $bin 'ninja.exe')
+          ./scripts/Test-LicensedCandidateCompile.ps1 -HostedSourceCoreProbe -NativeProbeOutput "$env:RUNNER_TEMP/m10b-tools/CheZhi.NativeCoreProbe.exe"
       - name: Build the pinned native license SDK and disposable HTTPS server
         working-directory: license-sdk-fixture
         shell: pwsh
@@ -115,7 +141,7 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally { Pop-Location }
           & ./updater/fixture/Invoke-WithPostgresFixture.ps1 -Action {
-              & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export" -PostgresFixtureServer "$tools/PostgresLicenseFixture.exe"
+              & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export" -PostgresFixtureServer "$tools/PostgresLicenseFixture.exe" -NativeProbe "$tools/CheZhi.NativeCoreProbe.exe"
           }
       - name: Replay the verified A and B archive
         shell: pwsh

@@ -11,12 +11,19 @@ param(
     [string] $PostgresFixtureServer,
     [string] $SignedHandoffFixture,
     [string] $TransactionEntryFixture,
+    [string] $NativeProbe,
     [string] $ArtifactRoot
 )
 $ErrorActionPreference = 'Stop'
 if ($ArtifactRoot -and (!$SignedHandoffFixture -or !$SdkFixtureBin -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     ![IO.Path]::IsPathRooted($ArtifactRoot) -or (Test-Path -LiteralPath $ArtifactRoot))) {
     throw 'Artifact export requires a new absolute destination on a signed disposable hosted run'
+}
+if ($NativeProbe) {
+    if (!$SignedHandoffFixture -or !$PostgresFixtureServer -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'The native core probe requires a signed hosted run with the PostgreSQL fixture'
+    }
+    $NativeProbe = (Resolve-Path -LiteralPath $NativeProbe).Path
 }
 $identity = 'CheZhiM10BFixture' + ([Guid]::NewGuid().ToString('N').Substring(0, 12))
 $base = (New-Item -ItemType Directory -Path (Join-Path (Resolve-Path -LiteralPath $EvidenceRoot) $identity)).FullName
@@ -224,6 +231,10 @@ try {
                 ForEach-Object { Join-Path $repo ('licensing/'+$_) }
             Copy-Item -LiteralPath $sdkDll -Destination $build
         }
+        if ($NativeProbe) {
+            [IO.File]::Copy($NativeProbe, (Join-Path $build 'CheZhi.NativeCoreProbe.exe'), $false)
+            $defines += 'NATIVE_CORE_UPGRADE_FIXTURE'
+        }
         if ($defines.Count) { $args += ('/define:' + ($defines -join ',')) }
         Invoke-Cli $csc $args
         Copy-Item -LiteralPath $VelopackAssembly, $JsonAssembly -Destination $build
@@ -355,6 +366,7 @@ try {
         Write-Output 'FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS'
         Write-Output 'FIXTURE_CREDENTIAL_STORE_DPAPI_AND_CHANNEL_ACROSS_INSTALL_AND_ROLLBACK_PASS'
     }
+    if ($NativeProbe) { Write-Output 'FIXTURE_SIGNED_INSTALL_UPGRADE_ROLLBACK_NATIVE_CORE_PASS' }
     if ($ArtifactRoot) {
         Export-FixtureArtifacts ([ordered]@{
             'Setup-A.exe' = $setupA

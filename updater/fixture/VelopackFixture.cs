@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -24,6 +25,9 @@ internal static class VelopackFixture
         if (String.IsNullOrEmpty(root) || !Directory.Exists(root)) return 10;
 #if VERSION_B
         if (Environment.GetEnvironmentVariable("CHEZHI_M10B_FIXTURE_FAIL_B") == "1") return 21;
+#endif
+#if NATIVE_CORE_UPGRADE_FIXTURE
+        if (!VerifyInstalledNativeCore()) return 32;
 #endif
 #if LICENSE_UPGRADE_FIXTURE
         if (!LicenseUpgradeProbe.Verify(root, Version == "A")) return 30;
@@ -56,4 +60,28 @@ internal static class VelopackFixture
             return 0;
         }
     }
+
+#if NATIVE_CORE_UPGRADE_FIXTURE
+    private static bool VerifyInstalledNativeCore()
+    {
+        var info = new ProcessStartInfo {
+            FileName = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CheZhi.NativeCoreProbe.exe"),
+            Arguments = "--self-test-license-boundary",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        try
+        {
+            using (var probe = Process.Start(info))
+            {
+                if (probe.WaitForExit(20000)) return probe.ExitCode == 0;
+                probe.Kill();
+                probe.WaitForExit(3000);
+                return false;
+            }
+        }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+#endif
 }
