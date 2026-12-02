@@ -293,9 +293,9 @@ func applyDesktopFixture(t *testing.T, base, payload string, authorize func() er
 }
 
 // The hosted packaging workflow installs the actual A, then supplies the
-// actual B with its startup receipt corrupted at compile time in a scratch tree.
-func TestActualInstalledCandidateRollback(t *testing.T) {
-	setup := os.Getenv("CHEZHI_HOSTED_UNHEALTHY_SIGNED_SETUP")
+// actual B, with a healthy and a deliberately corrupted receipt case.
+func TestActualInstalledCandidateUpgrade(t *testing.T) {
+	setup := os.Getenv("CHEZHI_HOSTED_SIGNED_CANDIDATE_SETUP")
 	if setup == "" {
 		t.Skip("requires the hosted actual installation")
 	}
@@ -372,15 +372,29 @@ func TestActualInstalledCandidateRollback(t *testing.T) {
 	// The host closed A after the first-start check. The regular desktop
 	// consent and process handoff are independently covered by the WinForms test.
 	err = tx.applyApprovedOffer(cache, release, refresh, func() error { return nil })
-	if !errors.Is(err, installtxn.ErrRecovered) || !errors.Is(err, startup.ErrInvalidReceipt) || tx.receipt == nil {
-		t.Fatalf("expected the actual unhealthy B to be rejected and A restarted: %v", err)
+	healthy := os.Getenv("CHEZHI_HOSTED_HEALTHY_CANDIDATE") == "1"
+	if healthy {
+		if err != nil || tx.receipt == nil {
+			t.Fatalf("expected the healthy signed B to commit and restart: %v", err)
+		}
+	} else if !errors.Is(err, installtxn.ErrRecovered) || !errors.Is(err, startup.ErrInvalidReceipt) || tx.receipt == nil {
+		t.Fatalf("expected the unhealthy B to be rejected and A restarted: %v", err)
 	}
 	after, err := imageSHA(program)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("the restored A does not match the initial application: %v", err)
+	if err != nil || bytes.Equal(before, after) == healthy {
+		t.Fatalf("unexpected installed application after the transaction: %v", err)
 	}
 	if pending, err := awaitingRecovery(tx.state); err != nil || pending {
-		t.Fatalf("rollback did not clear the pending state: %v", err)
+		t.Fatalf("installation did not clear the pending state: %v", err)
 	}
-	t.Log("FIXTURE_ACTUAL_SIGNED_HTTPS_BAD_B_RESTORED_A_PASS")
+	if healthy {
+		actualWorker, err := imageSHA(filepath.Join(root, "current", workerExe))
+		if err != nil || !strings.EqualFold(fmt.Sprintf("%x", actualWorker), os.Getenv("CHEZHI_HOSTED_EXPECTED_B_WORKER")) ||
+			bytes.Equal(actualWorker, worker) {
+			t.Fatalf("the installed updater did not change to the approved B build: %v", err)
+		}
+		t.Log("FIXTURE_ACTUAL_SIGNED_HTTPS_HEALTHY_B_COMMITTED_PASS")
+	} else {
+		t.Log("FIXTURE_ACTUAL_SIGNED_HTTPS_BAD_B_RESTORED_A_PASS")
+	}
 }
