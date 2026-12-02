@@ -85,7 +85,7 @@ Windows 验收使用实际 WinForms 更新窗口和系统确认对话框，依�
 
 签名主回放在 GitHub 托管 Windows 中以新建的仅回环 PostgreSQL 数据目录运行真实 V2 授权 handler。服务签发一张隔离测试卡，在首次激活后及升级、回滚全部结束后分别读取绑定表。要求始终只有一条绑定，卡标识、公钥、设备、修订号和授权期限保持一致，并要求一次激活及多次验证。证据标记为 `FIXTURE_REAL_POSTGRES_SINGLE_BINDING_PASS`。独立归档仍带轻量回环 HTTPS 授权服务，供无需安装 PostgreSQL 的签名与标准用户回放使用。
 
-在签名 A/B 主回放中，两版均随包安装由同一提交编译的离线核心验证程序。首次安装、B 启动回执和 A 恢复的验证路径都先运行该程序，核对核心摘要，验证核心运行期间拒绝更新交接，并要求正常停止。签名升级、恢复和真实 PostgreSQL 绑定检查完成后，工作流才输出 `FIXTURE_SIGNED_INSTALL_UPGRADE_ROLLBACK_NATIVE_CORE_PASS`。
+签名 A/B 回放在已安装的进程中启动同一提交编译的许可版 `MainWindow`。首次安装、B 启动回执和 A 恢复都要求该主窗口加载保存的配置、无提示地在线验证保存的授权、核对并运行离线原生核心，以及验证运行期间拒绝更新交接和正常停止。签名升级、恢复及真实 PostgreSQL 绑定检查完成后，工作流输出 `FIXTURE_SIGNED_INSTALL_UPGRADE_ROLLBACK_LICENSED_WINDOW_PASS`。
 
 正式客户端自身作为安装后的主进程启动、生产安装目录 ACL 和生产授权服务启动配置仍需单独验证。
 

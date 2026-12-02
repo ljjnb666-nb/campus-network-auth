@@ -1393,6 +1393,30 @@ internal static class Program
 #endif
 
 #if CHEZHI_LICENSED && CHEZHI_LICENSE_UI_TEST
+#if NATIVE_CORE_UPGRADE_FIXTURE
+    internal static int RunInstalledUpdateWindowFixture(string root, Func<Form, int> receipt)
+    {
+        Guid id = Guid.Parse(File.ReadAllText(Path.Combine(root, "profile-id.txt")));
+        string credentials = Path.Combine(root, "campus-credentials-fixture");
+        using (var window = new MainWindow(credentials, true, id))
+        {
+            int result = 32;
+            window.Shown += async delegate {
+                try
+                {
+                    if (await window.CheckInstalledUpdateWindowFixture())
+                        result = receipt(window);
+                }
+                catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name); }
+                finally { Application.ExitThread(); }
+            };
+            Application.Run(window);
+            window.Dispose();
+            return window.CheckDisposedResourcesForTest() && corePath == null ? result : 32;
+        }
+    }
+#endif
+
     internal static async Task CheckOnlineMainWindowFixture(Guid id, string card)
     {
         string dir = Path.Combine(Path.GetTempPath(), "ChezhiOnlineMainWindow-" + Guid.NewGuid().ToString("N"));
@@ -3126,6 +3150,14 @@ internal static class Program
         {
             if (!condition) throw new InvalidOperationException(label);
         }
+#if NATIVE_CORE_UPGRADE_FIXTURE
+        internal async Task<bool> CheckInstalledUpdateWindowFixture()
+        {
+            return isSelfTest && loadedCredential && !licenseGate.Allowed &&
+                await licenseGate.VerifyAsync(this, false) && licenseGate.Allowed &&
+                licenseGate.FixtureDialogCount == 0 && CheckNativeCoreUpdateRefusalForTest();
+        }
+#endif
         internal async Task CheckOnlineLicenseForTest(string card)
         {
             RequireFixture(isSelfTest && !licenseGate.Allowed && running == null && corePath == null,

@@ -93,7 +93,6 @@ jobs:
           $bin = Join-Path $root 'ucrt64/bin'
           ./Build-Core.ps1 -CMake (Get-Command cmake.exe).Source `
             -Gcc (Join-Path $bin 'gcc.exe') -Gxx (Join-Path $bin 'g++.exe') -Ninja (Join-Path $bin 'ninja.exe')
-          ./scripts/Test-LicensedCandidateCompile.ps1 -HostedSourceCoreProbe -NativeProbeOutput "$env:RUNNER_TEMP/m10b-tools/CheZhi.NativeCoreProbe.exe"
       - name: Build the pinned native license SDK and disposable HTTPS server
         working-directory: license-sdk-fixture
         shell: pwsh
@@ -141,7 +140,7 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally { Pop-Location }
           & ./updater/fixture/Invoke-WithPostgresFixture.ps1 -Action {
-              & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export" -PostgresFixtureServer "$tools/PostgresLicenseFixture.exe" -NativeProbe "$tools/CheZhi.NativeCoreProbe.exe"
+              & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export" -PostgresFixtureServer "$tools/PostgresLicenseFixture.exe" -NativeCore "$((Resolve-Path -LiteralPath 'build-core/认证核心-源码重建.exe').Path)"
           }
       - name: Replay the verified A and B archive
         shell: pwsh

@@ -4,13 +4,9 @@
 param(
     [string]$VelopackAssemblyPath,
     [string]$NewtonsoftAssemblyPath,
-    [switch]$HostedSourceCoreProbe,
-    [string]$NativeProbeOutput
+    [switch]$HostedSourceCoreProbe
 )
 $ErrorActionPreference='Stop'
-if ($NativeProbeOutput -and (!$HostedSourceCoreProbe -or ![IO.Path]::IsPathRooted($NativeProbeOutput))) {
-    throw 'Native probe export requires the hosted source-core test and an absolute destination.'
-}
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('chezhi-license-compile-'+[Guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $temp)
@@ -148,10 +144,7 @@ internal static class CandidateTrust {
         if ($p.ExitCode -ne 0) { throw "Licensed UI negative fixture failed: $($p.ExitCode)" }
     } finally { $p.Dispose() }
     Write-Host 'PASS licensed negative-only UI/core admission, active-session update refusal, cancellation, restore availability, tray and disposal (no service/network changes)'
-    if ($HostedSourceCoreProbe) {
-        if ($NativeProbeOutput) { [IO.File]::Copy($fixture, $NativeProbeOutput, $false) }
-        Write-Host 'FIXTURE_LICENSED_NATIVE_CORE_UPDATE_REFUSAL_GRACEFUL_STOP_PASS'
-    }
+    if ($HostedSourceCoreProbe) { Write-Host 'FIXTURE_LICENSED_NATIVE_CORE_UPDATE_REFUSAL_GRACEFUL_STOP_PASS' }
     # Standalone journal fixture cannot call the production service helper.
     $journalSources=@('ServiceJournal.cs','CredentialStore.cs','licensing/JournalProcessSmoke.cs') | ForEach-Object {(Resolve-Path -LiteralPath (Join-Path $root $_)).Path}
     $journalExe=Join-Path $temp 'journal-process-smoke.exe'

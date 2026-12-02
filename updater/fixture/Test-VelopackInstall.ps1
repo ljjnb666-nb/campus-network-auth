@@ -11,7 +11,7 @@ param(
     [string] $PostgresFixtureServer,
     [string] $SignedHandoffFixture,
     [string] $TransactionEntryFixture,
-    [string] $NativeProbe,
+    [string] $NativeCore,
     [string] $ArtifactRoot
 )
 $ErrorActionPreference = 'Stop'
@@ -19,11 +19,11 @@ if ($ArtifactRoot -and (!$SignedHandoffFixture -or !$SdkFixtureBin -or $env:RUNN
     ![IO.Path]::IsPathRooted($ArtifactRoot) -or (Test-Path -LiteralPath $ArtifactRoot))) {
     throw 'Artifact export requires a new absolute destination on a signed disposable hosted run'
 }
-if ($NativeProbe) {
-    if (!$SignedHandoffFixture -or !$PostgresFixtureServer -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-        throw 'The native core probe requires a signed hosted run with the PostgreSQL fixture'
+if ($NativeCore) {
+    if (!$SdkFixtureBin -or !$SignedHandoffFixture -or !$PostgresFixtureServer -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'The licensed desktop fixture requires a signed hosted run with the SDK and PostgreSQL fixture'
     }
-    $NativeProbe = (Resolve-Path -LiteralPath $NativeProbe).Path
+    $NativeCore = (Resolve-Path -LiteralPath $NativeCore).Path
 }
 $identity = 'CheZhiM10BFixture' + ([Guid]::NewGuid().ToString('N').Substring(0, 12))
 $base = (New-Item -ItemType Directory -Path (Join-Path (Resolve-Path -LiteralPath $EvidenceRoot) $identity)).FullName
@@ -207,6 +207,15 @@ try {
         Import-Certificate -FilePath $certificateFile -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
         $publisherPin = (Get-FileHash -LiteralPath $certificateFile -Algorithm SHA256).Hash.ToLowerInvariant()
     }
+    if ($NativeCore) {
+        $coreHash = (Get-FileHash -LiteralPath $NativeCore -Algorithm SHA256).Hash
+        $program = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../Program.cs') -Raw -Encoding UTF8
+        $pattern = 'private const string CoreHash = "[0-9A-Fa-f]{64}";'
+        if ([regex]::Matches($program, $pattern).Count -ne 1) { throw 'Cannot locate the embedded core digest.' }
+        $program = [regex]::Replace($program, $pattern, ('private const string CoreHash = "' + $coreHash + '";'))
+        $generatedProgram = Join-Path $base 'Program.licensed-fixture.cs'
+        Set-Content -LiteralPath $generatedProgram -Value $program -Encoding UTF8
+    }
     $workerFixtureRunner = if ($SignedHandoffFixture) { $SignedHandoffFixture } else { $TransactionEntryFixture }
     foreach ($label in @('A', 'B')) {
         $build = (New-Item -ItemType Directory -Path (Join-Path $base ("build-" + $label))).FullName
@@ -231,12 +240,6 @@ try {
                 ForEach-Object { Join-Path $repo ('licensing/'+$_) }
             Copy-Item -LiteralPath $sdkDll -Destination $build
         }
-        if ($NativeProbe) {
-            [IO.File]::Copy($NativeProbe, (Join-Path $build 'CheZhi.NativeCoreProbe.exe'), $false)
-            $defines += 'NATIVE_CORE_UPGRADE_FIXTURE'
-        }
-        if ($defines.Count) { $args += ('/define:' + ($defines -join ',')) }
-        Invoke-Cli $csc $args
         Copy-Item -LiteralPath $VelopackAssembly, $JsonAssembly -Destination $build
         $version = if ($label -eq 'A') { '1.0.0' } else { '1.1.0' }
         if ($workerFixtureRunner) {
@@ -276,6 +279,21 @@ try {
                     $panelSource, $handoffSource, $leaseSource, (Join-Path $PSScriptRoot 'UpdatePanelFixture.cs'), $uiStamp)
             }
         }
+        if ($NativeCore) {
+            $stamp = Join-Path $base 'UpdateBuildInfo.signed-fixture.cs'
+            $helperPin = (Get-FileHash -LiteralPath $worker).Hash
+            "internal static class UpdateBuildInfo { internal const string Version = ""$version""; internal const string HelperHash = ""$helperPin""; }" |
+                Set-Content -LiteralPath $stamp -Encoding UTF8
+            $defines += @('CHEZHI_LICENSED_TEST', 'CHEZHI_UPDATE_PREVIEW', 'CHEZHI_DESKTOP_HANDOFF',
+                'CHEZHI_UPDATE_NATIVE_PROBE', 'NATIVE_CORE_UPGRADE_FIXTURE')
+            $args += @('/main:VelopackFixture', '/r:System.ServiceProcess.dll', '/r:System.Management.dll',
+                "/resource:$NativeCore,Chezhi.AuthCore", $generatedProgram, $stamp)
+            $args += @('ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs',
+                'updater/desktop/UpdatePanel.cs','updater/desktop/DesktopInstallHandoff.cs') |
+                ForEach-Object { Join-Path $repo $_ }
+        }
+        if ($defines.Count) { $args += ('/define:' + ($defines -join ',')) }
+        Invoke-Cli $csc $args
         Invoke-Cli $Dotnet @($Vpk, 'pack', '--packId', $identity, '--packVersion', $version, '--packDir', $build,
             '--mainExe', 'VelopackFixture.exe', '--runtime', 'win-x64', '--outputDir', $output)
     }
@@ -366,7 +384,7 @@ try {
         Write-Output 'FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS'
         Write-Output 'FIXTURE_CREDENTIAL_STORE_DPAPI_AND_CHANNEL_ACROSS_INSTALL_AND_ROLLBACK_PASS'
     }
-    if ($NativeProbe) { Write-Output 'FIXTURE_SIGNED_INSTALL_UPGRADE_ROLLBACK_NATIVE_CORE_PASS' }
+    if ($NativeCore) { Write-Output 'FIXTURE_SIGNED_INSTALL_UPGRADE_ROLLBACK_LICENSED_WINDOW_PASS' }
     if ($ArtifactRoot) {
         Export-FixtureArtifacts ([ordered]@{
             'Setup-A.exe' = $setupA
