@@ -1373,6 +1373,9 @@ internal static class Program
             {
 #if CHEZHI_DESKTOP_HANDOFF
                 if (!window.CheckUpdateAdmissionForTest()) return 1;
+#if CHEZHI_UPDATE_NATIVE_PROBE
+                if (!window.CheckNativeCoreUpdateRefusalForTest()) return 1;
+#endif
 #endif
                 window.Show(); Application.DoEvents();
                 if (!window.CheckLicensedBoundaryForTest()) return 1;
@@ -4766,6 +4769,41 @@ internal static class Program
             state.TrySetAuth(ConnectionStates.AuthState.Idle, "update fixture done");
             return refused && IsIdleForUpdate();
         }
+
+#if CHEZHI_UPDATE_NATIVE_PROBE
+        internal bool CheckNativeCoreUpdateRefusalForTest()
+        {
+            if (!isSelfTest || !IsIdleForUpdate()) return false;
+            Process child = null;
+            using (var ready = new System.Threading.ManualResetEvent(false))
+            using (var stopped = new System.Threading.ManualResetEvent(false))
+            {
+                try
+                {
+                    ExtractCore();
+                    child = LaunchCore("--ephemeral-probe", "dummy-user", "dummy-pass", 1,
+                        delegate(Process sender, string value)
+                        {
+                            if (value == "probe_ready") ready.Set();
+                            if (value == "stop_accepted") stopped.Set();
+                        });
+                    running = child;
+                    if (!ready.WaitOne(5000) || child.HasExited || IsIdleForUpdate()) return false;
+                    var refusal = PrepareUpdateHandoffAsync(new UpdatePanel.Offer());
+                    if (!refusal.IsCompleted || refusal.GetAwaiter().GetResult() ||
+                        updateHandoff != null || child.HasExited) return false;
+                    return RequestStop(child) && stopped.WaitOne(5000) && child.WaitForExit(5000) &&
+                        child.ExitCode == 0 && IsIdleForUpdate();
+                }
+                finally
+                {
+                    running = null;
+                    if (child != null) ReapOfflineOrFailedCore(child);
+                    CleanupCore();
+                }
+            }
+        }
+#endif
 #endif
 
         private async Task<bool> PrepareUpdateHandoffAsync(UpdatePanel.Offer offer)

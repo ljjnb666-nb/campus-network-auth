@@ -211,6 +211,10 @@ jobs:
       # 二者自洽。不再在 CI 上运行 Build.ps1 —— 仓库提交的 CoreHash 与 CI 现编核心
       # 的哈希逐字节一致在本工具链下不可保证（实测同机重编哈希即变）。
 
+      - name: Licensed desktop update gate with native offline core
+        shell: pwsh
+        run: ./scripts/Test-LicensedCandidateCompile.ps1 -HostedSourceCoreProbe
+
       - name: Offline self-tests
         shell: pwsh
         run: |

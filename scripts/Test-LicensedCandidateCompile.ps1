@@ -1,9 +1,10 @@
 # Compile-only source check, with deliberately unusable trust configuration.
-# No resources embedded or uploaded. Negative-only CLI and UI probes execute.
+# The optional hosted native probe embeds only the core built from this checkout.
 [CmdletBinding()]
 param(
     [string]$VelopackAssemblyPath,
-    [string]$NewtonsoftAssemblyPath
+    [string]$NewtonsoftAssemblyPath,
+    [switch]$HostedSourceCoreProbe
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -108,7 +109,27 @@ internal static class CandidateTrust {
     $fixture=Join-Path $temp 'negative-ui-fixture.exe'
     $handoffFixture=@('updater/desktop/DesktopUpdateLease.cs','updater/desktop/DesktopInstallHandoff.cs') |
         ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
-    & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF "/out:$fixture" $refs $sources $trust $updateSource $previewTrust $handoffFixture
+    $fixtureSources = $sources
+    $fixtureDefines = 'CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF'
+    $fixtureResources = @()
+    if ($HostedSourceCoreProbe) {
+        if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
+            throw 'The source-core update probe requires an isolated GitHub-hosted runner.'
+        }
+        $core = (Resolve-Path -LiteralPath (Join-Path $root 'build-core/认证核心-源码重建.exe')).Path
+        $coreHash = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash
+        $original = Join-Path $root 'Program.cs'
+        $program = Get-Content -LiteralPath $original -Raw -Encoding UTF8
+        $pattern = 'private const string CoreHash = "[0-9A-Fa-f]{64}";'
+        if ([regex]::Matches($program, $pattern).Count -ne 1) { throw 'Cannot locate the embedded core digest.' }
+        $program = [regex]::Replace($program, $pattern, ('private const string CoreHash = "' + $coreHash + '";'))
+        $generated = Join-Path $temp 'Program.native-probe.cs'
+        Set-Content -LiteralPath $generated -Value $program -Encoding UTF8
+        $fixtureSources = @($sources | Where-Object { $_ -cne $original }) + @($generated)
+        $fixtureDefines += ',CHEZHI_UPDATE_NATIVE_PROBE'
+        $fixtureResources = @("/resource:$core,Chezhi.AuthCore")
+    }
+    & $csc /nologo /target:winexe /platform:x64 "/define:$fixtureDefines" "/out:$fixture" $refs $fixtureSources $fixtureResources $trust $updateSource $previewTrust $handoffFixture
     if ($LASTEXITCODE -ne 0) { throw 'Negative-only licensed UI fixture compile failed' }
     Test-DeniedProcessBatch -Binary $fixture -Cases ($negativeCases+@(
         @{arg='--admin-restore';code=2;label='fixture restore forbidden'},
@@ -123,6 +144,7 @@ internal static class CandidateTrust {
         if ($p.ExitCode -ne 0) { throw "Licensed UI negative fixture failed: $($p.ExitCode)" }
     } finally { $p.Dispose() }
     Write-Host 'PASS licensed negative-only UI/core admission, active-session update refusal, cancellation, restore availability, tray and disposal (no service/network changes)'
+    if ($HostedSourceCoreProbe) { Write-Host 'FIXTURE_LICENSED_NATIVE_CORE_UPDATE_REFUSAL_GRACEFUL_STOP_PASS' }
     # Standalone journal fixture cannot call the production service helper.
     $journalSources=@('ServiceJournal.cs','CredentialStore.cs','licensing/JournalProcessSmoke.cs') | ForEach-Object {(Resolve-Path -LiteralPath (Join-Path $root $_)).Path}
     $journalExe=Join-Path $temp 'journal-process-smoke.exe'
