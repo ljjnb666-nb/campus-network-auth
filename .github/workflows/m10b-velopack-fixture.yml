@@ -147,6 +147,15 @@ jobs:
           $out = "$env:RUNNER_TEMP/m10b-packaging-result"
           ./updater/Pack-WindowsCandidate.ps1 -CandidateDirectory $candidate[0].FullName -VpkArchive "$tools/vpk.1.2.161.nupkg" `
             -Dotnet $runtime -DotnetSha256 (Get-FileHash $runtime).Hash -OutputDirectory $out
+          $wrong = "$env:RUNNER_TEMP/incorrect-full.nupkg"
+          [IO.File]::WriteAllText($wrong, 'deliberately different')
+          Push-Location updater
+          try {
+            $result = go run ./cmd/audit-bundle "$out/CheZhiCampus-win-Setup.exe" $wrong '1.0.0' 2>&1
+            if ($LASTEXITCODE -ne 1 -or (($result -join ' ') -notmatch 'Setup payload does not match')) {
+              throw 'Full package mismatch must fail before publication'
+            }
+          } finally { Pop-Location }
           Write-Host 'FIXTURE_ACTUAL_LICENSED_DESKTOP_PACKAGE_IDENTITY_PASS'
       - name: Build the real PostgreSQL licensing fixture
         working-directory: license-postgres-fixture

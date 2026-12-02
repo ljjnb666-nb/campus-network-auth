@@ -66,22 +66,13 @@ try {
     $setups = @(Get-ChildItem -LiteralPath $packed -File -Filter '*-win-Setup.exe')
     $packages = @(Get-ChildItem -LiteralPath $packed -File -Filter '*-full.nupkg')
     if ($setups.Count -ne 1 -or $packages.Count -ne 1) { throw 'Expected one full package and one installer.' }
+    Push-Location -LiteralPath $PSScriptRoot
+    try {
+        go run ./cmd/audit-bundle $setups[0].FullName $packages[0].FullName $version
+        if ($LASTEXITCODE -ne 0) { throw 'Setup and full package verification failed.' }
+    } finally { Pop-Location }
     $zip = [IO.Compression.ZipFile]::OpenRead($packages[0].FullName)
     try {
-        $metadata = @($zip.Entries | Where-Object FullName -like '*.nuspec')
-        if ($metadata.Count -ne 1) { throw 'Expected one Velopack metadata entry.' }
-        $settings = [Xml.XmlReaderSettings]::new()
-        $settings.CloseInput = $true
-        $reader = [Xml.XmlReader]::Create($metadata[0].Open(), $settings)
-        try {
-            $xml = [xml]::new()
-            $xml.Load($reader)
-        } finally { $reader.Dispose() }
-        $identity = $xml.package.metadata
-        if ($identity.id -cne $product -or $identity.version -cne $version -or $identity.mainExe -cne $main -or
-            $identity.os -cne 'win' -or $identity.machineArchitecture -cne 'x64') {
-            throw 'Package identity does not match the updater.'
-        }
         foreach ($name in $files.Keys) {
             $entries = @($zip.Entries | Where-Object { $_.Name -ceq $name })
             if ($entries.Count -ne 1) { throw "Missing or duplicate package entry: $name" }
