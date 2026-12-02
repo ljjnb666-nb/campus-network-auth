@@ -35,6 +35,23 @@ try {
 } finally { Close-TestProcess $installer }
 $desktop = (Resolve-Path -LiteralPath (Join-Path $root 'current/CheZhi-LicensedCandidate.exe')).Path
 
+# A candidate can be correctly packaged yet lack a usable native authorization SDK.
+# It must fail before granting a health receipt, even with no active license session.
+$sdk = Join-Path (Split-Path -Parent $desktop) 'chezhi_license_sdk.dll'
+$heldSdk = $sdk + '.held-by-fixture'
+[IO.File]::Move($sdk, $heldSdk)
+try {
+    $nonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+    $client = Start-TestProcess $desktop @('--chezhi-update-health',$nonce) $true
+    try {
+        $output = $client.StandardOutput.ReadToEndAsync()
+        if (!$client.WaitForExit(20000) -or $client.ExitCode -ne 1 -or !$output.Wait(5000) -or $output.Result.Length -ne 0) {
+            throw 'The installed candidate returned a receipt or continued with its SDK missing.'
+        }
+    } finally { Close-TestProcess $client }
+} finally { [IO.File]::Move($heldSdk, $sdk) }
+Write-Host 'FIXTURE_ACTUAL_INSTALLED_DESKTOP_MISSING_SDK_REJECTED'
+
 foreach ($commit in @($false,$true)) {
     $nonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
     $client = Start-TestProcess $desktop @('--chezhi-update-health',$nonce) $true

@@ -153,6 +153,9 @@ internal static class Program
             }
             Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
 #endif
+#if CHEZHI_VELOPACK && CHEZHI_LICENSED
+            if (updateNonce != null) DesktopLicenseGate.CheckStartupSdk();
+#endif
             ExtractCore();
             using (var window = new MainWindow())
             {

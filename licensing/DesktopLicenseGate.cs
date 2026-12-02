@@ -69,6 +69,12 @@ internal sealed class DesktopLicenseGate : IDisposable
         return new NativeLicenseClient(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"chezhi_license_sdk.dll"),
             CandidateTrust.DllHash,CandidateTrust.Origin,CandidateTrust.Scope,CandidateTrust.SigningKey,CandidateTrust.CA);
     }
+    internal static void CheckStartupSdk()
+    {
+        // Verify the candidate SDK and ABI before granting the update receipt.
+        // CreateClient does not open device keys, change saved cards, or call the server.
+        CreateClient();
+    }
     private void Reset()
     {
         if(coordinator!=null){coordinator.Dispose();coordinator=null;}
