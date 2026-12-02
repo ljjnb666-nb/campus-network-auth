@@ -157,6 +157,7 @@ jobs:
             }
           } finally { Pop-Location }
           Write-Host 'FIXTURE_ACTUAL_LICENSED_DESKTOP_PACKAGE_IDENTITY_PASS'
+          ./updater/fixture/Test-InstalledCandidateStartup.ps1 -Setup "$out/CheZhiCampus-win-Setup.exe" -Version '1.0.0'
       - name: Build the real PostgreSQL licensing fixture
         working-directory: license-postgres-fixture
         shell: pwsh
