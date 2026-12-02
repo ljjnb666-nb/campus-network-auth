@@ -233,3 +233,71 @@ func TestAuthenticodeChecksSignedSystemFixtureAndRejectsWrongSigner(t *testing.T
 		t.Fatal("tampered staged package accepted")
 	}
 }
+
+func TestCatalogSessionPreservesReplayFloorAcrossKeyRotation(t *testing.T) {
+	oldPublic, oldPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPublic, newPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Minute)
+	var body []byte
+	serve := func(sequence uint64, signer ed25519.PrivateKey) {
+		t.Helper()
+		raw, err := json.Marshal(updatefeed.Catalog{
+			Schema: updatefeed.Schema, Channel: "internal", Sequence: sequence, Issued: now, Expires: now.Add(time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err = json.Marshal(map[string][]byte{"catalog": raw, "signature": ed25519.Sign(signer, raw)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != origin+"/internal/catalog-envelope.json" {
+			t.Fatal("unexpected catalog route")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})}
+	root := t.TempDir()
+	start := func(keys ...ed25519.PublicKey) func() (updatefeed.Catalog, error) {
+		t.Helper()
+		refresh, err := catalogSession(root, client, keys, "internal", 40)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return refresh
+	}
+	expect := func(refresh func() (updatefeed.Catalog, error), sequence uint64) {
+		t.Helper()
+		catalog, err := refresh()
+		if err != nil || catalog.Sequence != sequence {
+			t.Fatalf("expected accepted catalog %d, got %d: %v", sequence, catalog.Sequence, err)
+		}
+	}
+	serve(40, oldPrivate)
+	expect(start(oldPublic), 40)
+
+	overlap := start(oldPublic, newPublic)
+	expect(overlap, 40)
+	serve(41, newPrivate)
+	expect(overlap, 41)
+
+	newOnly := start(newPublic)
+	expect(newOnly, 41)
+	serve(42, oldPrivate)
+	if _, err := newOnly(); err == nil {
+		t.Fatal("new-only updater accepted a higher sequence signed with the retired key")
+	}
+	serve(40, newPrivate)
+	if _, err := start(newPublic)(); err == nil {
+		t.Fatal("trusted new key replayed a publication below the persisted checkpoint")
+	}
+	serve(41, newPrivate)
+	expect(start(newPublic), 41)
+}
