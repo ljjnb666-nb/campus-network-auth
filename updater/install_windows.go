@@ -65,11 +65,24 @@ func (t *desktopTransaction) unlock() {
 }
 
 func (t *desktopTransaction) Preflight() error {
-	rollback := filepath.Join(t.root, "packages", t.old.ID+"-"+t.old.Version+"-full.nupkg")
-	if err := t.installation.Retain(rollback, t.old); err != nil {
+	if err := t.checkCapacity(t.payload); err != nil {
+		return err
+	}
+	if err := wintransaction.CheckReplaceable(filepath.Join(t.root, "current")); err != nil {
+		return err
+	}
+	if err := t.installation.Retain(t.previousPackage(), t.old); err != nil {
 		return err
 	}
 	return t.authorize()
+}
+
+func (t *desktopTransaction) previousPackage() string {
+	return filepath.Join(t.root, "packages", t.old.ID+"-"+t.old.Version+"-full.nupkg")
+}
+
+func (t *desktopTransaction) checkCapacity(candidatePath string) error {
+	return desktopinstall.CheckUpgradeSpace(t.root, t.state, t.previousPackage(), candidatePath, t.old, t.candidate)
 }
 
 func (t *desktopTransaction) Apply() error {
@@ -337,6 +350,9 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 func (t *desktopTransaction) applyApprovedOffer(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), handoff func() error) error {
 	t.authorize = func() error { return revalidateInstallOffer(cache, release, refresh) }
 	return withInstallPayload(cache, release, t.candidate, refresh, func(payload string) error {
+		if err := t.checkCapacity(payload); err != nil {
+			return err
+		}
 		if err := handoff(); err != nil {
 			return err
 		}

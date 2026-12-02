@@ -187,6 +187,9 @@ internal sealed class UpdatePanel : Form
             }
             if (!IsDisposed) state.Text = "暂时无法交接安装。请结束认证或服务操作后重试。";
         }
+        catch (DesktopUpdateSpaceException) {
+            if (!IsDisposed) state.Text = "可用磁盘空间不足，无法保留回滚所需空间。请释放空间后重试。";
+        }
         finally {
             preparingInstall = false;
             if (!IsDisposed) check.Enabled = download.Enabled = install.Enabled = true;

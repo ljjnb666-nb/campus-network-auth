@@ -4773,6 +4773,7 @@ internal static class Program
             if (updateHandoff != null || !IsIdleForUpdate() || exitRequested) return false;
             DesktopInstallHandoff handoff;
             try { handoff = await DesktopInstallHandoff.PrepareAsync(offer.offer_sha256); }
+            catch (DesktopUpdateSpaceException) { throw; }
             catch (Exception e)
             {
                 if (e is IOException || e is InvalidOperationException || e is UnauthorizedAccessException ||

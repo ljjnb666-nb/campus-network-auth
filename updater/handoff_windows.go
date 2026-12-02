@@ -48,6 +48,9 @@ func withInstallPayload(root string, approved updatefeed.Release, identity velop
 	if err := velopackbundle.ValidateArchive(payload, payload.Size(), identity); err != nil {
 		return err
 	}
+	if err := wintransaction.RequireFreeBytes(root, uint64(payload.Size())); err != nil {
+		return err
+	}
 
 	target, err := os.CreateTemp(root, ".apply-*.nupkg")
 	if err != nil {

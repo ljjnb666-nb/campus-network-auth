@@ -124,6 +124,10 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	if base == "" {
 		t.Fatal("missing installer fixture")
 	}
+	if err := verifyOccupiedFixtureStaysAtA(base, filepath.Join(base, "bundle-B.nupkg")); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("FIXTURE_WINDOWS_OCCUPIED_INSTALL_REFUSED_NO_MUTATION_PASS")
 	uiRoot := filepath.Join(base, "data", "ui-inbox")
 	if err := os.Mkdir(uiRoot, 0700); err != nil {
 		t.Fatal(err)
@@ -197,9 +201,50 @@ func TestDesktopTransactionFixture(t *testing.T) {
 		t.Skip("requires the isolated Windows installation fixture")
 	}
 	path := filepath.Join(base, "bundle-B.nupkg")
+	if err := verifyOccupiedFixtureStaysAtA(base, path); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("FIXTURE_WINDOWS_OCCUPIED_INSTALL_REFUSED_NO_MUTATION_PASS")
 	if err := applyDesktopFixture(t, base, path, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func verifyOccupiedFixtureStaysAtA(base, candidatePath string) error {
+	root, state := filepath.Join(base, "installation"), filepath.Join(base, wintransaction.RootName)
+	if err := wintransaction.EnsurePrivateDirectory(state); err != nil {
+		return err
+	}
+	old := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe", Version: "1.0.0"}
+	next := old
+	next.Version = "1.1.0"
+	tx := &desktopTransaction{root: root, state: state, old: old, candidate: next, authorize: func() error { return nil }}
+	if err := tx.lock(); err != nil {
+		return err
+	}
+	defer tx.unlock()
+	occupied, err := wintransaction.OpenReadLocked(filepath.Join(root, "current", old.MainExe))
+	if err != nil {
+		return err
+	}
+	err = tx.install(candidatePath)
+	occupied.Close()
+	if !errors.Is(err, wintransaction.ErrFileInUse) {
+		return fmt.Errorf("occupied installation did not fail preflight: %v", err)
+	}
+	if pending, err := awaitingRecovery(state); err != nil || pending {
+		return errors.New("occupied installation unexpectedly recorded a pending mutation")
+	}
+	source, err := wintransaction.OpenReadLocked(tx.previousPackage())
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	info, err := source.Stat()
+	if err != nil {
+		return err
+	}
+	return velopackbundle.VerifyInstalled(source, info.Size(), old, os.DirFS(root))
 }
 
 func applyDesktopFixture(t *testing.T, base, payload string, authorize func() error) error {

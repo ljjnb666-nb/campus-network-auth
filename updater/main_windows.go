@@ -517,6 +517,9 @@ func main() {
 		desktopPID = uint32(pid)
 	}
 	if err := run(os.Args[1], approved, desktopPID); err != nil {
+		if os.Args[1] == "install" && errors.Is(err, wintransaction.ErrInsufficientSpace) {
+			fmt.Fprintln(os.Stdout, "SPACE")
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

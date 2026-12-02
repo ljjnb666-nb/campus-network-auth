@@ -64,6 +64,50 @@ func Open(root, journal string) (*Installation, error) {
 
 func (i *Installation) Close() { i.closePaths() }
 
+func CheckUpgradeSpace(root, state, previousPath, nextPath string, old, next velopackbundle.Identity) error {
+	oldPacked, oldExpanded, err := measurePackage(previousPath, old)
+	if err != nil {
+		return err
+	}
+	newPacked, newExpanded, err := measurePackage(nextPath, next)
+	if err != nil {
+		return err
+	}
+	// Keep room for the incoming package and expanded files, as well as
+	// expansion of the retained release if the upgrade must be undone.
+	const volumeOverhead = 8 << 20
+	installation := newPacked + newExpanded + oldExpanded + volumeOverhead
+	if strings.EqualFold(filepath.VolumeName(root), filepath.VolumeName(state)) {
+		return wintransaction.RequireFreeBytes(root, installation+oldPacked)
+	}
+	if err := wintransaction.RequireFreeBytes(state, oldPacked+volumeOverhead); err != nil {
+		return err
+	}
+	return wintransaction.RequireFreeBytes(root, installation)
+}
+
+func measurePackage(path string, identity velopackbundle.Identity) (uint64, uint64, error) {
+	closeDirectory, err := wintransaction.LeaseDirectories(filepath.Dir(path))
+	if err != nil {
+		return 0, 0, err
+	}
+	defer closeDirectory()
+	archive, err := wintransaction.OpenReadLocked(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer archive.Close()
+	info, err := archive.Stat()
+	if err != nil {
+		return 0, 0, err
+	}
+	if info.Size() <= 0 || info.Size() > 512<<20 {
+		return 0, 0, errors.New("invalid capacity-check package size")
+	}
+	expanded, err := velopackbundle.ArchiveExpandedSize(archive, info.Size(), identity)
+	return uint64(info.Size()), expanded, err
+}
+
 func (i *Installation) Retain(sourcePath string, old velopackbundle.Identity) error {
 	closePackages, err := wintransaction.LeaseDirectories(filepath.Dir(sourcePath))
 	if err != nil {

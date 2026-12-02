@@ -75,13 +75,19 @@ func manifest(f *zip.File, want Identity) ([]byte, error) {
 // derives installation and startup identity. src must be an authenticated,
 // immutable full package.
 func ValidateArchive(src io.ReaderAt, size int64, want Identity) error {
+	_, err := ArchiveExpandedSize(src, size, want)
+	return err
+}
+
+// ArchiveExpandedSize measures only a structurally validated archive.
+func ArchiveExpandedSize(src io.ReaderAt, size int64, want Identity) (uint64, error) {
 	if want.ID == "" || want.MainExe == "" || !safePath(want.ID) || !safePath(want.MainExe) ||
 		strings.Contains(want.ID+want.MainExe, "/") || !strings.HasSuffix(want.MainExe, ".exe") {
-		return errors.New("invalid expected Velopack identity")
+		return 0, errors.New("invalid expected Velopack identity")
 	}
 	z, err := zip.NewReader(src, size)
 	if err != nil || len(z.File) > 4096 {
-		return errors.New("invalid Velopack archive")
+		return 0, errors.New("invalid Velopack archive")
 	}
 	index := make(map[string]*zip.File, len(z.File))
 	var expanded uint64
@@ -91,14 +97,14 @@ func ValidateArchive(src io.ReaderAt, size int64, want Identity) error {
 		key := strings.ToLower(name)
 		if !safePath(name) || !f.Mode().IsRegular() || f.Flags&1 != 0 ||
 			(f.Method != zip.Deflate && f.Method != zip.Store) || f.UncompressedSize64 > maxExpanded-expanded {
-			return errors.New("unsafe Velopack archive entry")
+			return 0, errors.New("unsafe Velopack archive entry")
 		}
 		if name != "[Content_Types].xml" && name != "_rels/.rels" && name != want.ID+".nuspec" &&
 			!strings.HasPrefix(name, "lib/app/") {
-			return errors.New("unexpected Velopack archive entry")
+			return 0, errors.New("unexpected Velopack archive entry")
 		}
 		if index[key] != nil {
-			return errors.New("duplicate Velopack archive entry")
+			return 0, errors.New("duplicate Velopack archive entry")
 		}
 		index[key] = f
 		expanded += f.UncompressedSize64
@@ -107,29 +113,29 @@ func ValidateArchive(src io.ReaderAt, size int64, want Identity) error {
 		for i := strings.LastIndexByte(key, '/'); i >= 0; i = strings.LastIndexByte(key, '/') {
 			parent := key[:i]
 			if index[parent] != nil {
-				return errors.New("Velopack archive path overlaps a file")
+				return 0, errors.New("Velopack archive path overlaps a file")
 			}
 			key = parent
 		}
 	}
 	exe := index[strings.ToLower("lib/app/"+want.MainExe)]
 	if exe == nil || exe.Name != "lib/app/"+want.MainExe {
-		return errors.New("missing Velopack main executable")
+		return 0, errors.New("missing Velopack main executable")
 	}
 	nuspec, err := manifest(index[strings.ToLower(want.ID+".nuspec")], want)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	versionFile := index["lib/app/sq.version"]
 	if versionFile == nil || versionFile.Name != "lib/app/sq.version" {
-		return errors.New("missing Velopack version manifest")
+		return 0, errors.New("missing Velopack version manifest")
 	}
 	version, err := manifest(versionFile, want)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !bytes.Equal(nuspec, version) {
-		return errors.New("Velopack manifests differ")
+		return 0, errors.New("Velopack manifests differ")
 	}
-	return nil
+	return expanded, nil
 }

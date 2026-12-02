@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
+internal sealed class DesktopUpdateSpaceException : IOException { }
+
 internal sealed class DesktopInstallHandoff : IDisposable
 {
     private const string Helper = "CheZhi.Update.exe";
@@ -83,7 +85,11 @@ internal sealed class DesktopInstallHandoff : IDisposable
             var response = new char[6];
             var read = worker.StandardOutput.ReadBlockAsync(response, 0, response.Length);
             if (await Task.WhenAny(read, Task.Delay(timeout)).ConfigureAwait(false) != read ||
-                await read.ConfigureAwait(false) != response.Length || new String(response) != "READY\n")
+                await read.ConfigureAwait(false) != response.Length)
+                throw new IOException("Update worker did not accept the handoff.");
+            string reply = new String(response);
+            if (reply == "SPACE\n") throw new DesktopUpdateSpaceException();
+            if (reply != "READY\n")
                 throw new IOException("Update worker did not accept the handoff.");
             return handoff;
         }
