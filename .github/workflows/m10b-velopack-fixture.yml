@@ -155,6 +155,8 @@ jobs:
             if ($LASTEXITCODE -ne 1 -or (($result -join ' ') -notmatch 'Setup payload does not match')) {
               throw 'Full package mismatch must fail before publication'
             }
+            # The expected rejection must not become the GitHub step exit code.
+            $global:LASTEXITCODE = 0
           } finally { Pop-Location }
           Write-Host 'FIXTURE_ACTUAL_LICENSED_DESKTOP_PACKAGE_IDENTITY_PASS'
           ./updater/fixture/Test-InstalledCandidateStartup.ps1 -Setup "$out/CheZhiCampus-win-Setup.exe" -Version '1.0.0'
