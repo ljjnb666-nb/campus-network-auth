@@ -42,6 +42,10 @@ try {
     $env:CHEZHI_TEST_TRANSACTION_FIXTURE = $FixtureRoot
     & $TestBinary '-test.run=^TestHostedDiskFullDuringBackup$' '-test.v'
     if ($LASTEXITCODE -ne 0) { throw "Disk full fixture exited with $LASTEXITCODE" }
+    $copy = Join-Path $env:CHEZHI_TEST_DISK_FULL_VOLUME 'installation-copy'
+    Copy-Item -LiteralPath (Join-Path $FixtureRoot 'installation') -Destination $copy -Recurse
+    & $TestBinary '-test.run=^TestHostedDiskFullDuringApply$' '-test.v'
+    if ($LASTEXITCODE -ne 0) { throw "Native Velopack apply fixture exited with $LASTEXITCODE" }
 } finally {
     Remove-Item Env:CHEZHI_TEST_DISK_FULL_VOLUME, Env:CHEZHI_TEST_DISK_FULL_PACKAGE, Env:CHEZHI_TEST_TRANSACTION_FIXTURE -ErrorAction SilentlyContinue
     if ((Get-DiskImage -ImagePath $image -StorageType VHD).Attached) {
