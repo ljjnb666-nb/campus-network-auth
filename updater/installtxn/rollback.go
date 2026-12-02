@@ -20,7 +20,7 @@ const maxRollbackBytes = 512 << 20
 // RetainRollback copies the exact installed release outside Velopack's cache.
 // The caller owns the private transaction directory and a lease on the
 // quiescent installation. A pending marker must be written only after success.
-func RetainRollback(journal string, source *os.File, want velopackbundle.Identity, installed fs.FS) error {
+func RetainRollback(journal string, source *os.File, want velopackbundle.Identity, installed fs.FS) (result error) {
 	info, err := source.Stat()
 	if err != nil {
 		return err
@@ -33,6 +33,11 @@ func RetainRollback(journal string, source *os.File, want velopackbundle.Identit
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, os.Remove(path))
+		}
+	}()
 	hash := sha256.New()
 	n, err := io.Copy(io.MultiWriter(retained, hash), io.NewSectionReader(source, 0, info.Size()))
 	if err == nil && n != info.Size() {
@@ -47,10 +52,16 @@ func RetainRollback(journal string, source *os.File, want velopackbundle.Identit
 	if err = errors.Join(err, retained.Close()); err != nil {
 		return err
 	}
-	digest, err := os.OpenFile(filepath.Join(journal, rollbackDigest), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	digestPath := filepath.Join(journal, rollbackDigest)
+	digest, err := os.OpenFile(digestPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, os.Remove(digestPath))
+		}
+	}()
 	_, writeErr := io.WriteString(digest, hex.EncodeToString(hash.Sum(nil)))
 	return errors.Join(writeErr, digest.Sync(), digest.Close())
 }

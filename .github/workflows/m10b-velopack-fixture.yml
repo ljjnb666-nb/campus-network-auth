@@ -119,6 +119,12 @@ jobs:
             if (Test-Path -LiteralPath $temporaryTrust) { Remove-Item -LiteralPath $temporaryTrust }
             $publisher.Dispose()
           }
+      - name: Verify native Windows disk exhaustion leaves release A intact
+        shell: pwsh
+        run: |
+          $fixtures = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/m10b-fixture" -Directory)
+          if ($fixtures.Count -ne 1) { throw 'Expected one isolated installation fixture' }
+          & ./updater/fixture/Test-Win32DiskFull.ps1 -TestBinary "$env:RUNNER_TEMP/m10b-tools/SignedHandoffFixture.exe" -FixtureRoot $fixtures[0].FullName -PackageA "$env:RUNNER_TEMP/m10b-windows-audit-export/Full-A.nupkg"
       - name: Upload isolated test builds and provenance
         if: ${{ github.event.repository.private == true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
