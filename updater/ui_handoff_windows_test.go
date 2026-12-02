@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"chezhi.local/windowsupdater/internal/wintransaction"
+	"chezhi.local/windowsupdater/updatefeed"
 	"chezhi.local/windowsupdater/velopackbundle"
 )
 
@@ -127,31 +129,32 @@ func fixtureUpdateCommand(mode string) error {
 	if err != nil {
 		return err
 	}
-	if desktopPID != 0 {
-		catalog, err := refresh()
-		if err != nil {
-			return err
-		}
-		if !matchesOffer(catalog.Release, approved) {
-			return errOfferChanged
-		}
+	install := func(release updatefeed.Release) error {
 		identity := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe", Version: currentVersion}
 		candidate := identity
-		candidate.Version = catalog.Release.Version
+		candidate.Version = release.Version
 		digest, err := imageSHA(filepath.Join(state, workerDir, workerExe))
 		if err != nil {
 			return err
 		}
 		tx := &desktopTransaction{root: installed, state: state, old: identity, candidate: candidate, workerPin: hex.EncodeToString(digest)}
-		if err := tx.applyApprovedOffer(root, *catalog.Release, refresh, handoff); err != nil {
+		if err := tx.applyApprovedOffer(root, release, refresh, handoff); err != nil {
 			return err
 		}
-		if err := tx.receipt.Wait(5 * time.Second); err != nil {
-			return err
-		}
+		return tx.receipt.Wait(5 * time.Second)
+	}
+	operation := os.Args[1]
+	var recordErr error
+	err = executeUpdate(operation, approved, root, client, refresh, install, func(outcome string) {
+		recordErr = nextOutcome(root, channel, operation, outcome, time.Now())
+	})
+	if err := errors.Join(err, recordErr); err != nil {
+		return err
+	}
+	if operation == "install" {
 		return os.WriteFile(result, []byte(mode), 0600)
 	}
-	return executeUpdate(os.Args[1], approved, 0, root, client, refresh, nil)
+	return nil
 }
 
 func uiFixtureSigner() ed25519.PrivateKey {
@@ -185,6 +188,18 @@ func runInstalledUpdatePanel(t *testing.T, base, pin, mode, serverURL, ca string
 			t.Fatalf("detached updater did not report completion: %v", err)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	if mode == "signed" {
+		var exported bytes.Buffer
+		if err := exportOutcomes(filepath.Join(base, "data", "ui-inbox"), "internal", &exported); err != nil {
+			t.Fatal(err)
+		}
+		summary, err := updatefeed.ParseOutcomeSummary(exported.Bytes())
+		if err != nil || summary.Counts["check.offer"] == 0 || summary.Counts["stage.ready"] != 1 ||
+			summary.Counts["install.applied"] != 1 {
+			t.Fatalf("signed desktop outcomes did not match the completed update: %+v (%v)", summary, err)
+		}
+		t.Log("FIXTURE_SIGNED_WINFORMS_OUTCOME_EXPORT_PASS")
 	}
 	t.Log("FIXTURE_WINFORMS_DOWNLOAD_NO_YES_PASS " + mode)
 	t.Log("FIXTURE_WINFORMS_DETACHED_WORKER_EXIT_PASS " + mode)

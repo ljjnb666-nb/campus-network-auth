@@ -341,7 +341,8 @@ func run(operation, approved string, desktopPID uint32) error {
 	if err != nil {
 		return err
 	}
-	return executeUpdate(operation, approved, desktopPID, root, client, refresh, func(result string) {
+	install := func(release updatefeed.Release) error { return installStaged(root, release, refresh, desktopPID) }
+	return executeUpdate(operation, approved, root, client, refresh, install, func(result string) {
 		// Local audit persistence is best effort and never changes the actual
 		// update verdict or reports unconfirmed attempts as successful.
 		_ = nextOutcome(root, channel, operation, result, time.Now())
@@ -370,7 +371,7 @@ func releaseTrust() (uint64, []ed25519.PublicKey, error) {
 	return floor, keys, nil
 }
 
-func executeUpdate(operation, approved string, desktopPID uint32, root string, client *http.Client, refresh func() (updatefeed.Catalog, error), observe func(string)) (err error) {
+func executeUpdate(operation, approved, root string, client *http.Client, refresh func() (updatefeed.Catalog, error), install func(updatefeed.Release) error, observe func(string)) (err error) {
 	outcome := "other"
 	defer func() {
 		if observe != nil {
@@ -404,8 +405,11 @@ func executeUpdate(operation, approved string, desktopPID uint32, root string, c
 		return nil
 	}
 	if operation == "install" {
+		if install == nil {
+			return errors.New("no desktop installation handler")
+		}
 		outcome = "applied"
-		return installStaged(root, *catalog.Release, refresh, desktopPID)
+		return install(*catalog.Release)
 	}
 	outcome = "offer"
 	if operation == "stage" {

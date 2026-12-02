@@ -24,9 +24,9 @@ func TestLocalOutcomeReportUsesOnlyCoarseCounts(t *testing.T) {
 	}
 	call := func(action string, setupErr error) {
 		t.Helper()
-		err := executeUpdate(action, "", 0, root, &http.Client{}, func() (updatefeed.Catalog, error) {
+		err := executeUpdate(action, "", root, &http.Client{}, func() (updatefeed.Catalog, error) {
 			return updatefeed.Catalog{}, setupErr
-		}, record(action))
+		}, nil, record(action))
 		if !errors.Is(err, setupErr) {
 			t.Fatalf("observing changed the update result: %v", err)
 		}
