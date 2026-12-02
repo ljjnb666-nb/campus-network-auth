@@ -151,7 +151,7 @@ func fixtureUpdateCommand(mode string) error {
 		}
 		return os.WriteFile(result, []byte(mode), 0600)
 	}
-	return executeUpdate(os.Args[1], approved, 0, root, client, refresh)
+	return executeUpdate(os.Args[1], approved, 0, root, client, refresh, nil)
 }
 
 func uiFixtureSigner() ed25519.PrivateKey {

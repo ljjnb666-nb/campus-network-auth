@@ -90,7 +90,7 @@ func TestInstalledWorkerCatalogProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = executeUpdate("check", "", 0, cache, client, refresh)
+	err = executeUpdate("check", "", 0, cache, client, refresh, nil)
 	want := os.Getenv("CHEZHI_TEST_WORKER_ERROR")
 	if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 		t.Fatalf("worker catalog verification: %v, want %q", err, want)

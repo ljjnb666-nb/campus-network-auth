@@ -47,7 +47,7 @@ func readLimited(reader io.Reader, max int64) ([]byte, error) {
 func get(client *http.Client, path string, max int64) ([]byte, error) {
 	res, err := distributionResponse(client, origin+path, 0)
 	if err != nil {
-		return nil, errors.New("update distribution unavailable")
+		return nil, errDistributionInterrupted
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
@@ -168,6 +168,8 @@ func verifyQuarantinedPackage(path string, release updatefeed.Release) error {
 	return publisher(path, release.PublisherSHA256)
 }
 
+var errAuthenticodePublisher = errors.New("Authenticode publisher verification failed")
+
 func publisher(path, expected string) error {
 	shell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -177,7 +179,7 @@ func publisher(path, expected string) error {
 	c.Env = append(os.Environ(), "CHEZHI_PACKAGE="+path)
 	actual, err := c.Output()
 	if err != nil || strings.TrimSpace(string(actual)) != expected {
-		return errors.New("Authenticode publisher verification failed")
+		return errAuthenticodePublisher
 	}
 	return nil
 }
@@ -274,9 +276,9 @@ func evaluateLocalOffer(catalog updatefeed.Catalog, root, installed string) (upd
 
 func run(operation, approved string, desktopPID uint32) error {
 	switch operation {
-	case "check":
+	case "check", "stats":
 		if approved != "" {
-			return errors.New("check does not take an offer digest")
+			return errors.New("operation does not take an offer digest")
 		}
 	case "stage", "install":
 		if pin, err := hex.DecodeString(approved); err != nil || len(pin) != sha256.Size ||
@@ -287,15 +289,24 @@ func run(operation, approved string, desktopPID uint32) error {
 			return errors.New("this build does not enable desktop installation")
 		}
 	default:
-		return errors.New("use check, stage <offer_sha256>, or install <offer_sha256>")
+		return errors.New("use check, stats, stage <offer_sha256>, or install <offer_sha256>")
 	}
-	floor, keys, err := releaseTrust()
-	if err != nil {
-		return err
+	if channel != "stable" && channel != "internal" {
+		return errors.New("unsupported update channel")
 	}
-	publishers, err := parseTrustedPublishers(trustedPublishers)
-	if err != nil {
-		return err
+	var floor uint64
+	var keys []ed25519.PublicKey
+	var publishers []string
+	if operation != "stats" {
+		var err error
+		floor, keys, err = releaseTrust()
+		if err != nil {
+			return err
+		}
+		publishers, err = parseTrustedPublishers(trustedPublishers)
+		if err != nil {
+			return err
+		}
 	}
 	releaseLock, err := mutex()
 	if err != nil {
@@ -312,20 +323,29 @@ func run(operation, approved string, desktopPID uint32) error {
 	}
 	defer closeCache()
 	root := filepath.Join(cache, "CheZhi.Update."+channel)
-	if err := os.Mkdir(root, 0700); err != nil && !os.IsExist(err) {
-		return err
+	if operation != "stats" {
+		if err := os.Mkdir(root, 0700); err != nil && !os.IsExist(err) {
+			return err
+		}
 	}
 	closeDirectories, err := wintransaction.LeaseDirectories(root)
 	if err != nil {
 		return err
 	}
 	defer closeDirectories()
+	if operation == "stats" {
+		return exportOutcomes(root, channel, os.Stdout)
+	}
 	client := &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	refresh, err := catalogSession(root, client, keys, channel, floor, publishers)
 	if err != nil {
 		return err
 	}
-	return executeUpdate(operation, approved, desktopPID, root, client, refresh)
+	return executeUpdate(operation, approved, desktopPID, root, client, refresh, func(result string) {
+		// Local audit persistence is best effort and never changes the actual
+		// update verdict or reports unconfirmed attempts as successful.
+		_ = nextOutcome(root, channel, operation, result, time.Now())
+	})
 }
 
 func releaseTrust() (uint64, []ed25519.PublicKey, error) {
@@ -350,16 +370,27 @@ func releaseTrust() (uint64, []ed25519.PublicKey, error) {
 	return floor, keys, nil
 }
 
-func executeUpdate(operation, approved string, desktopPID uint32, root string, client *http.Client, refresh func() (updatefeed.Catalog, error)) error {
+func executeUpdate(operation, approved string, desktopPID uint32, root string, client *http.Client, refresh func() (updatefeed.Catalog, error), observe func(string)) (err error) {
+	outcome := "other"
+	defer func() {
+		if observe != nil {
+			if err != nil {
+				outcome = outcomeForError(err)
+			}
+			observe(outcome)
+		}
+	}()
 	catalog, err := refresh()
 	if err != nil {
 		return err
 	}
 	if operation != "check" && !matchesOffer(catalog.Release, approved) {
+		outcome = "state_changed"
 		fmt.Println("offer-changed")
 		return nil
 	}
 	if catalog.Release == nil {
+		outcome = "no_offer"
 		fmt.Println("no-release")
 		return nil
 	}
@@ -368,14 +399,19 @@ func executeUpdate(operation, approved string, desktopPID uint32, root string, c
 		return err
 	}
 	if !policy.Eligible {
+		outcome = "no_offer"
 		fmt.Println("up-to-date")
 		return nil
 	}
 	if operation == "install" {
+		outcome = "applied"
 		return installStaged(root, *catalog.Release, refresh, desktopPID)
 	}
+	outcome = "offer"
 	if operation == "stage" {
+		outcome = "ready"
 		if err := stageSelected(client, root, catalog.Release, approved, refresh); errors.Is(err, errOfferChanged) {
+			outcome = "state_changed"
 			fmt.Println("offer-changed")
 			return nil
 		} else if err != nil {
@@ -414,7 +450,7 @@ func main() {
 		return
 	}
 	if len(os.Args) < 2 || len(os.Args) > 4 || (os.Args[1] == "install") != (len(os.Args) == 4) {
-		fmt.Fprintln(os.Stderr, "use check, stage <offer_sha256>, or the desktop install handoff")
+		fmt.Fprintln(os.Stderr, "use check, stats, stage <offer_sha256>, or the desktop install handoff")
 		os.Exit(2)
 	}
 	var approved string

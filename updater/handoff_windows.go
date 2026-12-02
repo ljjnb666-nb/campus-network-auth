@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -89,7 +90,7 @@ func revalidateInstallOffer(root string, approved updatefeed.Release, refresh fu
 		return err
 	}
 	if !time.Now().Before(catalog.Expires) || catalog.Release == nil || *catalog.Release != approved {
-		return errors.New("staged update was withdrawn, changed or expired")
+		return fmt.Errorf("staged update was withdrawn, changed or expired: %w", errOfferChanged)
 	}
 	if approved.RolloutPercent > 0 && approved.RolloutPercent < 100 {
 		policy, err := evaluateLocalOffer(catalog, root, currentVersion)
