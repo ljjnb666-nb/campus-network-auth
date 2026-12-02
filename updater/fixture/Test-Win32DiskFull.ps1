@@ -16,7 +16,7 @@ $script = Join-Path $directory 'create.txt'
 if ((Test-Path -LiteralPath $image) -or $image -notmatch '^[A-Za-z]:\\[^"\r\n]+\.vhd$') {
     throw 'Expected a new VHD path on the runner'
 }
-"create vdisk file=""$image"" maximum=96 type=expandable" | Set-Content -LiteralPath $script -Encoding ASCII
+"create vdisk file=""$image"" maximum=192 type=expandable" | Set-Content -LiteralPath $script -Encoding ASCII
 $creator = Start-Process -FilePath "$env:SystemRoot\System32\diskpart.exe" -ArgumentList "/s ""$script""" -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput (Join-Path $directory 'diskpart.log')
 if ($creator.ExitCode -ne 0 -or !(Test-Path -LiteralPath $image -PathType Leaf)) {
     Get-Content -LiteralPath (Join-Path $directory 'diskpart.log')
@@ -27,7 +27,7 @@ try {
     $mounted = Get-DiskImage -ImagePath $image -StorageType VHD
     $disks = @($mounted | Get-Disk)
     if (!$mounted.Attached -or $mounted.ImagePath -ne $image -or $disks.Count -ne 1 -or
-        $disks[0].Size -ne 96MB -or $disks[0].IsBoot -or $disks[0].IsSystem -or $disks[0].PartitionStyle -ne 'RAW') {
+        $disks[0].Size -ne 192MB -or $disks[0].IsBoot -or $disks[0].IsSystem -or $disks[0].PartitionStyle -ne 'RAW') {
         throw 'Disk identity or isolation checks failed'
     }
     $disk = Initialize-Disk -InputObject $disks[0] -PartitionStyle MBR -PassThru

@@ -47,7 +47,7 @@ func hostedTestVolume(t *testing.T) (string, uint64) {
 		t.Fatalf("fixture volume label mismatch: %v", err)
 	}
 	var capacity uint64
-	if err := windows.GetDiskFreeSpaceEx(root, nil, &capacity, nil); err != nil || capacity < 48*mib || capacity > 96*mib {
+	if err := windows.GetDiskFreeSpaceEx(root, nil, &capacity, nil); err != nil || capacity < 48*mib || capacity > 192*mib {
 		t.Fatalf("fixture volume size is outside bounds: %d bytes (%v)", capacity, err)
 	}
 	return volume, capacity
