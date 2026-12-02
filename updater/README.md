@@ -83,7 +83,9 @@ Windows 验收使用实际 WinForms 更新窗口和系统确认对话框，依�
 
 归档还会在同一临时 Windows 虚拟机中新建的标准用户账户下复测。子进程核对账户 SID、Users 组、管理员组缺席及专用 Windows 用户配置文件。安装和数据位于该账户的 LocalAppData。签名安装、在线升级和失败回滚通过后才输出 `FIXTURE_STANDARD_USER_SIGNED_INSTALL_UPGRADE_ROLLBACK_PASS`。测试使用正式 `CredentialStore` 代码，在隔离目录保存合成凭据及渠道选择，分别由 A、B 和恢复的 A 读取，并核对 DPAPI 密文摘要。探针无需启动认证核心连接校园网。
 
-正式客户端候选的原生认证核心进程生命周期、生产安装目录 ACL 和使用 PostgreSQL 的端到端验收仍需单独验证。
+签名主回放在 GitHub 托管 Windows 中以新建的仅回环 PostgreSQL 数据目录运行真实 V2 授权 handler。服务签发一张隔离测试卡，在首次激活后及升级、回滚全部结束后分别读取绑定表。要求始终只有一条绑定，卡标识、公钥、设备、修订号和授权期限保持一致，并要求一次激活及多次验证。证据标记为 `FIXTURE_REAL_POSTGRES_SINGLE_BINDING_PASS`。独立归档仍带轻量回环 HTTPS 授权服务，供无需安装 PostgreSQL 的签名与标准用户回放使用。
+
+正式客户端候选的原生认证核心进程生命周期、生产安装目录 ACL 和生产授权服务启动配置仍需单独验证。
 
 许可桌面候选的构建可额外传入 `-VelopackAssemblyPath` 和 `-NewtonsoftAssemblyPath`，并同时提供已核验的更新辅助程序、SHA256 和版本。构建核对指定两份程序集的固定 SHA256，调用 Velopack 启动钩子时禁用自动应用待更新包。普通启动和安装钩子由同一入口处理，原许可检查与更新清单验证继续使用已配置的信任材料。
 
