@@ -295,8 +295,8 @@ func applyDesktopFixture(t *testing.T, base, payload string, authorize func() er
 // The hosted packaging workflow installs the actual A, then supplies the
 // actual B with its startup receipt corrupted at compile time in a scratch tree.
 func TestActualInstalledCandidateRollback(t *testing.T) {
-	payload := os.Getenv("CHEZHI_HOSTED_UNHEALTHY_FULL_PACKAGE")
-	if payload == "" {
+	setup := os.Getenv("CHEZHI_HOSTED_UNHEALTHY_SIGNED_SETUP")
+	if setup == "" {
 		t.Skip("requires the hosted actual installation")
 	}
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
@@ -316,13 +316,62 @@ func TestActualInstalledCandidateRollback(t *testing.T) {
 	old := velopackbundle.Identity{ID: desktopProduct, MainExe: desktopExe, Version: "1.0.0"}
 	next := old
 	next.Version = "1.1.0"
-	tx := &desktopTransaction{root: root, state: filepath.Join(local, wintransaction.RootName),
-		old: old, candidate: next, workerPin: fmt.Sprintf("%x", worker), authorize: func() error { return nil }}
-	if err := tx.lock(); err != nil {
+	body, err := os.ReadFile(setup)
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.unlock()
-	err = tx.install(payload)
+	release := updatefeed.Release{Version: next.Version, Commit: strings.Repeat("a", 40), Policy: "normal",
+		Bytes: int64(len(body)), PackageSHA256: fmt.Sprintf("%x", sha256.Sum256(body)),
+		PublisherSHA256: os.Getenv("CHEZHI_HOSTED_CANDIDATE_SIGNER")}
+	key := uiFixtureSigner()
+	now := time.Now().UTC().Truncate(time.Second)
+	catalog := updatefeed.Catalog{Schema: updatefeed.Schema, Channel: "internal",
+		Sequence: 51, Issued: now, Expires: now.Add(time.Hour), Release: &release}
+	raw, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var downloaded atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/catalog-envelope.json":
+			_ = json.NewEncoder(w).Encode(map[string][]byte{"catalog": raw, "signature": ed25519.Sign(key, raw)})
+		case "/packages/" + release.PackageSHA256 + ".exe":
+			downloaded.Add(1)
+			http.ServeContent(w, r, "fixture.exe", time.Time{}, bytes.NewReader(body))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := server.Client()
+	transport := client.Transport
+	client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		local := req.Clone(req.Context())
+		local.URL.Host = strings.TrimPrefix(server.URL, "https://")
+		return transport.RoundTrip(local)
+	})
+	var checkpoint updatefeed.Checkpoint
+	refresh := func() (updatefeed.Catalog, error) {
+		catalog, next, err := fetchCatalog(client, []ed25519.PublicKey{key.Public().(ed25519.PublicKey)},
+			"internal", checkpoint, 51, time.Now())
+		if err == nil {
+			checkpoint = next
+		}
+		return catalog, err
+	}
+	cache := t.TempDir()
+	if err := stageSelected(client, cache, &release, offerDigest(release), refresh); err != nil {
+		t.Fatal(err)
+	}
+	if downloaded.Load() != 1 {
+		t.Fatal("expected one verified download from the isolated distributor")
+	}
+	tx := &desktopTransaction{root: root, state: filepath.Join(local, wintransaction.RootName),
+		old: old, candidate: next, workerPin: fmt.Sprintf("%x", worker)}
+	// The host closed A after the first-start check. The regular desktop
+	// consent and process handoff are independently covered by the WinForms test.
+	err = tx.applyApprovedOffer(cache, release, refresh, func() error { return nil })
 	if !errors.Is(err, installtxn.ErrRecovered) || !errors.Is(err, startup.ErrInvalidReceipt) || tx.receipt == nil {
 		t.Fatalf("expected the actual unhealthy B to be rejected and A restarted: %v", err)
 	}
@@ -333,5 +382,5 @@ func TestActualInstalledCandidateRollback(t *testing.T) {
 	if pending, err := awaitingRecovery(tx.state); err != nil || pending {
 		t.Fatalf("rollback did not clear the pending state: %v", err)
 	}
-	t.Log("FIXTURE_ACTUAL_INSTALLED_DESKTOP_BAD_B_RESTORED_A_PASS")
+	t.Log("FIXTURE_ACTUAL_SIGNED_HTTPS_BAD_B_RESTORED_A_PASS")
 }
