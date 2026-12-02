@@ -100,6 +100,25 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally { Pop-Location }
           & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export"
+      - name: Replay the verified A and B archive
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Replay trust is limited to a disposable runner' }
+          $art = "$env:RUNNER_TEMP/m10b-windows-audit-export"
+          $zip = "$env:RUNNER_TEMP/m10b-replay-input.zip"
+          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-replay"
+          Compress-Archive -Path "$art/*" -DestinationPath $zip
+          $certPath = Join-Path $art 'fixture-publisher.cer'
+          $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certPath)
+          $temporaryTrust = "Cert:\LocalMachine\Root\$($publisher.Thumbprint)"
+          if (Test-Path -LiteralPath $temporaryTrust) { throw 'Replay certificate unexpectedly already trusted' }
+          try {
+            Import-Certificate -FilePath $certPath -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+            & ./updater/fixture/Replay-VelopackFixture.ps1 -Bundle $zip -BundleSha256 (Get-FileHash -LiteralPath $zip).Hash -EvidenceRoot $evidence.FullName -DisposableVm
+          } finally {
+            if (Test-Path -LiteralPath $temporaryTrust) { Remove-Item -LiteralPath $temporaryTrust }
+            $publisher.Dispose()
+          }
       - name: Upload isolated test builds and provenance
         if: ${{ github.event.repository.private == true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

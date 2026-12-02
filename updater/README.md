@@ -67,6 +67,14 @@ Windows 验收使用实际 WinForms 更新窗口和系统确认对话框，依�
 
 `fixture.json` 分别记录分支源提交和构建检出的提交。在 PR 工作流中，构建检出的是 GitHub 生成的临时合并提交。
 
+在一次性 Windows x64 虚拟机检出对应提交后，可用 PowerShell 7 从归档独立复测。先通过交付记录取得 ZIP 摘要，再指定新的验收父目录。
+
+```powershell
+./updater/fixture/Replay-VelopackFixture.ps1 -Bundle <ZIP路径> -BundleSha256 <独立提供的摘要> -EvidenceRoot <存在的空父目录> -DisposableVm
+```
+
+签名复测需在隔离虚拟机中预先信任归档所附的有效测试发布证书。脚本验证归档、两份签名、A 的合成授权、从 WinForms 下载和安装 B、故障回滚以及 DPAPI 与设备身份。托管 Windows 在另一个安装目录用导出归档复测后才上传证据。本机未签名归档需显式加 `-Mode local-unsigned`，该模式执行离线全量包事务和回滚。
+
 正式客户端的安装确认和正常退出流程、生产安装目录 ACL、认证会话保护，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。
 
 许可桌面候选的构建可额外传入 `-VelopackAssemblyPath` 和 `-NewtonsoftAssemblyPath`，并同时提供已核验的更新辅助程序、SHA256 和版本。构建核对指定两份程序集的固定 SHA256，调用 Velopack 启动钩子时禁用自动应用待更新包。普通启动和安装钩子由同一入口处理，原许可检查与更新清单验证继续使用已配置的信任材料。
