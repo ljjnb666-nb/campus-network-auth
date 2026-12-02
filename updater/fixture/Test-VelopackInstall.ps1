@@ -35,10 +35,11 @@ function Invoke-WorkerAssay([string] $Phase) {
     if (!$workerFixtureRunner) { return }
     $env:CHEZHI_TEST_TRANSACTION_FIXTURE = $base
     $env:CHEZHI_TEST_WORKER_PHASE = $Phase
+    $env:CHEZHI_TEST_WORKER_PUBLISHER = $publisherPin
     try {
         Invoke-Cli $workerFixtureRunner @('-test.run', '^TestInstalledWorkerSelfUpgrade$', '-test.v')
     } finally {
-        Remove-Item Env:CHEZHI_TEST_TRANSACTION_FIXTURE, Env:CHEZHI_TEST_WORKER_PHASE -ErrorAction SilentlyContinue
+        Remove-Item Env:CHEZHI_TEST_TRANSACTION_FIXTURE, Env:CHEZHI_TEST_WORKER_PHASE, Env:CHEZHI_TEST_WORKER_PUBLISHER -ErrorAction SilentlyContinue
     }
 }
 
@@ -175,6 +176,18 @@ try {
         [IO.File]::WriteAllText((Join-Path $data 'sdk-hash.txt'), (Get-FileHash $sdkDll).Hash)
         [IO.File]::WriteAllText((Join-Path $data 'profile-id.txt'), [Guid]::NewGuid().ToString('D'))
     }
+    $publisherPin = 'c' * 64
+    if ($SignedHandoffFixture) {
+        if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Test signing is restricted to disposable hosted runners' }
+        $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Hosted signing fixture requires an elevated certificate store' }
+        Write-Output 'Creating disposable code signer'
+        $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$identity" -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(8)
+        $certificateFile = Join-Path $base 'handoff-publisher.cer'
+        Export-Certificate -Cert $certificate -FilePath $certificateFile | Out-Null
+        Import-Certificate -FilePath $certificateFile -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+        $publisherPin = (Get-FileHash -LiteralPath $certificateFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
     $workerFixtureRunner = if ($SignedHandoffFixture) { $SignedHandoffFixture } else { $TransactionEntryFixture }
     foreach ($label in @('A', 'B')) {
         $build = (New-Item -ItemType Directory -Path (Join-Path $base ("build-" + $label))).FullName
@@ -209,7 +222,7 @@ try {
             $successor = '8c9075cf8324361a510908f4e6e89bea776487f0cab2cd117b6d688b67c6211a'
             if ($label -eq 'B') { $public += ",$successor" }
             $pkg = 'chezhi.local/windowsupdater'
-            $flags = "-X $pkg.currentVersion=$version -X $pkg.minimumSequence=40 -X $pkg.channel=internal -X $pkg.trustedKeys=$public"
+            $flags = "-X $pkg.currentVersion=$version -X $pkg.minimumSequence=40 -X $pkg.channel=internal -X $pkg.trustedKeys=$public -X $pkg.trustedPublishers=$publisherPin"
             $priorOS, $priorArch, $priorCgo = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
             Push-Location (Join-Path $PSScriptRoot '..')
             try {
@@ -219,7 +232,7 @@ try {
                 Invoke-Cli 'go' @('test', '-c', '-trimpath', "-ldflags=$flags", '-o', $worker, '.')
                 if ($label -eq 'B') {
                     $successorWorker = Join-Path $base 'NewKeyOnlyWorker.exe'
-                    $successorFlags = "-X $pkg.currentVersion=1.1.0 -X $pkg.minimumSequence=40 -X $pkg.channel=internal -X $pkg.trustedKeys=$successor"
+                    $successorFlags = "-X $pkg.currentVersion=1.1.0 -X $pkg.minimumSequence=40 -X $pkg.channel=internal -X $pkg.trustedKeys=$successor -X $pkg.trustedPublishers=$publisherPin"
                     Invoke-Cli 'go' @('test', '-c', '-trimpath', "-ldflags=$successorFlags", '-o', $successorWorker, '.')
                 }
             } finally {
@@ -252,14 +265,6 @@ try {
     }
     $setupA = Get-Setup $a
     if ($SignedHandoffFixture) {
-        if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Test signing is restricted to disposable hosted runners' }
-        $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-        if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Hosted signing fixture requires an elevated certificate store' }
-        Write-Output 'Creating disposable code signer'
-        $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$identity" -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(8)
-        $certificateFile = Join-Path $base 'handoff-publisher.cer'
-        Export-Certificate -Cert $certificate -FilePath $certificateFile | Out-Null
-        Import-Certificate -FilePath $certificateFile -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
         $setupA = Copy-SignedSetup $setupA (Join-Path $base 'signed-A.exe') $certificate
         $setupB = Copy-SignedSetup (Get-Setup $b) (Join-Path $base 'signed-B.exe') $certificate
     }
@@ -282,7 +287,7 @@ try {
     if ($SignedHandoffFixture) {
         try {
             $env:CHEZHI_HANDOFF_SETUP = $setupB
-            $env:CHEZHI_HANDOFF_PUBLISHER = (Get-FileHash -LiteralPath $certificateFile).Hash.ToLowerInvariant()
+            $env:CHEZHI_HANDOFF_PUBLISHER = $publisherPin
             $env:CHEZHI_HANDOFF_REFERENCE = Get-FullPackage $b
             $env:CHEZHI_HANDOFF_BASE = $base
             Invoke-Cli $SignedHandoffFixture @('-test.run', '^TestSignedVelopackInstallHandoff$', '-test.v')

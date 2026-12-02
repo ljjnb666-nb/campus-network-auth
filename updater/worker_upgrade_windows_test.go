@@ -81,8 +81,12 @@ func TestInstalledWorkerCatalogProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	publishers, err := parseTrustedPublishers(trustedPublishers)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cache := filepath.Join(base, "data", "worker-checkpoint")
-	refresh, err := catalogSession(cache, client, keys, channel, floor, []string{strings.Repeat("c", 64)})
+	refresh, err := catalogSession(cache, client, keys, channel, floor, publishers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +117,7 @@ func TestInstalledWorkerSelfUpgrade(t *testing.T) {
 		probes = []probe{
 			{"older", "", replay}, {"conflict", "", replay},
 			{"forged", "", "untrusted catalog signature"},
+			{"unapproved-publisher", "", "outside the updater trust pins"},
 			{"normal", "up-to-date", ""}, {"successor-withdrawal", "no-release", ""}, {"withdrawal", "no-release", ""},
 		}
 	case "restored":
@@ -156,6 +161,10 @@ func TestInstalledWorkerSelfUpgrade(t *testing.T) {
 	seed[0] = 0xff
 	untrusted := ed25519.NewKeyFromSeed(seed[:])
 
+	publisherPin := os.Getenv("CHEZHI_TEST_WORKER_PUBLISHER")
+	if _, err := parseTrustedPublishers(publisherPin); err != nil {
+		t.Fatal(err)
+	}
 	var selected atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/internal/catalog-envelope.json" {
@@ -165,7 +174,7 @@ func TestInstalledWorkerSelfUpgrade(t *testing.T) {
 		name := probes[int(selected.Load())].name
 		release := updatefeed.Release{
 			Version: "1.1.0", Commit: strings.Repeat("a", 40), Policy: "normal",
-			Bytes: 1024, PackageSHA256: strings.Repeat("b", 64), PublisherSHA256: strings.Repeat("c", 64),
+			Bytes: 1024, PackageSHA256: strings.Repeat("b", 64), PublisherSHA256: publisherPin,
 		}
 		catalog := updatefeed.Catalog{Schema: updatefeed.Schema, Channel: "internal",
 			Sequence: 51, Issued: issued, Expires: issued.Add(time.Hour), Release: &release}
@@ -187,6 +196,9 @@ func TestInstalledWorkerSelfUpgrade(t *testing.T) {
 			catalog.Sequence, signer = 50, successor
 		case "forged":
 			catalog.Sequence, signer = 52, untrusted
+		case "unapproved-publisher":
+			catalog.Sequence = 53
+			release.PublisherSHA256 = strings.Repeat("0", 63) + "1"
 		}
 		raw, _ := json.Marshal(catalog)
 		_ = json.NewEncoder(w).Encode(map[string][]byte{"catalog": raw, "signature": ed25519.Sign(signer, raw)})
