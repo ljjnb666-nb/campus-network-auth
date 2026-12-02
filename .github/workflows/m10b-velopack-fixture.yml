@@ -97,4 +97,22 @@ jobs:
             go test -c -trimpath -o $handoff .
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally { Pop-Location }
-          & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff
+          & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export"
+      - name: Upload isolated test builds and provenance
+        if: ${{ github.event.repository.private == true }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: m10b-windows-isolated-audit
+          path: ${{ runner.temp }}/m10b-windows-audit-export/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload signed test build evidence
+        if: ${{ github.event.repository.private == false }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: m10b-windows-isolated-evidence
+          path: |
+            ${{ runner.temp }}/m10b-windows-audit-export/fixture.json
+            ${{ runner.temp }}/m10b-windows-audit-export/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

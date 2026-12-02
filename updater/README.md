@@ -63,6 +63,8 @@ Velopack 替换目录期间丢失 `current` 时，已记录的回滚事务可从
 
 Windows 验收使用实际 WinForms 更新窗口和系统确认对话框，依次点击下载、选择「否」、再选择「是」。下载完成前「退出并安装」不可用，选择「否」后不会产生安装同意，选择「是」交付原先选定的发布摘要。隔离桌面使用正式交接代码校验、复制并启动独立更新器，工作进程验证该窗口所在的进程路径、Windows 会话、继承管道批准和正常退出。托管 Windows 版本通过隔离 TLS 签名分发下载真实 Setup，并由该独立更新器把实际暂存的包交给真实 Velopack 事务，再验证新版启动回执。普通本地版本使用合成分发响应验收窗口和进程交接，无需向本机证书库写入测试根。验收标记包括 `FIXTURE_WINFORMS_DOWNLOAD_NO_YES_PASS` 和 `FIXTURE_WINFORMS_DETACHED_WORKER_EXIT_PASS`，两者均记录模式。
 
+托管 Windows 使用固定文件名归集该次测试实际使用的 A、B 签名 Setup、对应全量包、回环授权服务、公开测试证书、摘要和构建记录。签名安装、回滚和数据保留测试通过后，公开仓库只上传构建记录与 SHA256 摘要，产物名为 `m10b-windows-isolated-evidence`。若工作流在私有仓库运行，才上传完整的 `m10b-windows-isolated-audit`。两种产物的保留期均为七天。测试证书仅适用于一次性 Windows 虚拟机，签名有效期见 `fixture.json`。
+
 正式客户端的安装确认和正常退出流程、生产安装目录 ACL、认证会话保护，以及使用 PostgreSQL 和真实应用设置的跨版本验证仍待验收。
 
 许可桌面候选的构建可额外传入 `-VelopackAssemblyPath` 和 `-NewtonsoftAssemblyPath`，并同时提供已核验的更新辅助程序、SHA256 和版本。构建核对指定两份程序集的固定 SHA256，调用 Velopack 启动钩子时禁用自动应用待更新包。普通启动和安装钩子由同一入口处理，原许可检查与更新清单验证继续使用已配置的信任材料。

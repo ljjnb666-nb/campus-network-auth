@@ -9,9 +9,14 @@ param(
     [Parameter(Mandatory)][string] $EvidenceRoot,
     [string] $SdkFixtureBin,
     [string] $SignedHandoffFixture,
-    [string] $TransactionEntryFixture
+    [string] $TransactionEntryFixture,
+    [string] $ArtifactRoot
 )
 $ErrorActionPreference = 'Stop'
+if ($ArtifactRoot -and (!$SignedHandoffFixture -or !$SdkFixtureBin -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    ![IO.Path]::IsPathRooted($ArtifactRoot) -or (Test-Path -LiteralPath $ArtifactRoot))) {
+    throw 'Artifact export requires a new absolute destination on a signed disposable hosted run'
+}
 $identity = 'CheZhiM10BFixture' + ([Guid]::NewGuid().ToString('N').Substring(0, 12))
 $base = (New-Item -ItemType Directory -Path (Join-Path (Resolve-Path -LiteralPath $EvidenceRoot) $identity)).FullName
 $root = Join-Path $base 'installation'
@@ -89,7 +94,67 @@ function Get-FullPackage([string] $Directory) {
     return $packages[0].FullName
 }
 
+function Get-Setup([string] $Directory) {
+    $files = @(Get-ChildItem -LiteralPath $Directory -File -Filter '*-win-Setup.exe')
+    if ($files.Count -ne 1) { throw 'Expected one Velopack Setup package' }
+    return $files[0].FullName
+}
+
+function Copy-SignedSetup([string] $Source, [string] $Destination, $Signer) {
+    Copy-Item -LiteralPath $Source -Destination $Destination
+    $result = Set-AuthenticodeSignature -FilePath $Destination -Certificate $Signer -HashAlgorithm SHA256
+    if ($result.Status -ne 'Valid') { throw "Fixture signing failed with status $($result.Status)" }
+    return $Destination
+}
+
+function Export-FixtureArtifacts($Sources, $Signer) {
+    $allowedNames = @('Setup-A.exe', 'Setup-B.exe', 'Full-A.nupkg', 'Full-B.nupkg', 'fixture-publisher.cer', 'SdkTestServer.exe')
+    if (Compare-Object -ReferenceObject $allowedNames -DifferenceObject @($Sources.Keys) -CaseSensitive) {
+        throw 'Unexpected fixture export file list'
+    }
+    $artifact = (New-Item -ItemType Directory -Path $ArtifactRoot).FullName
+    foreach ($name in $allowedNames) {
+        $source = Get-Item -LiteralPath $Sources[$name]
+        if ($source.PSIsContainer -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Fixture export source must be a plain file'
+        }
+        Copy-Item -LiteralPath $source.FullName -Destination (Join-Path $artifact $name)
+    }
+    $manifest = [ordered]@{
+        classification = 'isolated-test-only'
+        commit = $env:GITHUB_SHA
+        run = $env:GITHUB_RUN_ID
+        architecture = 'windows-amd64'
+        product = $identity
+        certificate_utc_expires = $Signer.NotAfter.ToUniversalTime().ToString('o')
+        version_a = '1.0.0'
+        version_b = '1.1.0'
+        license_sdk_commit = '57369b9097534530db1b018e2ff9adbaa24c6578'
+        checks = @('signed WinForms download and confirmation', 'detached updater and clean old exit',
+            'Velopack update and startup receipt', 'offline rollback and restart',
+            'DPAPI and device identity preserved', 'replay checkpoint and withdrawal preserved')
+    }
+    $manifest | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $artifact 'fixture.json') -Encoding UTF8
+    @'
+# M10-B Windows isolated acceptance
+
+Setup-A.exe is the signed initial installer used by this run. Setup-B.exe is the signed Setup downloaded and applied through the WinForms updater. Full-A.nupkg and Full-B.nupkg are the corresponding Velopack payloads. The artifact includes the public test publisher certificate and the pinned loopback license fixture server.
+
+Verify the exact filenames and SHA256 values in SHA256SUMS.txt. Build and run details, signature expiration and linked test coverage are recorded in fixture.json and the associated Actions log.
+
+Use a disposable Windows x64 VM for reproduction. The publisher certificate is for the isolated test only. Any trust added to a VM for the test should be removed at the end. These builds use a synthetic activation and a separate product identity.
+'@ | Set-Content -LiteralPath (Join-Path $artifact 'README.md') -Encoding UTF8
+    $files = $allowedNames + @('fixture.json', 'README.md')
+    $lines = foreach ($name in ($files | Sort-Object)) {
+        $hash = (Get-FileHash -LiteralPath (Join-Path $artifact $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $name"
+    }
+    $lines | Set-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS.txt') -Encoding ASCII
+    Write-Output 'FIXTURE_SIGNED_ARTIFACT_ALLOWLIST_PASS'
+}
+
 $server=$null
+$certificate=$null
 try {
     if ($SdkFixtureBin) {
         $serverDir=(New-Item -ItemType Directory -Path (Join-Path $data 'licensing-server')).FullName
@@ -170,11 +235,22 @@ try {
         $workerB = (Get-FileHash -LiteralPath (Join-Path $base 'build-B\CheZhi.Update.exe')).Hash
         if ($workerA -eq $workerB) { throw 'Expected distinct embedded updater builds' }
     }
-    $setup = @(Get-ChildItem -LiteralPath $a -File -Filter '*Setup.exe')
-    if ($setup.Count -ne 1) { throw 'Expected one installer' }
+    $setupA = Get-Setup $a
+    if ($SignedHandoffFixture) {
+        if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Test signing is restricted to disposable hosted runners' }
+        $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Hosted signing fixture requires an elevated certificate store' }
+        Write-Output 'Creating disposable code signer'
+        $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$identity" -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(8)
+        $certificateFile = Join-Path $base 'handoff-publisher.cer'
+        Export-Certificate -Cert $certificate -FilePath $certificateFile | Out-Null
+        Import-Certificate -FilePath $certificateFile -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+        $setupA = Copy-SignedSetup $setupA (Join-Path $base 'signed-A.exe') $certificate
+        $setupB = Copy-SignedSetup (Get-Setup $b) (Join-Path $base 'signed-B.exe') $certificate
+    }
     Invoke-Cli $TransactionDriver @($base, 'bundle', 'extract')
     # Unique product id and path keep this fixture independent of real CheZhi.
-    Invoke-Installer $setup[0].FullName @('--silent', '--installto', $root)
+    Invoke-Installer $setupA @('--silent', '--installto', $root)
     Invoke-Fixture 0
     $original = Read-Health 'A'
     $cipher = (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash
@@ -189,31 +265,13 @@ try {
         }
     }
     if ($SignedHandoffFixture) {
-        if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Test signing is restricted to disposable hosted runners' }
-        $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-        if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Hosted signing fixture requires an elevated certificate store' }
-        $signed = Join-Path $base 'handoff-setup.exe'
-        $unsigned = @(Get-ChildItem -LiteralPath $b -File -Filter '*-win-Setup.exe')
-        if ($unsigned.Count -ne 1) { throw 'Expected one candidate Setup' }
-        Copy-Item -LiteralPath $unsigned[0].FullName -Destination $signed
-        Write-Output 'Creating disposable code signer'
-        $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$identity" -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddHours(2)
         try {
-            $certificateFile = Join-Path $base 'handoff-publisher.cer'
-            Export-Certificate -Cert $certificate -FilePath $certificateFile | Out-Null
-            Write-Output 'Installing disposable trust anchor on hosted runner'
-            Import-Certificate -FilePath $certificateFile -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
-            Write-Output 'Signing fixture Setup'
-            $signature = Set-AuthenticodeSignature -FilePath $signed -Certificate $certificate -HashAlgorithm SHA256
-            if ($signature.Status -ne 'Valid') { throw "Fixture signing failed with status $($signature.Status)" }
-            $env:CHEZHI_HANDOFF_SETUP = $signed
+            $env:CHEZHI_HANDOFF_SETUP = $setupB
             $env:CHEZHI_HANDOFF_PUBLISHER = (Get-FileHash -LiteralPath $certificateFile).Hash.ToLowerInvariant()
             $env:CHEZHI_HANDOFF_REFERENCE = Get-FullPackage $b
             $env:CHEZHI_HANDOFF_BASE = $base
             Invoke-Cli $SignedHandoffFixture @('-test.run', '^TestSignedVelopackInstallHandoff$', '-test.v')
         } finally {
-            Remove-Item -LiteralPath ("Cert:\LocalMachine\Root\" + $certificate.Thumbprint) -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $certificate.Thumbprint) -DeleteKey -ErrorAction SilentlyContinue
             Remove-Item Env:CHEZHI_HANDOFF_SETUP, Env:CHEZHI_HANDOFF_PUBLISHER, Env:CHEZHI_HANDOFF_REFERENCE, Env:CHEZHI_HANDOFF_BASE -ErrorAction SilentlyContinue
         }
     } elseif ($TransactionEntryFixture) {
@@ -252,8 +310,22 @@ try {
     }
     Invoke-WorkerAssay 'restored'
     if ($SdkFixtureBin) { Write-Output "FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS" }
+    if ($ArtifactRoot) {
+        Export-FixtureArtifacts ([ordered]@{
+            'Setup-A.exe' = $setupA
+            'Setup-B.exe' = $setupB
+            'Full-A.nupkg' = Get-FullPackage $a
+            'Full-B.nupkg' = Get-FullPackage $b
+            'fixture-publisher.cer' = $certificateFile
+            'SdkTestServer.exe' = Join-Path $SdkFixtureBin 'SdkTestServer.exe'
+        }) $certificate
+    }
     Write-Output "FIXTURE_EVIDENCE $base"
 } finally {
+    if ($certificate) {
+        Remove-Item -LiteralPath ("Cert:\LocalMachine\Root\" + $certificate.Thumbprint) -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $certificate.Thumbprint) -DeleteKey -ErrorAction SilentlyContinue
+    }
     if ($server) { if (!$server.HasExited) { $server.Kill(); $server.WaitForExit(5000) | Out-Null }; $server.Dispose() }
     Remove-Item Env:CHEZHI_M10B_FIXTURE_DATA, Env:CHEZHI_M10B_FIXTURE_FAIL_B -ErrorAction SilentlyContinue
 }
