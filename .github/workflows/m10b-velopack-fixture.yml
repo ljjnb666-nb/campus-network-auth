@@ -160,6 +160,29 @@ jobs:
           } finally { Pop-Location }
           Write-Host 'FIXTURE_ACTUAL_LICENSED_DESKTOP_PACKAGE_IDENTITY_PASS'
           ./updater/fixture/Test-InstalledCandidateStartup.ps1 -Setup "$out/CheZhiCampus-win-Setup.exe" -Version '1.0.0'
+          # Fault injection applies only to the unshipped scratch copy of B.
+          $health = Join-Path $context 'updater/desktop/DesktopUpdateHealth.cs'
+          $healthSource = Get-Content -LiteralPath $health -Raw
+          $needle = 'GetBytes("health-v1 " + version'
+          if (!$healthSource.Contains($needle)) { throw 'Missing startup receipt fault injection point' }
+          $healthSource.Replace($needle, 'GetBytes("health-v1 invalid-" + version') |
+            Set-Content -LiteralPath $health -Encoding utf8
+          & "$context/Build-LicensedCandidate.ps1" -CorePath $core -SdkPath $sdk -SdkSha256 (Get-FileHash $sdk).Hash `
+            -Origin 'https://127.0.0.1:1' -Deployment ('1' * 64) -SigningKey ('2' * 64) `
+            -UpdateHelperPath $worker -UpdateHelperSha256 (Get-FileHash $worker).Hash -UpdateVersion '1.1.0' `
+            -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EnableUpdateInstall
+          $broken = @(Get-ChildItem -LiteralPath $context -Directory -Filter 'build-licensed-candidate-*' |
+            Where-Object { $_.FullName -ne $candidate[0].FullName })
+          if ($broken.Count -ne 1) { throw 'Expected a single unhealthy licensed candidate' }
+          $unhealthy = "$env:RUNNER_TEMP/m10b-packaging-unhealthy"
+          ./updater/Pack-WindowsCandidate.ps1 -CandidateDirectory $broken[0].FullName -VpkArchive "$tools/vpk.1.2.161.nupkg" `
+            -Dotnet $runtime -DotnetSha256 (Get-FileHash $runtime).Hash -OutputDirectory $unhealthy
+          Push-Location updater
+          try {
+            $env:CHEZHI_HOSTED_UNHEALTHY_FULL_PACKAGE = "$unhealthy/CheZhiCampus-1.1.0-full.nupkg"
+            go test -v -run '^TestActualInstalledCandidateRollback$' .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
       - name: Build the real PostgreSQL licensing fixture
         working-directory: license-postgres-fixture
         shell: pwsh

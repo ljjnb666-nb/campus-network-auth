@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"chezhi.local/windowsupdater/installtxn"
+	"chezhi.local/windowsupdater/internal/startup"
 	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/updatefeed"
 	"chezhi.local/windowsupdater/velopackbundle"
@@ -288,4 +290,48 @@ func applyDesktopFixture(t *testing.T, base, payload string, authorize func() er
 	}
 	t.Log("FIXTURE_PRODUCTION_TRANSACTION_ENTRY_PASS")
 	return nil
+}
+
+// The hosted packaging workflow installs the actual A, then supplies the
+// actual B with its startup receipt corrupted at compile time in a scratch tree.
+func TestActualInstalledCandidateRollback(t *testing.T) {
+	payload := os.Getenv("CHEZHI_HOSTED_UNHEALTHY_FULL_PACKAGE")
+	if payload == "" {
+		t.Skip("requires the hosted actual installation")
+	}
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
+		t.Fatal("actual product rollback requires the disposable Windows runner")
+	}
+	local := os.Getenv("LOCALAPPDATA")
+	root := filepath.Join(local, desktopProduct)
+	program := filepath.Join(root, "current", desktopExe)
+	before, err := imageSHA(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := imageSHA(filepath.Join(root, "current", workerExe))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := velopackbundle.Identity{ID: desktopProduct, MainExe: desktopExe, Version: "1.0.0"}
+	next := old
+	next.Version = "1.1.0"
+	tx := &desktopTransaction{root: root, state: filepath.Join(local, wintransaction.RootName),
+		old: old, candidate: next, workerPin: fmt.Sprintf("%x", worker), authorize: func() error { return nil }}
+	if err := tx.lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer tx.unlock()
+	err = tx.install(payload)
+	if !errors.Is(err, installtxn.ErrRecovered) || !errors.Is(err, startup.ErrInvalidReceipt) || tx.receipt == nil {
+		t.Fatalf("expected the actual unhealthy B to be rejected and A restarted: %v", err)
+	}
+	after, err := imageSHA(program)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the restored A does not match the initial application: %v", err)
+	}
+	if pending, err := awaitingRecovery(tx.state); err != nil || pending {
+		t.Fatalf("rollback did not clear the pending state: %v", err)
+	}
+	t.Log("FIXTURE_ACTUAL_INSTALLED_DESKTOP_BAD_B_RESTORED_A_PASS")
 }
