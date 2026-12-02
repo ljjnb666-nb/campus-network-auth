@@ -113,10 +113,17 @@ func TestInstalledWorkerSelfUpgrade(t *testing.T) {
 		probes = []probe{
 			{"older", "", replay}, {"conflict", "", replay},
 			{"forged", "", "untrusted catalog signature"},
-			{"normal", "up-to-date", ""}, {"withdrawal", "no-release", ""},
+			{"normal", "up-to-date", ""}, {"successor-withdrawal", "no-release", ""}, {"withdrawal", "no-release", ""},
 		}
 	case "restored":
 		probes = []probe{{"normal", "", replay}, {"withdrawal", "no-release", ""}}
+	case "new-key-only":
+		version = "1.1.0"
+		probes = []probe{
+			{"successor-withdrawal", "no-release", ""},
+			{"legacy-future", "", "untrusted catalog signature"},
+			{"successor-older", "", replay},
+		}
 	default:
 		t.Fatal("missing self-upgrade lifecycle stage")
 	}
@@ -137,13 +144,15 @@ func TestInstalledWorkerSelfUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// These seeds are public test data. The matching test public key is
-	// embedded in both fixture builds and is never part of a release build.
+	// These seeds and their matching binary pins are public test data.
+	// They are never used in a release build.
 	var seed [32]byte
 	for i := range seed {
 		seed[i] = byte(i + 1)
 	}
 	trusted := ed25519.NewKeyFromSeed(seed[:])
+	seed[0] = 0xfe
+	successor := ed25519.NewKeyFromSeed(seed[:])
 	seed[0] = 0xff
 	untrusted := ed25519.NewKeyFromSeed(seed[:])
 
@@ -170,6 +179,12 @@ func TestInstalledWorkerSelfUpgrade(t *testing.T) {
 			release.Notes = "changed on the same sequence"
 		case "withdrawal":
 			catalog.Sequence, catalog.Release = 52, nil
+		case "successor-withdrawal":
+			catalog.Sequence, catalog.Release, signer = 52, nil, successor
+		case "legacy-future":
+			catalog.Sequence = 53
+		case "successor-older":
+			catalog.Sequence, signer = 50, successor
 		case "forged":
 			catalog.Sequence, signer = 52, untrusted
 		}
@@ -182,6 +197,9 @@ func TestInstalledWorkerSelfUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	program := filepath.Join(base, "installation", "current", workerExe)
+	if phase == "new-key-only" {
+		program = filepath.Join(base, "NewKeyOnlyWorker.exe")
+	}
 	for index, check := range probes {
 		t.Run(check.name, func(t *testing.T) {
 			selected.Store(int32(index))

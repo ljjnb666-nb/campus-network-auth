@@ -206,6 +206,8 @@ try {
         if ($workerFixtureRunner) {
             $worker = Join-Path $build 'CheZhi.Update.exe'
             $public = '79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664'
+            $successor = '8c9075cf8324361a510908f4e6e89bea776487f0cab2cd117b6d688b67c6211a'
+            if ($label -eq 'B') { $public += ",$successor" }
             $pkg = 'chezhi.local/windowsupdater'
             $flags = "-X $pkg.currentVersion=$version -X $pkg.minimumSequence=40 -X $pkg.channel=internal -X $pkg.trustedKeys=$public"
             $priorOS, $priorArch, $priorCgo = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
@@ -215,6 +217,11 @@ try {
                 $env:GOARCH = 'amd64'
                 $env:CGO_ENABLED = '0'
                 Invoke-Cli 'go' @('test', '-c', '-trimpath', "-ldflags=$flags", '-o', $worker, '.')
+                if ($label -eq 'B') {
+                    $successorWorker = Join-Path $base 'NewKeyOnlyWorker.exe'
+                    $successorFlags = "-X $pkg.currentVersion=1.1.0 -X $pkg.minimumSequence=40 -X $pkg.channel=internal -X $pkg.trustedKeys=$successor"
+                    Invoke-Cli 'go' @('test', '-c', '-trimpath', "-ldflags=$successorFlags", '-o', $successorWorker, '.')
+                }
             } finally {
                 $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $priorOS, $priorArch, $priorCgo
                 Pop-Location
@@ -317,6 +324,7 @@ try {
         throw 'Rollback changed DPAPI identity or ciphertext'
     }
     Invoke-WorkerAssay 'restored'
+    if ($workerFixtureRunner) { Invoke-WorkerAssay 'new-key-only' }
     if ($SdkFixtureBin) {
         Write-Output 'FIXTURE_SDK_DPAPI_AND_DEVICE_ACROSS_INSTALL_AND_ROLLBACK_PASS'
         Write-Output 'FIXTURE_CREDENTIAL_STORE_DPAPI_AND_CHANNEL_ACROSS_INSTALL_AND_ROLLBACK_PASS'
