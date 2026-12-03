@@ -24,6 +24,23 @@ internal static class DesktopLicenseOnlineSmoke
         return b;
     }
     private static void Check(bool value,string label){if(!value)throw new Exception(label);}
+    private static void CheckCardDigest()
+    {
+        const string expected="B436FEDBD945A44F33AFF0B89BF4A03F604BA05076211F02C5BE02386F247B7E";
+        foreach(string input in new[]{"01234-56789-ABCDE-FGHJK-MNPQR","  o1234-56789-abcde-fghjk-mnpqr  ","ol23456789abcdefghjkmnpqr","0I234-56789-ABCDE-FGHJK-MNPQR"})
+        {
+            byte[] digest;
+            Check(LicenseCardInput.TryDigest(input,out digest),"valid card digest rejected");
+            try{Check(BitConverter.ToString(digest).Replace("-","")==expected,"issuer digest mismatch");}
+            finally{Array.Clear(digest,0,digest.Length);}
+        }
+        foreach(string invalid in new[]{null,"","01234","01234-56789-ABCDE-FGHJK-MNPQU"})
+        {
+            byte[] digest;
+            Check(!LicenseCardInput.TryDigest(invalid,out digest)&&digest==null,"invalid card digest accepted");
+        }
+        Console.WriteLine("PASS canonical card digest vectors");
+    }
     private static void CheckNoIdentity(DeviceEnrollment enrollment,string label)
     {
         using(RegistryKey record=Registry.CurrentUser.OpenSubKey(enrollment.FixturePath))
@@ -293,6 +310,7 @@ internal static class DesktopLicenseOnlineSmoke
         Guid id=Guid.NewGuid();
         try
         {
+            CheckCardDigest();
             string[] cfg=File.ReadAllLines(args[0]);
             var uri=new Uri(cfg[0]);
             if(uri.Scheme!="https"||uri.Host!="127.0.0.1")return 2;
