@@ -200,6 +200,28 @@ namespace Chezhi.Licensing
                 return claim;
             });
         }
+        // Correlate a saved grant with a locally obtained V2 card digest.
+        // This is a read/verification operation, not an admission decision.
+        // Do not persist the digest or replace the stored license on mismatch.
+        internal LicenseMetadata VerifyStoredForRevalidation(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] cardHash)
+        {
+            if(cardHash==null||cardHash.Length!=32||Zero(cardHash))
+                throw new ArgumentException("Invalid card digest.");
+            byte[] digest=(byte[])cardHash.Clone();
+            try
+            {
+                return Lease(delegate{
+                    Record state=Read();
+                    if(state.Revision==0)return null;
+                    ObserveTime(state);
+                    byte[] id;LicenseMetadata claim;
+                    if(sdk.CheckOfflineGrantForRevalidation(state.Grant,state.License,state.Consumed,state.Revision,key,digest,out id,out claim)!=LicenseStatus.Ok)
+                        throw new InvalidDataException("Stored grant and card were not verified.");
+                    return claim;
+                });
+            }
+            finally{Array.Clear(digest,0,digest.Length);}
+        }
         // Persist the high-water mark before checking a previously imported grant.
         // A failed signature/expiry check must not allow a later clock rollback.
         // This deliberately fails closed on a forward clock jump; restoring a
