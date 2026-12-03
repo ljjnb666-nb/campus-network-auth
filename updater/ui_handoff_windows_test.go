@@ -83,7 +83,7 @@ func fixtureUpdateCommand(mode string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]string{"version": "1.1.0", "offer_sha256": digest, "notes": "isolated UI confirmation"})
 	}
-	if mode != "signed" {
+	if mode != "signed" && mode != "ed25519" {
 		return errors.New("unknown isolated update mode")
 	}
 	endpoint, err := url.Parse(os.Getenv("CHEZHI_TEST_UI_ENDPOINT"))
@@ -101,6 +101,10 @@ func fixtureUpdateCommand(mode string) error {
 	}
 	ca := x509.NewCertPool()
 	ca.AddCert(cert)
+	catalogPath := "/internal/catalog-envelope.json"
+	if mode == "ed25519" {
+		catalogPath = "/self-signed" + catalogPath
+	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
@@ -108,7 +112,7 @@ func fixtureUpdateCommand(mode string) error {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host != "update.082515.online" ||
-				(req.URL.Path != "/internal/catalog-envelope.json" && !strings.HasPrefix(req.URL.Path, "/packages/")) {
+				(req.URL.Path != catalogPath && !strings.HasPrefix(req.URL.Path, "/packages/")) {
 				return nil, errors.New("unexpected distribution request during UI test")
 			}
 			request := req.Clone(req.Context())
@@ -120,12 +124,21 @@ func fixtureUpdateCommand(mode string) error {
 	if err != nil {
 		return err
 	}
-	publishers, err := parseTrustedPublishers(trustedPublishers)
-	if err != nil {
-		return err
-	}
 	root := filepath.Join(base, "data", "ui-inbox")
-	refresh, err := catalogSession(root, client, keys, channel, floor, publishers)
+	var refresh func() (updatefeed.Catalog, error)
+	if mode == "ed25519" {
+		packageKeys, keyErr := configuredPackageKeys(keys)
+		if keyErr != nil {
+			return keyErr
+		}
+		refresh, err = catalogSessionForScope(root, client, keys, channel, floor, updatefeed.SelfSignedSchema, nil, packageKeys)
+	} else {
+		publishers, pinErr := parseTrustedPublishers(trustedPublishers)
+		if pinErr != nil {
+			return pinErr
+		}
+		refresh, err = catalogSession(root, client, keys, channel, floor, publishers)
+	}
 	if err != nil {
 		return err
 	}
@@ -189,7 +202,7 @@ func runInstalledUpdatePanel(t *testing.T, base, pin, mode, serverURL, ca string
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if mode == "signed" {
+	if mode == "signed" || mode == "ed25519" {
 		var exported bytes.Buffer
 		if err := exportOutcomes(filepath.Join(base, "data", "ui-inbox"), "internal", &exported); err != nil {
 			t.Fatal(err)

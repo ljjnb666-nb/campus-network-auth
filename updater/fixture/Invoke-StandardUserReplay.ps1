@@ -18,6 +18,22 @@ try {
     $env:TEMP = (New-Item -ItemType Directory -Path (Join-Path $local 'CheZhiFixtureTemp')).FullName
     $env:TMP = $env:TEMP
     $evidence = (New-Item -ItemType Directory -Path (Join-Path $local 'CheZhiStandardUserFixture')).FullName
+    $ed25519 = Join-Path $PSScriptRoot 'ed25519.json'
+    if (Test-Path -LiteralPath $ed25519 -PathType Leaf) {
+        $config = Get-Content -LiteralPath $ed25519 -Raw | ConvertFrom-Json -AsHashtable
+        $env:PATH = (Split-Path -Parent $config.Go) + ';' + $env:PATH
+        $env:PGBIN = $config.Postgres
+        $env:RUNNER_TEMP = $env:TEMP
+        $env:GITHUB_ACTIONS = 'true'
+        $env:RUNNER_ENVIRONMENT = 'github-hosted'
+        $env:GOTOOLCHAIN = 'local'
+        $parameters = $config.Parameters
+        & (Join-Path $config.Fixture 'Invoke-WithPostgresFixture.ps1') -Action {
+            & (Join-Path $config.Fixture 'Test-VelopackInstall.ps1') @parameters -Ed25519 -EvidenceRoot $evidence | Out-Host
+        }
+        Set-Content -LiteralPath (Join-Path $PSScriptRoot 'logs/result.txt') -Value 'FIXTURE_STANDARD_USER_ED25519_POSTGRES_PASS'
+        return
+    }
     $replay = @{
         Bundle = Join-Path $PSScriptRoot 'fixture.zip'
         BundleSha256 = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixture.sha256') -Raw).Trim()

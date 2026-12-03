@@ -26,7 +26,6 @@ jobs:
           path: license-sdk-fixture
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: matrix.trust == 'authenticode'
         with:
           repository: ljjnb666-nb/chezhi-license
           ref: e8687aa9e350aaec095dfd08d35a432f9cff5ab7
@@ -260,7 +259,6 @@ jobs:
             }
           }
       - name: Build the real PostgreSQL licensing fixture
-        if: matrix.trust == 'authenticode'
         working-directory: license-postgres-fixture
         shell: pwsh
         run: |
@@ -270,7 +268,6 @@ jobs:
           go test -c -trimpath -o "$env:RUNNER_TEMP/m10b-tools/PostgresLicenseFixture.exe" .
           exit $LASTEXITCODE
       - name: Verify signed authorization through install, upgrade and recovery
-        if: matrix.trust == 'authenticode'
         shell: pwsh
         env:
           CHEZHI_FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -290,8 +287,28 @@ jobs:
             go test -c -trimpath -o $handoff .
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally { Pop-Location }
-          & ./updater/fixture/Invoke-WithPostgresFixture.ps1 -Action {
-              & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export" -PostgresFixtureServer "$tools/PostgresLicenseFixture.exe" -NativeCore "$((Resolve-Path -LiteralPath 'build-core/认证核心-源码重建.exe').Path)"
+          $fixture = @{
+            TransactionDriver = $driver
+            Dotnet = "$tools/runtime/dotnet.exe"
+            Vpk = Join-Path $entryRoot $entry
+            VelopackAssembly = "$tools/sdk/lib/net472/Velopack.dll"
+            JsonAssembly = "$tools/json/Bin/net45/Newtonsoft.Json.dll"
+            SdkFixtureBin = $tools
+            SignedHandoffFixture = $handoff
+            PostgresFixtureServer = "$tools/PostgresLicenseFixture.exe"
+            NativeCore = (Resolve-Path -LiteralPath 'build-core/认证核心-源码重建.exe').Path
+          }
+          if ('${{ matrix.trust }}' -eq 'ed25519') {
+            & ./updater/fixture/Test-StandardUserReplay.ps1 -Ed25519Fixture @{
+              Go = (Get-Command go.exe).Source
+              Postgres = (Resolve-Path -LiteralPath $env:PGBIN).Path
+              Fixture = (Resolve-Path -LiteralPath 'updater/fixture').Path
+              Parameters = $fixture
+            }
+          } else {
+            & ./updater/fixture/Invoke-WithPostgresFixture.ps1 -Action {
+              & ./updater/fixture/Test-VelopackInstall.ps1 @fixture -EvidenceRoot $evidence.FullName -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export"
+            }
           }
       - name: Replay the verified A and B archive
         if: matrix.trust == 'authenticode'
