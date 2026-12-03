@@ -227,6 +227,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     {
         if(closed||busy)return false;
         busy=true;int epoch=generation;
+        byte[] digest=null;
         try
         {
             string path=null;
@@ -259,6 +260,18 @@ internal sealed class DesktopLicenseGate : IDisposable
                     path=picker.FileName;
                 }
             }
+            else if(action==3)
+            {
+                using(var dialog=new ActivationDialog(true))
+                {
+                    try
+                    {
+                        if(dialog.ShowDialog(owner)!=DialogResult.OK||closed||epoch!=generation)return false;
+                        if(!LicenseCardInput.TryDigest(dialog.Card,out digest))return false;
+                    }
+                    finally{dialog.ClearCard();}
+                }
+            }
             else if(action!=2)return false;
             // The saved state belongs only to the current Windows user/device/trust scope.
             LicenseMetadata claims=await Task.Run(delegate{
@@ -271,13 +284,14 @@ internal sealed class DesktopLicenseGate : IDisposable
                     var store=new OfflineLicenseStore(key.Fingerprint,CandidateTrust.Scope);
 #endif
                     if(action==0){store.Export(sdk,key,path);return null;}
+                    if(action==3)return store.VerifyStoredForRevalidation(sdk,key,digest);
                     return action==1?store.Import(sdk,key,path):store.VerifyStored(sdk,key);
                 }
             });
             if(closed||epoch!=generation)return false;
             string message=action==0?"申请已导出。把文件交给授权管理员；它不含你的卡密。新申请会替换旧的待处理申请。":
                 claims==null?"还没有已保存的离线授权。":
-                "离线授权文件已通过此设备的验签，有效期至 "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)
+                (action==3?"卡密与本地离线授权身份一致，":"")+"离线授权文件已通过此设备的验签，有效期至 "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)
                     .AddSeconds(claims.ExpiresAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm")+"。此候选版仅验证文件，尚不能用它发起连接。";
             MessageBox.Show(owner,message,"离线授权预览",MessageBoxButtons.OK,MessageBoxIcon.Information);
             return action==0||claims!=null;
@@ -285,11 +299,11 @@ internal sealed class DesktopLicenseGate : IDisposable
         catch(Exception)
         {
             if(!closed&&epoch==generation)
-                MessageBox.Show(owner,"离线授权操作未完成。请检查 SDK 版本、Windows 时间、设备身份和文件；导出时请使用尚不存在的文件名。",
+                MessageBox.Show(owner,action==3?"卡密与离线授权核对未完成。请核对卡密、设备身份、授权文件及 Windows 时间。原授权未被替换。":"离线授权操作未完成。请检查 SDK 版本、Windows 时间、设备身份和文件；导出时请使用尚不存在的文件名。",
                     "离线授权预览",MessageBoxButtons.OK,MessageBoxIcon.Warning);
             return false;
         }
-        finally{busy=false;}
+        finally{if(digest!=null)Array.Clear(digest,0,digest.Length);busy=false;}
     }
     internal async Task<bool> ForgetAsync()
     {
@@ -343,7 +357,7 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(DialogResult!=DialogResult.OK&&!IsDisposed)CancelButton.PerformClick();
         }
 #endif
-        internal ActivationDialog()
+        internal ActivationDialog(bool identityOnly=false)
         {
             Text="澈知科技 · 软件授权";
             StartPosition=FormStartPosition.CenterParent;
@@ -367,9 +381,10 @@ internal sealed class DesktopLicenseGate : IDisposable
             panel.Controls.Add(enroll,0,2);panel.Controls.Add(tpm,0,3);
             remember.Text="在线验证成功后加密保存卡密";remember.AutoSize=true;
             panel.Controls.Add(remember,0,4);
-            panel.Controls.Add(new Label{Text="已有设备不要勾选首次登记。请先通过官方客户端或热点联网。设备丢失需人工恢复。",Dock=DockStyle.Fill,AutoSize=false},0,5);
+            if(identityOnly){enroll.Visible=false;tpm.Visible=false;remember.Visible=false;}
+            panel.Controls.Add(new Label{Text=identityOnly?"仅在本机核对卡密与离线授权是否一致。不保存卡密，不进行联网验证或授予连接权限。":"已有设备不要勾选首次登记。请先通过官方客户端或热点联网。设备丢失需人工恢复。",Dock=DockStyle.Fill,AutoSize=false},0,5);
             var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
-            var ok=new Button{Text="验证授权",AutoSize=true};var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true};
+            var ok=new Button{Text=identityOnly?"核对卡密":"验证授权",AutoSize=true};var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true};
             ok.Click+=delegate{
                 byte[] normalized;
                 if(!LicenseCardInput.TryNormalize(card.Text,out normalized))
