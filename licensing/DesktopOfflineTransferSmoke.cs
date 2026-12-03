@@ -8,6 +8,12 @@ using Microsoft.Win32;
 internal static class DesktopOfflineTransferSmoke
 {
     private static void Require(bool ok,string name){if(!ok)throw new Exception(name);}
+    private static bool EqualDigest(byte[] value,byte edge)
+    {
+        if(value==null||value.Length!=32||value[0]!=edge||value[31]!=edge)return false;
+        for(int i=1;i<31;i++)if(value[i]!=0)return false;
+        return true;
+    }
     private static void Reject(Action action,string label)
     {
         try{action();}catch(InvalidOperationException){return;}catch(InvalidDataException){return;}catch(IOException){return;}
@@ -69,6 +75,13 @@ internal static class DesktopOfflineTransferSmoke
                 {
                     Require(mode=="reopen","unknown mode");
                     Require(reopened.VerifyStored(trusted,key).Revision==2,"DPAPI restart verification");
+                    // The fixture grant carries a synthetic 12-byte ID, not a real card secret.
+                    byte[] cardHash=new byte[32];cardHash[0]=1;cardHash[31]=1;
+                    Require(reopened.VerifyStoredForRevalidation(trusted,key,cardHash).Revision==2,"stored same-license correlation");
+                    byte[] wrongCard=(byte[])cardHash.Clone();wrongCard[0]^=1;
+                    Reject(delegate{reopened.VerifyStoredForRevalidation(trusted,key,wrongCard);},"other card accepted for revalidation");
+                    Require(reopened.VerifyStoredForRevalidation(trusted,key,cardHash).Revision==2,"card mismatch modified stored grant");
+                    Require(EqualDigest(cardHash,1),"caller card digest modified");
                     byte[] differentScope=(byte[])scope.Clone();differentScope[0]^=1;
                     var foreign=OfflineLicenseStore.Fixture(slot,fp,differentScope);
                     Reject(delegate{foreign.VerifyStored(trusted,key);},"foreign scope opened DPAPI record");
