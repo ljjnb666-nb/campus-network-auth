@@ -92,6 +92,11 @@ try {
         version = $version
         runtime = 'win-x64'
         mainExe = $main
+        inputs = [ordered]@{
+            dotnetHostSha256 = $DotnetSha256.ToLowerInvariant()
+            velopackCliSha256 = $vpkDigest
+            packagedFileSha256 = $files
+        }
         files = @(Get-ChildItem -LiteralPath $destination -File | ForEach-Object {
             [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
         })

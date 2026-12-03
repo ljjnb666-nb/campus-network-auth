@@ -47,7 +47,10 @@ jobs:
           $runtimeZip = Join-Path $tools.FullName 'runtime.zip'
           Invoke-WebRequest -Uri $asset.url -OutFile $runtimeZip
           if ((Get-FileHash -Algorithm SHA512 $runtimeZip).Hash.ToLowerInvariant() -ne $asset.hash) { throw 'Runtime digest mismatch' }
-          Expand-Archive -LiteralPath $runtimeZip -DestinationPath (Join-Path $tools.FullName 'runtime')
+          $runtime = Join-Path $tools.FullName 'runtime'
+          Expand-Archive -LiteralPath $runtimeZip -DestinationPath $runtime
+          $runtimeHost = Get-FileHash -LiteralPath (Join-Path $runtime 'dotnet.exe') -Algorithm SHA256
+          "CHEZHI_FIXTURE_RUNTIME_HOST_SHA256=$($runtimeHost.Hash)" >> $env:GITHUB_ENV
           gh release download 1.2.161 -R velopack/velopack -p 'vpk.1.2.161.nupkg' -D $tools.FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $archive = Join-Path $tools.FullName 'vpk.1.2.161.nupkg'
@@ -146,7 +149,12 @@ jobs:
           $runtime = "$tools/runtime/dotnet.exe"
           $out = "$env:RUNNER_TEMP/m10b-packaging-result"
           ./updater/Pack-WindowsCandidate.ps1 -CandidateDirectory $candidate[0].FullName -VpkArchive "$tools/vpk.1.2.161.nupkg" `
-            -Dotnet $runtime -DotnetSha256 (Get-FileHash $runtime).Hash -OutputDirectory $out
+            -Dotnet $runtime -DotnetSha256 $env:CHEZHI_FIXTURE_RUNTIME_HOST_SHA256 -OutputDirectory $out
+          $packageRecord = Get-Content -LiteralPath "$out/package-manifest.json" -Raw | ConvertFrom-Json
+          if ($packageRecord.inputs.dotnetHostSha256 -ne $env:CHEZHI_FIXTURE_RUNTIME_HOST_SHA256 -or
+              $packageRecord.inputs.velopackCliSha256 -cne '2b56ce117f803fc70c103cb423bd040e395e40370f6ff6e10818e9ff9c26a323') {
+            throw 'Packaging input digest evidence mismatch'
+          }
           $wrong = "$env:RUNNER_TEMP/incorrect-full.nupkg"
           [IO.File]::WriteAllText($wrong, 'deliberately different')
           Push-Location updater
@@ -188,7 +196,7 @@ jobs:
             $known += $new[0].FullName
             $output = "$env:RUNNER_TEMP/m10b-packaging-$mode"
             ./updater/Pack-WindowsCandidate.ps1 -CandidateDirectory $new[0].FullName -VpkArchive "$tools/vpk.1.2.161.nupkg" `
-              -Dotnet $runtime -DotnetSha256 (Get-FileHash $runtime).Hash -OutputDirectory $output
+              -Dotnet $runtime -DotnetSha256 $env:CHEZHI_FIXTURE_RUNTIME_HOST_SHA256 -OutputDirectory $output
             $setups[$mode] = "$output/CheZhiCampus-win-Setup.exe"
           }
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Expected a disposable runner' }

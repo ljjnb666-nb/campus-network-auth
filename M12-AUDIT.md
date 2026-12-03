@@ -25,4 +25,6 @@
 
 代码提交 99442e6adc9be9d75431004de9b517cc7c7cc739 的 [构建](https://github.com/ljjnb666-nb/campus-network-auth/actions/runs/47007807614)、[更新协议](https://github.com/ljjnb666-nb/campus-network-auth/actions/runs/47007807544) 和[签名安装](https://github.com/ljjnb666-nb/campus-network-auth/actions/runs/47007807516)均通过。安装日志确认缺少 SDK 时拒绝回执、完整候选成功回执、签名 HTTPS 安装、父进程中断回滚、安装目录缺失恢复及标准用户签名升级与回滚。回放对象为本次 CI 生成的合成签名归档。原私有 A/B 归档的独立实机回放另行验收。
 
+- P2 已整改：打包工作流改为在校验 .NET 归档并解压后采集启动程序摘要，打包时使用该摘要。候选包清单同时记录 Velopack CLI、.NET 启动程序及入包文件的摘要。托管打包验证待新提交验收。
+
 实机校园网测试需授权。本轮未操作校园网会话、生产服务或真实客户数据。
