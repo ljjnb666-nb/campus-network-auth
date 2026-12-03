@@ -411,3 +411,17 @@ endpoint configuration are modified by the pin update. The production
 issuance switch remains off on the phone. M12.2 cold-start PR #17 is a
 separate integration gate; these pins do not assert a merged or deployed
 server version.
+
+### M12.3 integrated server release-candidate alignment
+
+Active source pins now reference `a02d23f4f74704cacca2b179da275309c94848b7`, the joint V10
+server and cold-start candidate on PR #18. The prior `7244e48170226a4224bd98f246a747366e7164c8`
+remains historical evidence. All five vendored managed SDK blobs match
+the new pin exactly. The service candidate passed 21/21 hosted jobs
+(runs 47154577233, 47154577051, 47154576962, 47154577287). The deployment
+fixture explicitly rejected missing restored offline ledger data, tested
+the candidate schema guard before program switching, and passed V10
+projection compatibility. Re-run the Windows lifecycle at this exact pin.
+No change to desktop admission, network behavior, trust configuration
+or release signing status. The server and client PRs remain unmerged;
+physical device and authorized network acceptance remain pending.
