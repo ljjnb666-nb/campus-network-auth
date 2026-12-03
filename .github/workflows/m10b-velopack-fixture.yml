@@ -3,7 +3,7 @@ on:
   pull_request:
     paths: ['updater/**', 'licensing/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
   push:
-    branches: [codex/m10b-client-updates, codex/m12-audit]
+    branches: [codex/m10b-client-updates]
     paths: ['updater/**', 'licensing/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
 permissions:
   contents: read
@@ -11,6 +11,10 @@ jobs:
   installer-fixture:
     runs-on: windows-2025
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        trust: [authenticode, ed25519]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -22,6 +26,7 @@ jobs:
           path: license-sdk-fixture
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: matrix.trust == 'authenticode'
         with:
           repository: ljjnb666-nb/chezhi-license
           ref: e8687aa9e350aaec095dfd08d35a432f9cff5ab7
@@ -115,6 +120,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Package the actual licensed desktop with the fixed updater product identity
         shell: pwsh
+        env:
+          CHEZHI_HOSTED_CANDIDATE_TRUST: ${{ matrix.trust }}
         run: |
           $tools = "$env:RUNNER_TEMP/m10b-tools"
           $context = "$env:RUNNER_TEMP/m10b-candidate-source"
@@ -136,6 +143,10 @@ jobs:
             $env:GOARCH = 'amd64'
             $env:CGO_ENABLED = '0'
             $stamps = '-X main.installProduct=CheZhiCampus -X main.currentVersion=1.0.0 -X main.channel=internal -X main.minimumSequence=40'
+            if ($env:CHEZHI_HOSTED_CANDIDATE_TRUST -ceq 'ed25519') {
+              # Public pins for deterministic synthetic keys used only by the Go fixture.
+              $stamps += ' -X main.updateTrustScope=chezhi.windows-update.self-signed.v1 -X main.trustedKeys=79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664 -X main.trustedPackageKeys=2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12 -X main.recoveryAuthority=22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6'
+            }
             go build -trimpath "-ldflags=$stamps" -o $worker .
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally { Pop-Location }
@@ -171,7 +182,11 @@ jobs:
             $global:LASTEXITCODE = 0
           } finally { Pop-Location }
           Write-Host 'FIXTURE_ACTUAL_LICENSED_DESKTOP_PACKAGE_IDENTITY_PASS'
-          ./updater/fixture/Test-InstalledCandidateStartup.ps1 -Setup "$out/CheZhiCampus-win-Setup.exe" -Version '1.0.0'
+          $initialSetup = "$out/CheZhiCampus-win-Setup.exe"
+          if ($env:CHEZHI_HOSTED_CANDIDATE_TRUST -ceq 'ed25519' -and (Get-AuthenticodeSignature -LiteralPath $initialSetup).Status -ne 'NotSigned') {
+            throw 'The Ed25519 fixture must start from an unsigned Setup'
+          }
+          ./updater/fixture/Test-InstalledCandidateStartup.ps1 -Setup $initialSetup -Version '1.0.0'
           $workerB = "$tools/packaging-update-b.exe"
           Push-Location updater
           try {
@@ -204,23 +219,30 @@ jobs:
             $setups[$mode] = "$output/CheZhiCampus-win-Setup.exe"
           }
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Expected a disposable runner' }
-          $publisher = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=CheZhi Hosted Rollback $([Guid]::NewGuid())" `
-            -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
+          $publisher = $null
           $cert = "$env:RUNNER_TEMP/m10b-packaging-signer.cer"
           try {
-            Export-Certificate -Cert $publisher -FilePath $cert | Out-Null
-            Import-Certificate -FilePath $cert -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+            if ($env:CHEZHI_HOSTED_CANDIDATE_TRUST -ceq 'authenticode') {
+              $publisher = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=CheZhi Hosted Rollback $([Guid]::NewGuid())" `
+                -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
+              Export-Certificate -Cert $publisher -FilePath $cert | Out-Null
+              Import-Certificate -FilePath $cert -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+              $env:CHEZHI_HOSTED_CANDIDATE_SIGNER = (Get-FileHash -LiteralPath $cert).Hash.ToLowerInvariant()
+            }
             $installed = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'CheZhiCampus/current/CheZhi-LicensedCandidate.exe'))
             $env:CHEZHI_HOSTED_EXPECTED_B_WORKER = (Get-FileHash -LiteralPath $workerB).Hash
             foreach ($mode in 'unhealthy','healthy') {
               $setup = $setups[$mode]
-              if ((Set-AuthenticodeSignature -FilePath $setup -Certificate $publisher -HashAlgorithm SHA256).Status -ne 'Valid') {
-                throw 'Test Setup signing failed'
+              if ($publisher) {
+                if ((Set-AuthenticodeSignature -FilePath $setup -Certificate $publisher -HashAlgorithm SHA256).Status -ne 'Valid') {
+                  throw 'Test Setup signing failed'
+                }
+              } elseif ((Get-AuthenticodeSignature -LiteralPath $setup).Status -ne 'NotSigned') {
+                throw 'The Ed25519 fixture must receive an unsigned Setup'
               }
               Push-Location updater
               try {
                 $env:CHEZHI_HOSTED_SIGNED_CANDIDATE_SETUP = $setup
-                $env:CHEZHI_HOSTED_CANDIDATE_SIGNER = (Get-FileHash -LiteralPath $cert).Hash.ToLowerInvariant()
                 $env:CHEZHI_HOSTED_HEALTHY_CANDIDATE = if ($mode -ceq 'healthy') { '1' } else { '0' }
                 go test -count=1 -v -run '^TestActualInstalledCandidateUpgrade$' .
                 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -233,9 +255,12 @@ jobs:
               if (!$running[0].WaitForExit(5000)) { throw 'Test desktop did not exit' }
             }
           } finally {
-            Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($publisher.Thumbprint)","Cert:\CurrentUser\My\$($publisher.Thumbprint)" -ErrorAction SilentlyContinue
+            if ($publisher) {
+              Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($publisher.Thumbprint)","Cert:\CurrentUser\My\$($publisher.Thumbprint)" -ErrorAction SilentlyContinue
+            }
           }
       - name: Build the real PostgreSQL licensing fixture
+        if: matrix.trust == 'authenticode'
         working-directory: license-postgres-fixture
         shell: pwsh
         run: |
@@ -245,6 +270,7 @@ jobs:
           go test -c -trimpath -o "$env:RUNNER_TEMP/m10b-tools/PostgresLicenseFixture.exe" .
           exit $LASTEXITCODE
       - name: Verify signed authorization through install, upgrade and recovery
+        if: matrix.trust == 'authenticode'
         shell: pwsh
         env:
           CHEZHI_FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -268,6 +294,7 @@ jobs:
               & ./updater/fixture/Test-VelopackInstall.ps1 -TransactionDriver $driver -Dotnet "$tools/runtime/dotnet.exe" -Vpk (Join-Path $entryRoot $entry) -VelopackAssembly "$tools/sdk/lib/net472/Velopack.dll" -JsonAssembly "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EvidenceRoot $evidence.FullName -SdkFixtureBin $tools -SignedHandoffFixture $handoff -ArtifactRoot "$env:RUNNER_TEMP/m10b-windows-audit-export" -PostgresFixtureServer "$tools/PostgresLicenseFixture.exe" -NativeCore "$((Resolve-Path -LiteralPath 'build-core/认证核心-源码重建.exe').Path)"
           }
       - name: Replay the verified A and B archive
+        if: matrix.trust == 'authenticode'
         shell: pwsh
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Replay trust is limited to a disposable runner' }
@@ -289,13 +316,14 @@ jobs:
             $publisher.Dispose()
           }
       - name: Verify native Windows disk exhaustion leaves release A intact
+        if: matrix.trust == 'authenticode'
         shell: pwsh
         run: |
           $fixtures = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/m10b-fixture" -Directory)
           if ($fixtures.Count -ne 1) { throw 'Expected one isolated installation fixture' }
           & ./updater/fixture/Test-Win32DiskFull.ps1 -TestBinary "$env:RUNNER_TEMP/m10b-tools/SignedHandoffFixture.exe" -FixtureRoot $fixtures[0].FullName -PackageA "$env:RUNNER_TEMP/m10b-windows-audit-export/Full-A.nupkg"
       - name: Upload isolated test builds and provenance
-        if: ${{ github.event.repository.private == true }}
+        if: ${{ matrix.trust == 'authenticode' && github.event.repository.private == true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: m10b-windows-isolated-audit
@@ -303,7 +331,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload signed test build evidence
-        if: ${{ github.event.repository.private == false }}
+        if: ${{ matrix.trust == 'authenticode' && github.event.repository.private == false }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: m10b-windows-isolated-evidence
