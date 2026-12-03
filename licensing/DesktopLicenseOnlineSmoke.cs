@@ -401,9 +401,123 @@ internal static class DesktopLicenseOnlineSmoke
         Registry.CurrentUser.DeleteSubKeyTree(e.FixturePath,false);
         Registry.CurrentUser.DeleteSubKeyTree(LicenseCardStore.Fixture(id).FixturePath,false);
     }
+
+    private static async Task CheckPostgresStep(Form owner,Guid id,string directory,string step)
+    {
+        var enrollment=DeviceEnrollment.Fixture(id);
+        bool first=step=="request"&&!File.Exists(Path.Combine(directory,"device-enrolled"));
+        using(var key=first?enrollment.EnrollFirst(DeviceKeyPolicy.Software):enrollment.OpenExisting())
+        {
+            var store=OfflineLicenseStore.Fixture(id,key.Fingerprint,CandidateTrust.Scope);
+            var sdk=new NativeLicenseClient(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"chezhi_license_sdk.dll"),
+                CandidateTrust.DllHash,CandidateTrust.Origin,CandidateTrust.Scope,CandidateTrust.SigningKey,CandidateTrust.CA);
+            if(step=="request")
+            {
+                if(first)
+                {
+                    byte[] card;
+                    Check(LicenseCardInput.TryNormalize(File.ReadAllText(Path.Combine(directory,"fixture-card.txt")),out card),
+                        "fixture card format");
+                    try{LicenseCardStore.Fixture(id).Save(card,key.Fingerprint,CandidateTrust.Scope);}
+                    finally{Array.Clear(card,0,card.Length);}
+                    File.WriteAllText(Path.Combine(directory,"device-enrolled"),"ready");
+                }
+                store.Export(sdk,key,Path.Combine(directory,"request.hex"));
+                return;
+            }
+            if(step=="import")store.Import(sdk,key,Path.Combine(directory,"initial.czlicense"));
+            if(step=="recover")store.Import(sdk,key,Path.Combine(directory,"recovery.czlicense"));
+            if(step=="blocked")
+            {
+                foreach(string filename in new[]{"initial.czlicense","same.czlicense"})
+                {
+                    bool rejected=false;
+                    try{store.Import(sdk,key,Path.Combine(directory,filename));}
+                    catch(InvalidDataException){rejected=true;}
+                    Check(rejected,"denied revision was reimported");
+                }
+            }
+            using(var gate=new DesktopLicenseGate(id))
+            {
+                bool admitted=await gate.VerifyAsync(owner,false);
+                switch(step)
+                {
+                    case "import":
+                    case "reopen":
+                    case "recover":
+                        Check(admitted&&gate.Allowed&&gate.Message.Contains("离线授权有效"),"offline software admission");
+                        break;
+                    case "online":
+                        Check(admitted&&gate.Allowed&&gate.Message.Contains("当前授权验证通过"),"authenticated online revalidation");
+                        break;
+                    case "denied":
+                        Check(!admitted&&!gate.Allowed&&gate.Message.Contains("拒绝"),"authenticated V2 denial");
+                        break;
+                    case "blocked":
+                        Check(!admitted&&!gate.Allowed,"denial was lost after process restart");
+                        break;
+                    default:
+                        throw new ArgumentException("Unknown PostgreSQL fixture step.");
+                }
+            }
+        }
+    }
+
+    private static int RunPostgresStep(string step,string directory)
+    {
+        string config=Path.Combine(directory,"fixture.txt");
+        string[] cfg=File.ReadAllLines(config);
+        var origin=new Uri(cfg[0]);
+        if(origin.Scheme!="https"||origin.Host!="127.0.0.1")return 2;
+        string dll=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"chezhi_license_sdk.dll");
+        CandidateTrust.Origin=cfg[0];CandidateTrust.Scope=Hex(cfg[1]);CandidateTrust.SigningKey=Hex(cfg[2]);
+        using(var hash=SHA256.Create())
+        using(var stream=File.OpenRead(dll))CandidateTrust.DllHash=hash.ComputeHash(stream);
+        CandidateTrust.CA=File.ReadAllBytes(Path.Combine(directory,"fixture-ca.cer"));
+        string idFile=Path.Combine(directory,"profile-id");
+        if(!File.Exists(idFile)&&step=="request")File.WriteAllText(idFile,Guid.NewGuid().ToString("N"));
+        if(!File.Exists(idFile)&&step=="cleanup")
+        {
+            Console.WriteLine("POSTGRES_DESKTOP_cleanup_PASS");
+            return 0;
+        }
+        Guid id=Guid.ParseExact(File.ReadAllText(idFile),"N");
+        if(step=="cleanup")
+        {
+            try
+            {
+                using(var key=DeviceEnrollment.Fixture(id).OpenExisting())
+                    Registry.CurrentUser.DeleteSubKey(OfflineLicenseStore.Fixture(id,key.Fingerprint,CandidateTrust.Scope).FixturePath,false);
+            }
+            catch(EnrollmentRecoveryRequired) {}
+            Cleanup(id);
+        }
+        else
+        {
+            int result=1;
+            using(var owner=new Form{Text="Disposable PostgreSQL offline fixture"})
+            {
+                owner.Shown+=async delegate{
+                    try{await CheckPostgresStep(owner,id,directory,step);result=0;}
+                    catch(Exception error){Console.Error.WriteLine(error.GetType().Name+": "+error.Message);}
+                    finally{owner.Close();}
+                };
+                Application.Run(owner);
+            }
+            if(result!=0)return result;
+        }
+        Console.WriteLine("POSTGRES_DESKTOP_"+step+"_PASS");
+        return 0;
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
+        if(args.Length==3&&args[0]=="--postgres-offline")
+        {
+            try{return RunPostgresStep(args[1],args[2]);}
+            catch(Exception error){Console.Error.WriteLine(error.GetType().Name+": "+error.Message);return 1;}
+        }
         if(args.Length!=4)return 2;
         Guid id=Guid.NewGuid();
         try

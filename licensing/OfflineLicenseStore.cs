@@ -11,6 +11,16 @@ using Microsoft.Win32;
 
 namespace Chezhi.Licensing
 {
+    internal enum OfflineGrantState
+    {
+        Missing, AwaitingGrant, Verified, Expired, ClockError, DifferentCard, Denied, TrustError
+    }
+
+    internal sealed class OfflineClockException : InvalidOperationException
+    {
+        internal OfflineClockException():base("Windows time moved backwards."){}
+    }
+
     // A single DPAPI value and a cross-process lease keep nonce consumption and grant storage
     // together. Restoring an entire old Windows user profile is outside this local boundary.
     internal sealed class OfflineLicenseStore
@@ -274,30 +284,47 @@ namespace Chezhi.Licensing
         internal LicenseMetadata BeginRevalidation(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] cardHash,
             out RevalidationCheckpoint checkpoint,bool forDispatch=false)
         {
+            OfflineGrantState ignored;
+            return BeginRevalidation(sdk,key,cardHash,out checkpoint,out ignored,forDispatch);
+        }
+
+        internal LicenseMetadata BeginRevalidation(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] cardHash,
+            out RevalidationCheckpoint checkpoint,out OfflineGrantState grantState,bool forDispatch)
+        {
             checkpoint=null;
+            grantState=OfflineGrantState.Missing;
             if(cardHash==null||cardHash.Length!=32||Zero(cardHash))
                 throw new ArgumentException("Invalid card digest.");
             byte[] digest=(byte[])cardHash.Clone();
             try
             {
                 RevalidationCheckpoint verified=null;
+                OfflineGrantState observed=OfflineGrantState.Missing;
                 LicenseMetadata result=Lease(delegate{
                     Record state=Read();
-                    if(state.Revision==0)return null;
-                    if(forDispatch&&state.Denied)return null;
+                    if(state.Revision==0)
+                    {
+                        if(!Zero(state.Pending))observed=OfflineGrantState.AwaitingGrant;
+                        return null;
+                    }
                     if(forDispatch)
                     {
                         byte[] cardId=new byte[state.License.Length];
                         Buffer.BlockCopy(digest,0,cardId,0,cardId.Length);
-                        if(!Equal(cardId,state.License))return null;
+                        if(!Equal(cardId,state.License)){observed=OfflineGrantState.DifferentCard;return null;}
+                        if(state.Denied){observed=OfflineGrantState.Denied;return null;}
                     }
                     RejectDenied(state);
                     if(!forDispatch&&!Zero(state.UnresolvedAttempt))
                         throw new InvalidDataException("Offline authorization has an unresolved online verification.");
                     ObserveTime(state);
                     byte[] id;LicenseMetadata claim;
-                    if(sdk.CheckOfflineGrantForRevalidation(state.Grant,state.License,state.Consumed,state.Revision,key,digest,out id,out claim)!=LicenseStatus.Ok)
+                    LicenseStatus status=sdk.CheckOfflineGrantForRevalidation(
+                        state.Grant,state.License,state.Consumed,state.Revision,key,digest,out id,out claim);
+                    if(status!=LicenseStatus.Ok)
                     {
+                        observed=status==LicenseStatus.OfflineGrantExpired?OfflineGrantState.Expired:
+                            status==LicenseStatus.OfflineGrantClock?OfflineGrantState.ClockError:OfflineGrantState.TrustError;
                         if(forDispatch)return null;
                         throw new InvalidDataException("Stored grant and card were not verified.");
                     }
@@ -310,9 +337,11 @@ namespace Chezhi.Licensing
                         verified=new RevalidationCheckpoint(Digest(entropy),Digest(state.Grant),attempt,needsConfirmedResult);
                     }
                     else verified=new RevalidationCheckpoint(Digest(entropy),Digest(state.Grant));
+                    observed=OfflineGrantState.Verified;
                     return claim;
                 });
                 checkpoint=verified;
+                grantState=observed;
                 return result;
             }
             finally{Array.Clear(digest,0,digest.Length);}
@@ -351,7 +380,7 @@ namespace Chezhi.Licensing
         private long ObserveTime(Record state)
         {
             long now=UnixNow();
-            if(now<=0||now<state.ObservedAt)throw new InvalidOperationException("Windows time moved backwards.");
+            if(now<=0||now<state.ObservedAt)throw new OfflineClockException();
             if(state.Revision!=0&&now>state.ObservedAt){state.ObservedAt=now;Write(state);}
             return now;
         }

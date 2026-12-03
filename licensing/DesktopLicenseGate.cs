@@ -64,6 +64,9 @@ internal sealed class DesktopLicenseGate : IDisposable
         OfflineCheck admission=offlineAdmission;
         if(closed||admission==null)return false;
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if(now<admission.LastUtc)localMessage=OfflineStatusMessage(OfflineGrantState.ClockError);
+        else if(now>=admission.Claims.ExpiresAt||clock.ElapsedMilliseconds>=admission.Deadline)
+            localMessage=OfflineStatusMessage(OfflineGrantState.Expired);
         try
         {
             if(now>=admission.LastUtc&&now<admission.Claims.ExpiresAt&&
@@ -151,6 +154,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         internal OfflineLicenseStore Store;
         internal OfflineLicenseStore.RevalidationCheckpoint Checkpoint;
         internal LicenseMetadata Claims;
+        internal OfflineGrantState State;
         internal long LastUtc,Deadline;
     }
     private async Task<OfflineCheck> CaptureOfflineCheckAsync()
@@ -172,12 +176,12 @@ internal sealed class DesktopLicenseGate : IDisposable
                     var store=new OfflineLicenseStore(actual,CandidateTrust.Scope);
 #endif
                     OfflineLicenseStore.RevalidationCheckpoint checkpoint;
+                    OfflineGrantState state;
                     long started=clock.ElapsedMilliseconds;
                     long utc=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    LicenseMetadata claims=store.BeginRevalidation(CreateClient(),key,digest,out checkpoint,forDispatch:true);
-                    if(claims==null)return null;
-                    return new OfflineCheck{Store=store,Checkpoint=checkpoint,Claims=claims,LastUtc=utc,
-                        Deadline=started+Math.Max(0,claims.ExpiresAt-utc)*1000};
+                    LicenseMetadata claims=store.BeginRevalidation(CreateClient(),key,digest,out checkpoint,out state,forDispatch:true);
+                    return new OfflineCheck{Store=store,Checkpoint=checkpoint,Claims=claims,LastUtc=utc,State=state,
+                        Deadline=claims==null?0:started+Math.Max(0,claims.ExpiresAt-utc)*1000};
                 }
             });
         }
@@ -190,19 +194,22 @@ internal sealed class DesktopLicenseGate : IDisposable
         offlineAdmission=null;
         OfflineCheck offline;
         try{offline=await CaptureOfflineCheckAsync();}
-        catch(Exception)
+        catch(Exception error)
         {
             if(!closed&&epoch==generation&&current==coordinator)
             {
                 current.NetworkChanged(false);current.NetworkChanged(true);
-                localMessage="无法安全读取或写入本地离线授权记录，已暂停复核。";
+                localMessage=error is OfflineClockException?OfflineStatusMessage(OfflineGrantState.ClockError):
+                    error is EnrollmentRecoveryRequired?"设备身份需要恢复，请检查 Windows 设备密钥。":
+                    "无法安全读取或写入本地离线授权记录，已暂停复核。";
                 renewal.Reset();
             }
             return false;
         }
+        bool paired=offline!=null&&offline.Checkpoint!=null;
         Task<bool> call=closed||epoch!=generation||current!=coordinator?null:
-            current.VerifyAsync(op,offline==null?0:offline.Claims.Revision);
-        if(call==null&&offline!=null)
+            current.VerifyAsync(op,paired?offline.Claims.Revision:0);
+        if(call==null&&paired)
             await Task.Run(delegate{offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Cancelled);});
 #if CHEZHI_LICENSE_UI_TEST
         // Test-only UI-thread boundary after native dispatch and before
@@ -214,7 +221,9 @@ internal sealed class DesktopLicenseGate : IDisposable
         localMessage=null;
         AuthorizationPhase phase=current.Phase;
         renewal.Record(phase,clock.ElapsedMilliseconds);
-        if(call!=null&&offline!=null)
+        if(!paired&&offline!=null&&(phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
+            localMessage=OfflineStatusMessage(offline.State);
+        if(call!=null&&paired)
         {
             LicenseStatus outcome=ok?LicenseStatus.Ok:
                 phase==AuthorizationPhase.Denied?LicenseStatus.Denied:
@@ -306,6 +315,7 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(coordinator==null&&!replace)
             {
                 try{await LoadSavedAsync(epoch);}
+                catch(EnrollmentRecoveryRequired){localMessage="设备身份需要恢复，无法读取该设备保存的卡密。";}
                 catch(Exception){localMessage="已保存卡密或设备记录不可用，原记录未改动。请核对设备身份或手动输入卡密。";}
                 if(closed||epoch!=generation)return false;
             }
@@ -459,13 +469,26 @@ internal sealed class DesktopLicenseGate : IDisposable
             switch(coordinator.Phase)
             {
                 case AuthorizationPhase.Authorized:return localMessage??"当前授权验证通过。";
-                case AuthorizationPhase.NetworkUnavailable:return "授权服务暂时不可达，当前没有可用的离线授权。";
-                case AuthorizationPhase.RetryLater:return "授权服务繁忙，请稍后重试。";
+                case AuthorizationPhase.NetworkUnavailable:return "授权服务暂时不可达。"+(localMessage??"当前没有可用的离线授权。");
+                case AuthorizationPhase.RetryLater:return "授权服务繁忙，请稍后重试。"+(localMessage??"");
                 case AuthorizationPhase.Denied:return localMessage??"授权请求被拒绝，请核对卡密与设备绑定。";
                 case AuthorizationPhase.SecurityError:return "授权响应未通过安全校验。";
                 case AuthorizationPhase.Expired:return "当前授权已到期，需要重新在线验证。";
                 default:return localMessage??"尚未取得有效在线授权，请重试。";
             }
+        }
+    }
+    private static string OfflineStatusMessage(OfflineGrantState state)
+    {
+        switch(state)
+        {
+            case OfflineGrantState.AwaitingGrant:return "正在等待离线授权文件。";
+            case OfflineGrantState.Expired:return "离线授权已过期。";
+            case OfflineGrantState.ClockError:return "Windows 时间异常，无法验证离线授权。";
+            case OfflineGrantState.DifferentCard:return "输入的卡密与离线授权不匹配。";
+            case OfflineGrantState.Denied:return "此离线授权曾被服务端拒绝。";
+            case OfflineGrantState.TrustError:return "离线授权签名、设备绑定或可信配置未通过校验。";
+            default:return null;
         }
     }
     public void Dispose(){closed=true;generation++;Reset();}

@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted CI fixture only' }
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $sdk=(Resolve-Path -LiteralPath $SdkSource).Path
-$pin='f714568903ea069972b3f8eff9f265a2ffe8f19b'
+$pin='73e62cd482021f3d155353e6a569836093ba5499'
 if ((git -C $sdk rev-parse HEAD).Trim() -cne $pin) { throw 'SDK checkout mismatch' }
 foreach ($name in @('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs','LicenseCoordinator.cs')) {
     if ((Get-FileHash -LiteralPath (Join-Path $root ('licensing/'+$name)) -Algorithm SHA256).Hash -cne
@@ -67,6 +67,23 @@ try {
             (Test-Path -LiteralPath (Join-Path $offline 'fingerprint.bin'))) {
             & $transfer cleanup $offline $dll
             if ($LASTEXITCODE -ne 0) {throw 'Desktop offline fixture cleanup failed'}
+        }
+    }
+    & (Join-Path $root 'updater/fixture/Invoke-WithPostgresFixture.ps1') -Action {
+        $previousFixture = $env:CHEZHI_WINDOWS_OFFLINE_FIXTURE
+        $env:CHEZHI_WINDOWS_OFFLINE_FIXTURE = $exe
+        Push-Location -LiteralPath $sdk
+        try {
+            $log = @(go test -run '^TestPostgresWindowsDesktopOfflineLifecycle$' -count=1 -v .)
+            $testExit = $LASTEXITCODE
+            $log | Write-Host
+            if ($testExit -ne 0 -or !($log -match 'POSTGRES_DESKTOP_recover_PASS') -or
+                !($log -match 'POSTGRES_DESKTOP_cleanup_PASS')) {
+                throw 'Unified PostgreSQL and Windows offline lifecycle did not complete'
+            }
+        } finally {
+            Pop-Location
+            $env:CHEZHI_WINDOWS_OFFLINE_FIXTURE = $previousFixture
         }
     }
 } finally {Remove-Item -LiteralPath $temp -Recurse -Force}

@@ -353,7 +353,7 @@ admission or production change is introduced here.
 ## M12.2 offline admission and online recheck
 
 The Windows candidate and its hosted fixtures pin server SDK source
-`f714568903ea069972b3f8eff9f265a2ffe8f19b`. An imported grant must match
+`73e62cd482021f3d155353e6a569836093ba5499`. An imported grant must match
 the selected card and prove possession of the enrolled Windows key.
 The client can admit a protected software operation with that grant
 after the V2 request reports an unavailable or busy service. Admission
@@ -385,6 +385,10 @@ of an entire older Windows profile or an administrator who controls it.
 The isolated Windows smoke covers the desktop gate with real HTTPS,
 Ed25519, CNG, the Go DLL and DPAPI. It drives service loss, online recovery,
 authenticated denial, card switching and higher-revision recovery.
-The separate PostgreSQL tests cover the actual issuance ledger, owner
-download, replay and rollback. Acceptance on the target campus network
-and production signing and deployment approval are tracked separately.
+The same hosted job also drives the desktop gate across separate Windows
+processes against the real PostgreSQL issuance transaction and V2 API.
+The unified test signs the initial grant, verifies it offline, rechecks
+online, unbinds the card in the database, checks durable denial and imports
+a higher signed revision. Owner download, replay and transaction rollback
+have separate PostgreSQL coverage. Acceptance on the target campus
+network and production signing and deployment approval remain open.
