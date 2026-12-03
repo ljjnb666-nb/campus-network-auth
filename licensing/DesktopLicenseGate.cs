@@ -112,12 +112,17 @@ internal sealed class DesktopLicenseGate : IDisposable
     {
         ClearRevalidationContext();
         // The digest is only an in-memory correlation hint. It never grants access.
-        byte[] digest;
-        if(LicenseCardInput.TryDigest(Encoding.ASCII.GetString(card),out digest))
+        byte[] digest=null;
+        try
         {
-            revalidationDigest=digest;
-            revalidationFingerprint=(byte[])fingerprint.Clone();
+            if(LicenseCardInput.TryDigest(Encoding.ASCII.GetString(card),out digest))
+            {
+                revalidationFingerprint=(byte[])fingerprint.Clone();
+                revalidationDigest=digest;digest=null;
+            }
         }
+        catch(Exception){ClearRevalidationContext();}
+        finally{if(digest!=null)Array.Clear(digest,0,digest.Length);}
     }
     private sealed class OfflineCheck
     {
@@ -168,7 +173,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(call!=null&&FixtureAfterDispatch!=null)FixtureAfterDispatch();
 #endif
         bool ok=call!=null&&await call;
-        if(closed||epoch!=generation)return false;
+        if(closed||epoch!=generation||current!=coordinator)return false;
         localMessage=null;
         AuthorizationPhase phase=current.Phase;
         renewal.Record(phase,clock.ElapsedMilliseconds);
@@ -230,9 +235,10 @@ internal sealed class DesktopLicenseGate : IDisposable
         using(saved)
         {
             if(closed||epoch!=generation||saved.Card==null)return false;
+            byte[] fingerprint=saved.Key.Fingerprint;
             coordinator=new LicenseCoordinator(CreateClient(),saved.Key,saved.Card);
-            SetRevalidationContext(saved.Card,saved.Key.Fingerprint);
             saved.Key=null;activated=true;
+            SetRevalidationContext(saved.Card,fingerprint);
             return true;
         }
     }
