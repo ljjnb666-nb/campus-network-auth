@@ -116,6 +116,24 @@ internal static class DesktopOfflineTransferSmoke
                     Require(rollbackRejected,"failed verification lost persistent time checkpoint");
                     afterFailure.FixtureUnixNow=future;
                     Require(afterFailure.VerifyStored(trusted,key).Revision==2,"failed verification changed grant");
+                    OfflineLicenseStore.RevalidationCheckpoint firstAttempt;
+                    Require(afterFailure.BeginRevalidation(trusted,key,cardHash,out firstAttempt,forDispatch:true).Revision==2,
+                        "could not persist first attempt");
+                    var afterInterruption=OfflineLicenseStore.Fixture(slot,fp,scope);
+                    afterInterruption.FixtureUnixNow=future;
+                    Reject(delegate{afterInterruption.VerifyStored(trusted,key);},"unresolved attempt allowed offline proof");
+                    OfflineLicenseStore.RevalidationCheckpoint recoveryAttempt;
+                    Require(afterInterruption.BeginRevalidation(trusted,key,cardHash,out recoveryAttempt,forDispatch:true).Revision==2,
+                        "could not retry unresolved attempt");
+                    Require(!afterFailure.RecordOnlineOutcome(firstAttempt,LicenseStatus.Ok),"stale attempt cleared newer fence");
+                    Require(!afterInterruption.RecordOnlineOutcome(recoveryAttempt,LicenseStatus.Unavailable),
+                        "unavailable service cleared inherited fence");
+                    Require(afterInterruption.RecordOnlineOutcome(recoveryAttempt,LicenseStatus.Ok),"verified result did not clear fence");
+                    Require(afterFailure.VerifyStored(trusted,key).Revision==2,"verified result did not restore offline verification");
+                    Require(afterFailure.BeginRevalidation(trusted,key,cardHash,out firstAttempt,forDispatch:true).Revision==2,
+                        "could not begin fresh attempt");
+                    Require(afterFailure.RecordOnlineOutcome(firstAttempt,LicenseStatus.RetryLater),
+                        "rate limit did not release fresh fence");
                     OfflineLicenseStore.RevalidationCheckpoint checkpoint;
                     Require(afterFailure.BeginRevalidation(trusted,key,cardHash,out checkpoint).Revision==2&&checkpoint!=null,"missing verified checkpoint");
                     foreach(LicenseStatus transient in new[]{LicenseStatus.Unavailable,LicenseStatus.RetryLater,LicenseStatus.Cancelled,LicenseStatus.InternalFailure,LicenseStatus.UntrustedResponse,LicenseStatus.Ok})

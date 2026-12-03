@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted CI fixture only' }
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $sdk=(Resolve-Path -LiteralPath $SdkSource).Path
-$pin='5b9796393c268b4d4b8136fcf2400b30a940fe07'
+$pin='f714568903ea069972b3f8eff9f265a2ffe8f19b'
 if ((git -C $sdk rev-parse HEAD).Trim() -cne $pin) { throw 'SDK checkout mismatch' }
 foreach ($name in @('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs','LicenseCoordinator.cs')) {
     if ((Get-FileHash -LiteralPath (Join-Path $root ('licensing/'+$name)) -Algorithm SHA256).Hash -cne

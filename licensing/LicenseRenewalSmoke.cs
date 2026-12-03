@@ -39,12 +39,17 @@ internal static class LicenseRenewalSmoke
         Check(!state.Complete(stale,LicenseStatus.Ok,new LicenseMetadata(7,clock.Utc,clock.Utc+300,0))&&
             state.Phase==AuthorizationPhase.SecurityError,"revision rollback admitted");
         Grant(state,clock,8);
+        var belowOfflineFloor=state.TryBegin(LicenseOperation.Validate,9);
+        Check(!state.Complete(belowOfflineFloor,LicenseStatus.Ok,
+            new LicenseMetadata(8,clock.Utc,clock.Utc+300,0))&&!state.CanStartProtectedOperation,
+            "online receipt rolled back the verified offline revision");
+        Grant(state,clock,9);
         var denied=state.TryBegin(LicenseOperation.Renew);
         Check(!state.Complete(denied,LicenseStatus.Denied,null)&&!state.CanStartProtectedOperation&&
             state.Phase==AuthorizationPhase.Denied,"server denial retained grant");
         state.NetworkChanged(false);state.NetworkChanged(true);
         Check(state.Phase==AuthorizationPhase.Denied&&!state.CanStartProtectedOperation,"network reset denial");
-        Grant(state,clock,8);
+        Grant(state,clock,9);
         var unavailable=state.TryBegin(LicenseOperation.Renew);
         Check(!state.Complete(unavailable,LicenseStatus.Unavailable,null)&&!state.CanStartProtectedOperation,
             "network failure retained grant");
@@ -55,7 +60,7 @@ internal static class LicenseRenewalSmoke
         clock.Mono+=59999;
         Check(state.TryBegin(LicenseOperation.Validate)==null,"rate backoff skipped");
         clock.Mono++;
-        Grant(state,clock,8);
+        Grant(state,clock,9);
         clock.Mono--;
         Check(!state.CanStartProtectedOperation&&state.Phase==AuthorizationPhase.SecurityError&&
             state.TryBegin(LicenseOperation.Validate)==null,"monotonic rollback not terminal");

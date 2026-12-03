@@ -329,7 +329,7 @@ test. The runtime caller must serialize attempts and discard stale
 results; this primitive does not yet subscribe to live online responses,
 and it does not change online admission or privileged actions.
 
-## M12.2 live online denial integration
+## M12.2 live online denial integration before offline admission
 
 DesktopLicenseGate now derives an in-memory canonical card digest from
 the existing saved or manually entered card, bound to the coordinator's
@@ -349,3 +349,42 @@ the two boundaries separately. A unified fixture with a real signed grant
 and matching authenticated server denial, along with network recovery
 and actual authorized campus acceptance, is still required. No bootstrap
 admission or production change is introduced here.
+
+## M12.2 offline admission and online recheck
+
+The Windows candidate and its hosted fixtures pin server SDK source
+`f714568903ea069972b3f8eff9f265a2ffe8f19b`. An imported grant must match
+the selected card and prove possession of the enrolled Windows key.
+The client can admit a protected software operation with that grant
+after the V2 request reports an unavailable or busy service. Admission
+is bounded by the signed expiry and a monotonic deadline. The launch
+boundary rechecks the current DPAPI checkpoint under the store lease.
+Campus authentication and the existing Windows permission checks still
+run independently.
+
+On first offline use, import the grant and enter the corresponding card.
+Select the existing device identity created when exporting the request.
+Remembering the card after a verified grant match allows subsequent starts
+to load it silently. When switching cards, explicitly select the new card
+in the tray. Interface changes and resume schedule a bounded idle recheck
+using the loaded card. Active sessions continue to use the renewal timer.
+Stop, exit and official-client recovery remain available.
+
+DPAPI record version 3 fences an in-flight V2 attempt against the exact
+grant before dispatch. A crash, cancelled lifecycle or unresolved
+security failure keeps the offline record restricted until an authenticated
+result or a newer signed grant resolves it. A successful response below
+the signed offline revision is a security failure. An explicit V2 denial
+restricts that card and revision without inferring revocation. When a
+different signed card is imported, the previous card checkpoint is
+archived before the active record is replaced. A later import for the
+previous card still has to meet its own revision and denial checks.
+DPAPI and the local time checkpoint cannot protect against restoration
+of an entire older Windows profile or an administrator who controls it.
+
+The isolated Windows smoke covers the desktop gate with real HTTPS,
+Ed25519, CNG, the Go DLL and DPAPI. It drives service loss, online recovery,
+authenticated denial, card switching and higher-revision recovery.
+The separate PostgreSQL tests cover the actual issuance ledger, owner
+download, replay and rollback. Acceptance on the target campus network
+and production signing and deployment approval are tracked separately.

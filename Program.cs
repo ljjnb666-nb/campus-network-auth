@@ -32,6 +32,9 @@ internal static class Program
     private const string OfficialExe = @"C:\Program Files (x86)\Chinatelecom_GDPortal\ESurfingClient.exe";
     private const string CoreResource = "Chezhi.AuthCore";
     private const string LicenseResource = "Chezhi.Licenses";
+#if CHEZHI_LICENSED
+    private const string LicenseRequiredMessage = "Software authorization required.";
+#endif
     private const string CoreHash = "7AA893C569CB9C714539F1430352CB8404C2900D9C7F87734D384DD24B57397F";
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     private const string CredentialFileName = "credentials.v1.dat";
@@ -841,7 +844,7 @@ internal static class Program
     {
 #if CHEZHI_LICENSED
         if (mode == "--ephemeral-auth" && (licenseAdmission == null || !licenseAdmission()))
-            throw new InvalidOperationException("Online authorization required.");
+            throw new InvalidOperationException(LicenseRequiredMessage);
 #endif
         string invalid = ValidateAuthInput(username, password, channel);
         if (invalid != null) throw new ArgumentException(invalid);
@@ -863,7 +866,7 @@ internal static class Program
         {
 #if CHEZHI_LICENSED
             if (mode == "--ephemeral-auth" && (licenseAdmission == null || !licenseAdmission()))
-                throw new InvalidOperationException("Online authorization required.");
+                throw new InvalidOperationException(LicenseRequiredMessage);
 #endif
             if (!p.Start()) throw new InvalidOperationException("Core failed to start.");
             started = true;
@@ -1370,7 +1373,7 @@ internal static class Program
             if (ChangeService(true) != 28 || ChangeServiceUnderGate(true) != 28) return 1;
             bool denied = false;
             try { LaunchCore("--ephemeral-auth", "dummy-user", "dummy-pass", 1, null); }
-            catch (InvalidOperationException ex) { denied = ex.Message == "Online authorization required."; }
+            catch (InvalidOperationException ex) { denied = ex.Message == LicenseRequiredMessage; }
             if (!denied || corePath != null) return 1;
             using (var window = new MainWindow(dir, true))
             {
@@ -2094,7 +2097,7 @@ internal static class Program
                 ShowFromTray();
                 MessageBox.Show(this, licenseGate.Message, "软件授权", MessageBoxButtons.OK, MessageBoxIcon.Information);
             });
-            var offlineLicense = new ToolStripMenuItem("离线授权（预览）");
+            var offlineLicense = new ToolStripMenuItem("离线授权");
             offlineLicense.DropDownItems.Add("导出离线申请", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(0); });
             offlineLicense.DropDownItems.Add("导入离线授权", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(1); });
             offlineLicense.DropDownItems.Add("检查已保存的离线授权", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(2); });
@@ -3135,7 +3138,7 @@ internal static class Program
             userStopped = false;
             bool denied = false;
             try { StartAuthProcess(); }
-            catch (InvalidOperationException ex) { denied = ex.Message == "Online authorization required."; }
+            catch (InvalidOperationException ex) { denied = ex.Message == LicenseRequiredMessage; }
             if (!denied || running != null || corePath != null) return false;
             // Real stop/cancel path must work without licensing.
             connectCheckPending = true;
@@ -3195,7 +3198,7 @@ internal static class Program
             userStopped = false;
             bool denied = false;
             try { StartAuthProcess(); }
-            catch (InvalidOperationException ex) { denied = ex.Message == "Online authorization required."; }
+            catch (InvalidOperationException ex) { denied = ex.Message == LicenseRequiredMessage; }
             RequireFixture(denied && running == null && corePath == null,
                 "invalidated main window admission");
             activeTask = null;
@@ -4026,6 +4029,15 @@ internal static class Program
             await RunPreConnectCheckAsync(false);
             if (!HandoffCancelled(generation, false) && !connectCheckPending && !serviceBusy && activeTask == null)
                 await PromptPendingServiceRecovery();
+#if CHEZHI_LICENSED
+            if (!HandoffCancelled(generation, false) && !licenseManagementPending && LicenseManagementContextValid())
+            {
+                Task<bool> verify = licenseGate.VerifyAsync(this, false);
+                RefreshOperationPermissions();
+                await verify;
+                if (!IsDisposed && !Disposing && !resourcesDisposed) RefreshOperationPermissions();
+            }
+#endif
         }
         private async Task RunPreConnectCheckAsync(bool showMessage, bool quiet = false)
         {
@@ -4286,7 +4298,7 @@ internal static class Program
         {
             if (activeTask == null || userStopped || serviceBusy || exitRequested || powerSuspended) return;
 #if CHEZHI_LICENSED
-            if (mode == "--ephemeral-auth" && !licenseGate.Allowed) throw new InvalidOperationException("Online authorization required.");
+            if (mode == "--ephemeral-auth" && !licenseGate.Allowed) throw new InvalidOperationException(LicenseRequiredMessage);
 #endif
             if (isSelfTest && mode == "--ephemeral-auth") throw new InvalidOperationException("Offline test cannot authenticate.");
             if (running != null && !Object.ReferenceEquals(running, completedProcess)) return;

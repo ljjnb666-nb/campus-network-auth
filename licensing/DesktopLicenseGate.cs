@@ -8,8 +8,7 @@ using System.Windows.Forms;
 using Chezhi.Licensing;
 
 // All entrypoints are called on the WinForms thread; worker completion
-// resumes there. No automatic enrollment, offline admission or destructive
-// recovery. A card is persisted only after successful online validation.
+// resumes there. Device enrollment always requires the user's consent.
 internal sealed class DesktopLicenseGate : IDisposable
 {
     private LicenseCoordinator coordinator;
@@ -18,6 +17,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private string localMessage;
     private byte[] pendingCard,pendingFingerprint;
     private byte[] revalidationDigest,revalidationFingerprint;
+    private OfflineCheck offlineAdmission;
     private readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
     private readonly LicenseRenewalSchedule renewal=new LicenseRenewalSchedule();
 #if CHEZHI_LICENSE_UI_TEST
@@ -56,10 +56,32 @@ internal sealed class DesktopLicenseGate : IDisposable
 #endif
     }
     internal bool Busy {get{return busy;}}
-    internal bool Allowed {get{return !closed && coordinator!=null && coordinator.CanStartProtectedOperation;}}
+    private bool OnlineAllowed {get{return !closed&&coordinator!=null&&coordinator.CanStartProtectedOperation;}}
+    internal bool Allowed {get{return OnlineAllowed||OfflineAllowed();}}
+
+    private bool OfflineAllowed()
+    {
+        OfflineCheck admission=offlineAdmission;
+        if(closed||admission==null)return false;
+        long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        try
+        {
+            if(now>=admission.LastUtc&&now<admission.Claims.ExpiresAt&&
+                clock.ElapsedMilliseconds<admission.Deadline&&
+                admission.Store.IsCurrentForAdmission(admission.Checkpoint,now))
+            {
+                admission.LastUtc=now;
+                return true;
+            }
+        }
+        catch(Exception) { }
+        offlineAdmission=null;
+        return false;
+    }
     internal void Invalidate(bool recheckWhenIdle=false)
     {
         generation++;
+        offlineAdmission=null;
         // Status messages from a previous verified context are no longer current.
         localMessage=null;
         renewal.Invalidate(clock.ElapsedMilliseconds,recheckWhenIdle);
@@ -79,7 +101,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private void Reset()
     {
         if(coordinator!=null){coordinator.Dispose();coordinator=null;}
-        activated=false;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
+        activated=false;offlineAdmission=null;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
     }
     private void ClearPendingSave()
     {
@@ -128,6 +150,8 @@ internal sealed class DesktopLicenseGate : IDisposable
     {
         internal OfflineLicenseStore Store;
         internal OfflineLicenseStore.RevalidationCheckpoint Checkpoint;
+        internal LicenseMetadata Claims;
+        internal long LastUtc,Deadline;
     }
     private async Task<OfflineCheck> CaptureOfflineCheckAsync()
     {
@@ -136,27 +160,25 @@ internal sealed class DesktopLicenseGate : IDisposable
         try
         {
             return await Task.Run(delegate{
-                try
+                using(var key=Enrollment().OpenExisting())
                 {
-                    using(var key=Enrollment().OpenExisting())
-                    {
-                        byte[] actual=key.Fingerprint;
-                        int mismatch=0;
-                        for(int i=0;i<32;i++)mismatch|=actual[i]^fp[i];
-                        if(mismatch!=0)return null;
+                    byte[] actual=key.Fingerprint;
+                    int mismatch=0;
+                    for(int i=0;i<32;i++)mismatch|=actual[i]^fp[i];
+                    if(mismatch!=0)return null;
 #if CHEZHI_LICENSE_UI_TEST
-                        var store=OfflineLicenseStore.Fixture(fixture,actual,CandidateTrust.Scope);
+                    var store=OfflineLicenseStore.Fixture(fixture,actual,CandidateTrust.Scope);
 #else
-                        var store=new OfflineLicenseStore(actual,CandidateTrust.Scope);
+                    var store=new OfflineLicenseStore(actual,CandidateTrust.Scope);
 #endif
-                        OfflineLicenseStore.RevalidationCheckpoint checkpoint;
-                        if(store.BeginRevalidation(CreateClient(),key,digest,out checkpoint)==null||checkpoint==null)return null;
-                        return new OfflineCheck{Store=store,Checkpoint=checkpoint};
-                    }
+                    OfflineLicenseStore.RevalidationCheckpoint checkpoint;
+                    long started=clock.ElapsedMilliseconds;
+                    long utc=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    LicenseMetadata claims=store.BeginRevalidation(CreateClient(),key,digest,out checkpoint,forDispatch:true);
+                    if(claims==null)return null;
+                    return new OfflineCheck{Store=store,Checkpoint=checkpoint,Claims=claims,LastUtc=utc,
+                        Deadline=started+Math.Max(0,claims.ExpiresAt-utc)*1000};
                 }
-                // A missing, expired, unrelated or damaged offline preview
-                // must never grant access or prevent ordinary online proof.
-                catch(Exception){return null;}
             });
         }
         finally{Array.Clear(digest,0,digest.Length);}
@@ -164,9 +186,24 @@ internal sealed class DesktopLicenseGate : IDisposable
     private async Task<bool> CheckOnlineAsync(LicenseOperation op,int epoch)
     {
         LicenseCoordinator current=coordinator;
-        OfflineCheck offline=await CaptureOfflineCheckAsync();
-        if(closed||epoch!=generation||current==null||current!=coordinator)return false;
-        Task<bool> call=current.VerifyAsync(op);
+        if(current==null)return false;
+        offlineAdmission=null;
+        OfflineCheck offline;
+        try{offline=await CaptureOfflineCheckAsync();}
+        catch(Exception)
+        {
+            if(!closed&&epoch==generation&&current==coordinator)
+            {
+                current.NetworkChanged(false);current.NetworkChanged(true);
+                localMessage="无法安全读取或写入本地离线授权记录，已暂停复核。";
+                renewal.Reset();
+            }
+            return false;
+        }
+        Task<bool> call=closed||epoch!=generation||current!=coordinator?null:
+            current.VerifyAsync(op,offline==null?0:offline.Claims.Revision);
+        if(call==null&&offline!=null)
+            await Task.Run(delegate{offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Cancelled);});
 #if CHEZHI_LICENSE_UI_TEST
         // Test-only UI-thread boundary after native dispatch and before
         // consuming the result. The native task may already have completed.
@@ -177,23 +214,32 @@ internal sealed class DesktopLicenseGate : IDisposable
         localMessage=null;
         AuthorizationPhase phase=current.Phase;
         renewal.Record(phase,clock.ElapsedMilliseconds);
-        if(call!=null&&phase==AuthorizationPhase.Denied&&offline!=null)
+        if(call!=null&&offline!=null)
         {
+            LicenseStatus outcome=ok?LicenseStatus.Ok:
+                phase==AuthorizationPhase.Denied?LicenseStatus.Denied:
+                phase==AuthorizationPhase.NetworkUnavailable?LicenseStatus.Unavailable:
+                phase==AuthorizationPhase.RetryLater?LicenseStatus.RetryLater:LicenseStatus.InternalFailure;
             try
             {
                 // The exact-grant snapshot prevents a late denial from
                 // overwriting a replacement authorization.
-                bool recorded=await Task.Run(delegate{return offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Denied);});
-                if(!closed&&epoch==generation&&current==coordinator&&!recorded)
-                    localMessage="授权请求被拒绝；本地授权记录已变更，未写入旧结果。";
+                bool recorded=await Task.Run(delegate{return offline.Store.RecordOnlineOutcome(offline.Checkpoint,outcome);});
+                if(!closed&&epoch==generation&&current==coordinator)
+                {
+                    if(!recorded&&outcome==LicenseStatus.Denied)
+                        localMessage="授权请求被拒绝；本地授权记录已变更，未写入旧结果。";
+                    if(recorded&&(outcome==LicenseStatus.Unavailable||outcome==LicenseStatus.RetryLater))
+                        offlineAdmission=offline;
+                }
             }
             catch(Exception)
             {
-                if(!closed&&epoch==generation&&current==coordinator)
+                if(!closed&&epoch==generation&&current==coordinator&&outcome==LicenseStatus.Denied)
                     localMessage="授权请求被拒绝，但本地拒绝记录写入失败。请重新检查授权。";
             }
         }
-        if(closed||epoch!=generation||current!=coordinator||!ok||!Allowed)return false;
+        if(closed||epoch!=generation||current!=coordinator||!Allowed)return false;
         activated=true;localMessage=null;
         await SaveAfterSuccessAsync(epoch);
         return !closed&&epoch==generation&&Allowed;
@@ -255,6 +301,8 @@ internal sealed class DesktopLicenseGate : IDisposable
         try
         {
             if(replace&&!interactive)return false;
+            if(!replace&&offlineAdmission!=null&&!renewal.Due(clock.ElapsedMilliseconds)&&OfflineAllowed())
+                return true;
             if(coordinator==null&&!replace)
             {
                 try{await LoadSavedAsync(epoch);}
@@ -304,8 +352,8 @@ internal sealed class DesktopLicenseGate : IDisposable
         catch(Exception){return false;}
         finally{busy=false;}
     }
-    // This candidate supports transferring and checking the files only. The
-    // result must not set Allowed, alter an online grant, or launch a core.
+    // Import records a signed grant. Admission separately correlates it with
+    // the user's card through the normal verification entrypoint.
     internal async Task<bool> ManageOfflineAsync(IWin32Window owner,int action)
     {
         if(closed||busy)return false;
@@ -372,18 +420,19 @@ internal sealed class DesktopLicenseGate : IDisposable
                 }
             });
             if(closed||epoch!=generation)return false;
+            if(action==1&&claims!=null)offlineAdmission=null;
             string message=action==0?"申请已导出。把文件交给授权管理员；它不含你的卡密。新申请会替换旧的待处理申请。":
                 claims==null?"还没有已保存的离线授权。":
                 (action==3?"卡密与本地离线授权身份一致，":"")+"离线授权文件已通过此设备的验签，有效期至 "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)
-                    .AddSeconds(claims.ExpiresAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm")+"。此候选版仅验证文件，尚不能用它发起连接。";
-            MessageBox.Show(owner,message,"离线授权预览",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    .AddSeconds(claims.ExpiresAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm")+"。发起连接时需使用对应卡密，校园网仍按原流程认证。";
+            MessageBox.Show(owner,message,"离线授权",MessageBoxButtons.OK,MessageBoxIcon.Information);
             return action==0||claims!=null;
         }
         catch(Exception)
         {
             if(!closed&&epoch==generation)
                 MessageBox.Show(owner,action==3?"卡密与离线授权核对未完成。请核对卡密、设备身份、授权文件及 Windows 时间。原授权未被替换。":"离线授权操作未完成。请检查 SDK 版本、Windows 时间、设备身份和文件；导出时请使用尚不存在的文件名。",
-                    "离线授权预览",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    "离线授权",MessageBoxButtons.OK,MessageBoxIcon.Warning);
             return false;
         }
         finally{if(digest!=null)Array.Clear(digest,0,digest.Length);busy=false;}
@@ -402,17 +451,20 @@ internal sealed class DesktopLicenseGate : IDisposable
         {
             if(closed)return "授权已关闭。";
             if(busy)return "授权操作正在进行，请稍后。";
+            if(OfflineAllowed())
+                return coordinator.Phase==AuthorizationPhase.RetryLater?
+                    "离线授权有效；在线授权服务繁忙。":"离线授权有效；等待在线授权复核。";
             if(coordinator==null)return localMessage??"未完成授权，请核对卡密、设备身份及可信配置。";
             // A prior card-save warning must never hide expiry or denial.
             switch(coordinator.Phase)
             {
                 case AuthorizationPhase.Authorized:return localMessage??"当前授权验证通过。";
-                case AuthorizationPhase.NetworkUnavailable:return "授权服务暂时不可达，请先通过官方客户端或热点联网后重试。";
+                case AuthorizationPhase.NetworkUnavailable:return "授权服务暂时不可达，当前没有可用的离线授权。";
                 case AuthorizationPhase.RetryLater:return "授权服务繁忙，请稍后重试。";
                 case AuthorizationPhase.Denied:return localMessage??"授权请求被拒绝，请核对卡密与设备绑定。";
                 case AuthorizationPhase.SecurityError:return "授权响应未通过安全校验。";
                 case AuthorizationPhase.Expired:return "当前授权已到期，需要重新在线验证。";
-                default:return "尚未取得有效在线授权，请重试。";
+                default:return localMessage??"尚未取得有效在线授权，请重试。";
             }
         }
     }

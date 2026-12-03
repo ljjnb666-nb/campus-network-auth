@@ -288,6 +288,104 @@ internal static class DesktopLicenseOnlineSmoke
         finally{Cleanup(raceId);}
         Console.WriteLine("PASS enrollment fault stages 1/2, corrupt DPAPI record, missing/replaced key, concurrent enrollment; blocked desktop recovery paths");
     }
+    private static async Task CheckOfflineRecovery(Form owner,Guid id,string directory)
+    {
+        string mode=Path.Combine(directory,"offline-mode");
+        string request=Path.Combine(directory,"offline-request.hex");
+        string grant=Path.Combine(directory,"offline-grant.czlicense");
+        string firstGrant=Path.Combine(directory,"offline-first.czlicense");
+        var sdk=new NativeLicenseClient(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"chezhi_license_sdk.dll"),
+            CandidateTrust.DllHash,CandidateTrust.Origin,CandidateTrust.Scope,CandidateTrust.SigningKey,CandidateTrust.CA);
+        using(var key=DeviceEnrollment.Fixture(id).OpenExisting())
+        {
+            var store=OfflineLicenseStore.Fixture(id,key.Fingerprint,CandidateTrust.Scope);
+            try
+            {
+                byte[] card;
+                Check(LicenseCardInput.TryNormalize(FixtureCard,out card),"fixture card format");
+                try{LicenseCardStore.Fixture(id).Save(card,key.Fingerprint,CandidateTrust.Scope);}
+                finally{Array.Clear(card,0,card.Length);}
+                store.Export(sdk,key,request);
+                File.WriteAllText(mode,"issue");
+                using(var gate=new DesktopLicenseGate(id))
+                    Check(await gate.VerifyAsync(owner,false),"bound device could not request fixture grant");
+                File.Copy(grant,firstGrant);
+                Check(store.Import(sdk,key,grant).Revision==7,"signed offline import");
+                File.WriteAllText(mode,"unavailable");
+                using(var gate=new DesktopLicenseGate(id))
+                    Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"offline software admission failed");
+                using(var gate=new DesktopLicenseGate(id))
+                {
+                    Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"reopened offline admission failed");
+                    byte[] trustedCA=CandidateTrust.CA;
+                    try
+                    {
+                        CandidateTrust.CA=null;
+                        using(var badTls=new DesktopLicenseGate(id))
+                            Check(!await badTls.VerifyAsync(owner,false)&&!badTls.Allowed&&
+                                badTls.Message.Contains("安全校验"),"TLS trust failure enabled offline admission");
+                        Check(!gate.Allowed,"an unresolved attempt in another gate retained cached offline admission");
+                    }
+                    finally{CandidateTrust.CA=trustedCA;}
+                    File.Delete(mode);
+                    await Task.Delay(5100);
+                    gate.FixtureRenewDue();
+                    Check(await gate.RenewIfDueAsync()&&gate.Allowed&&gate.Message.Contains("当前授权验证通过"),
+                        "online recovery did not replace offline authorization");
+                    File.Delete(request);
+                    store.Export(sdk,key,request);
+                    File.WriteAllText(mode,"issue");
+                    Check(await gate.VerifyAsync(owner,false),"same-revision fixture issuance failed");
+                    File.WriteAllText(mode,"denied");
+                    Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed,"online denial retained software admission");
+                }
+                File.WriteAllText(mode,"unavailable");
+                using(var gate=new DesktopLicenseGate(id))
+                    Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed,"reopened gate ignored online denial");
+                foreach(string rejected in new[]{firstGrant,grant})
+                {
+                    bool denied=false;
+                    try{store.Import(sdk,key,rejected);}
+                    catch(InvalidDataException){denied=true;}
+                    Check(denied,"old or same-revision offline grant was accepted");
+                }
+                File.WriteAllText(mode,"issue-other");
+                using(var gate=new DesktopLicenseGate(id))
+                    Check(await gate.VerifyAsync(owner,false),"could not request the other fixture card");
+                Check(store.Import(sdk,key,grant).Revision==7,"prior denial affected a different card");
+                File.WriteAllText(mode,"unavailable");
+                using(var gate=new DesktopLicenseGate(id))
+                {
+                    Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed,"offline grant authorized the wrong saved card");
+                    gate.FixtureCard="AAAAA-AAAAA-AAAAA-AAAAA-AAAAA";
+                    Check(await gate.VerifyAsync(owner,true,true)&&gate.Allowed,"other card lost offline admission");
+                }
+                File.Delete(request);
+                store.Export(sdk,key,request);
+                File.WriteAllText(mode,"issue");
+                using(var gate=new DesktopLicenseGate(id))
+                    Check(await gate.VerifyAsync(owner,false),"could not request the original fixture card again");
+                bool archivedDenial=false;
+                try{store.Import(sdk,key,grant);}
+                catch(InvalidDataException){archivedDenial=true;}
+                Check(archivedDenial,"switching cards lost the earlier denial");
+                File.WriteAllText(mode,"replace");
+                using(var gate=new DesktopLicenseGate(id))
+                    Check(await gate.VerifyAsync(owner,false),"could not request a newer fixture grant");
+                Check(store.Import(sdk,key,grant).Revision==8,"newer signed grant did not recover local state");
+                File.WriteAllText(mode,"unavailable");
+                using(var gate=new DesktopLicenseGate(id))
+                    Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"newer grant did not recover offline admission");
+            }
+            finally
+            {
+                File.Delete(mode);
+                Registry.CurrentUser.DeleteSubKey(store.FixturePath,false);
+            }
+        }
+        Console.WriteLine("PASS real desktop gate: signed offline import, reopen, online recovery, durable denial and higher-revision recovery");
+    }
+
     private static void Cleanup(Guid id)
     {
         var e=DeviceEnrollment.Fixture(id);
@@ -322,7 +420,15 @@ internal static class DesktopLicenseOnlineSmoke
             using(var owner=new Form{Text="Disposable licensing integration fixture",Width=500,Height=340})
             {
                 owner.Shown+=async delegate{
-                    try{await Run(owner,id);await RunLifecycle(owner,id);await RunEnrollmentFaults(owner);await Program.CheckOnlineMainWindowFixture(id,FixtureCard);result=0;}
+                    try
+                    {
+                        await Run(owner,id);
+                        await RunLifecycle(owner,id);
+                        await RunEnrollmentFaults(owner);
+                        await Program.CheckOnlineMainWindowFixture(id,FixtureCard);
+                        await CheckOfflineRecovery(owner,id,Path.GetDirectoryName(Path.GetFullPath(args[0])));
+                        result=0;
+                    }
                     catch(Exception ex){Console.Error.WriteLine(ex.GetType().Name+": "+ex.Message);}
                     finally{owner.Close();}
                 };
