@@ -291,3 +291,20 @@ securely bind the online revalidation to the same license (the offline file
 has no card secret), implement bounded bootstrap admission and persisted
 denial handling, and pass full authorized-campus and production migration
 tests. Do not enable the isolated server development flag in production.
+
+## M12.2 same-license revalidation bridge
+
+The native SDK checkout pins, candidate manifest and verbatim managed
+bridge now target server PR #18 commit
+`5b9796393c268b4d4b8136fcf2400b30a940fe07` (upstream CI run
+47115891486). The four other vendored SDK files match that revision
+byte-for-byte. Desktop CI must independently rebuild and exercise the
+pinned SDK; upstream success alone is not desktop acceptance.
+
+The offline DPAPI store exposes a local same-license verification method
+using a caller-provided V2 card digest. The method holds the existing
+cross-process lease, persists the time high-water mark before checking,
+and neither persists the digest nor changes the saved grant on mismatch.
+It is exercised with the synthetic CNG fixture only; production card
+normalization/digest acquisition and the runtime revalidation workflow
+remain to be integrated. The live online admission gate is unchanged.
