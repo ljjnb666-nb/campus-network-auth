@@ -240,7 +240,7 @@ try {
                 (Join-Path $PSScriptRoot 'CredentialStoreUpgradeProbe.cs'),
                 (Join-Path $repo 'CredentialStore.cs'))
             $args += @('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs',
-                'LicenseCoordinator.cs','DesktopLicenseGate.cs','LicenseCardStore.cs','LicenseRenewalSchedule.cs','LicenseCardInput.cs') |
+                'LicenseCoordinator.cs','DesktopLicenseGate.cs','LicenseCardStore.cs','LicenseRenewalSchedule.cs','LicenseCardInput.cs','OfflineLicenseStore.cs') |
                 ForEach-Object { Join-Path $repo ('licensing/'+$_) }
             Copy-Item -LiteralPath $sdkDll -Destination $build
         }
