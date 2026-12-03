@@ -72,6 +72,25 @@ internal static class DesktopOfflineTransferSmoke
                     byte[] differentScope=(byte[])scope.Clone();differentScope[0]^=1;
                     var foreign=OfflineLicenseStore.Fixture(slot,fp,differentScope);
                     Reject(delegate{foreign.VerifyStored(trusted,key);},"foreign scope opened DPAPI record");
+                    // Simulate a later observation with a failed signature verification.
+                    // Reopen the store to prove that the checkpoint survives restart.
+                    long future=(DateTime.UtcNow.Ticks-621355968000000000L)/TimeSpan.TicksPerSecond+600;
+                    reopened.FixtureUnixNow=future;
+                    byte[] wrongTrust=File.ReadAllBytes(Path.Combine(dir,"trust.bin"));
+                    wrongTrust[0]^=1;
+                    var untrusted=new NativeLicenseClient(dll,digest,"https://offline-fixture.invalid",scope,wrongTrust);
+                    bool signatureRejected=false;
+                    try{reopened.VerifyStored(untrusted,key);}
+                    catch(InvalidDataException){signatureRejected=true;}
+                    Require(signatureRejected,"wrong signing key accepted");
+                    var afterFailure=OfflineLicenseStore.Fixture(slot,fp,scope);
+                    afterFailure.FixtureUnixNow=future-1;
+                    bool rollbackRejected=false;
+                    try{afterFailure.VerifyStored(trusted,key);}
+                    catch(InvalidOperationException e){rollbackRejected=e.Message=="Windows time moved backwards.";}
+                    Require(rollbackRejected,"failed verification lost persistent time checkpoint");
+                    afterFailure.FixtureUnixNow=future;
+                    Require(afterFailure.VerifyStored(trusted,key).Revision==2,"failed verification changed grant");
                 }
             }
             Console.WriteLine("DESKTOP_OFFLINE_TRANSFER_"+mode.ToUpperInvariant()+"_PASS");
