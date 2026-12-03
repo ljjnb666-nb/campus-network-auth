@@ -17,6 +17,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private int generation;
     private string localMessage;
     private byte[] pendingCard,pendingFingerprint;
+    private byte[] revalidationDigest,revalidationFingerprint;
     private readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
     private readonly LicenseRenewalSchedule renewal=new LicenseRenewalSchedule();
 #if CHEZHI_LICENSE_UI_TEST
@@ -78,7 +79,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private void Reset()
     {
         if(coordinator!=null){coordinator.Dispose();coordinator=null;}
-        activated=false;renewal.Reset();ClearPendingSave();
+        activated=false;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
     }
     private void ClearPendingSave()
     {
@@ -102,9 +103,65 @@ internal sealed class DesktopLicenseGate : IDisposable
         }
         finally{Array.Clear(copy,0,copy.Length);}
     }
+    private void ClearRevalidationContext()
+    {
+        if(revalidationDigest!=null)Array.Clear(revalidationDigest,0,revalidationDigest.Length);
+        revalidationDigest=null;revalidationFingerprint=null;
+    }
+    private void SetRevalidationContext(byte[] card,byte[] fingerprint)
+    {
+        ClearRevalidationContext();
+        // The digest is only an in-memory correlation hint. It never grants access.
+        byte[] digest;
+        if(LicenseCardInput.TryDigest(Encoding.ASCII.GetString(card),out digest))
+        {
+            revalidationDigest=digest;
+            revalidationFingerprint=(byte[])fingerprint.Clone();
+        }
+    }
+    private sealed class OfflineCheck
+    {
+        internal OfflineLicenseStore Store;
+        internal OfflineLicenseStore.RevalidationCheckpoint Checkpoint;
+    }
+    private async Task<OfflineCheck> CaptureOfflineCheckAsync()
+    {
+        if(revalidationDigest==null||revalidationFingerprint==null)return null;
+        byte[] digest=(byte[])revalidationDigest.Clone(),fp=(byte[])revalidationFingerprint.Clone();
+        try
+        {
+            return await Task.Run(delegate{
+                try
+                {
+                    using(var key=Enrollment().OpenExisting())
+                    {
+                        byte[] actual=key.Fingerprint;
+                        int mismatch=0;
+                        for(int i=0;i<32;i++)mismatch|=actual[i]^fp[i];
+                        if(mismatch!=0)return null;
+#if CHEZHI_LICENSE_UI_TEST
+                        var store=OfflineLicenseStore.Fixture(fixture,actual,CandidateTrust.Scope);
+#else
+                        var store=new OfflineLicenseStore(actual,CandidateTrust.Scope);
+#endif
+                        OfflineLicenseStore.RevalidationCheckpoint checkpoint;
+                        if(store.BeginRevalidation(CreateClient(),key,digest,out checkpoint)==null||checkpoint==null)return null;
+                        return new OfflineCheck{Store=store,Checkpoint=checkpoint};
+                    }
+                }
+                // A missing, expired, unrelated or damaged offline preview
+                // must never grant access or prevent ordinary online proof.
+                catch(Exception){return null;}
+            });
+        }
+        finally{Array.Clear(digest,0,digest.Length);}
+    }
     private async Task<bool> CheckOnlineAsync(LicenseOperation op,int epoch)
     {
-        Task<bool> call=coordinator.VerifyAsync(op);
+        LicenseCoordinator current=coordinator;
+        OfflineCheck offline=await CaptureOfflineCheckAsync();
+        if(closed||epoch!=generation||current==null||current!=coordinator)return false;
+        Task<bool> call=current.VerifyAsync(op);
 #if CHEZHI_LICENSE_UI_TEST
         // Test-only UI-thread boundary after native dispatch and before
         // consuming the result. The native task may already have completed.
@@ -113,8 +170,25 @@ internal sealed class DesktopLicenseGate : IDisposable
         bool ok=call!=null&&await call;
         if(closed||epoch!=generation)return false;
         localMessage=null;
-        renewal.Record(coordinator.Phase,clock.ElapsedMilliseconds);
-        if(!ok||!Allowed)return false;
+        AuthorizationPhase phase=current.Phase;
+        renewal.Record(phase,clock.ElapsedMilliseconds);
+        if(call!=null&&phase==AuthorizationPhase.Denied&&offline!=null)
+        {
+            try
+            {
+                // The exact-grant snapshot prevents a late denial from
+                // overwriting a replacement authorization.
+                bool recorded=await Task.Run(delegate{return offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Denied);});
+                if(!closed&&epoch==generation&&current==coordinator&&!recorded)
+                    localMessage="授权请求被拒绝；本地授权记录已变更，未写入旧结果。";
+            }
+            catch(Exception)
+            {
+                if(!closed&&epoch==generation&&current==coordinator)
+                    localMessage="授权请求被拒绝，但本地拒绝记录写入失败。请重新检查授权。";
+            }
+        }
+        if(closed||epoch!=generation||current!=coordinator||!ok||!Allowed)return false;
         activated=true;localMessage=null;
         await SaveAfterSuccessAsync(epoch);
         return !closed&&epoch==generation&&Allowed;
@@ -157,6 +231,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         {
             if(closed||epoch!=generation||saved.Card==null)return false;
             coordinator=new LicenseCoordinator(CreateClient(),saved.Key,saved.Card);
+            SetRevalidationContext(saved.Card,saved.Key.Fingerprint);
             saved.Key=null;activated=true;
             return true;
         }
@@ -210,6 +285,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                         byte[] fingerprint=key.Fingerprint;
                         try{coordinator=new LicenseCoordinator(sdk,key,card);}
                         catch{key.Dispose();throw;}
+                        SetRevalidationContext(card,fingerprint);
                         if(remember){pendingCard=(byte[])card.Clone();pendingFingerprint=fingerprint;}
                         return await CheckOnlineAsync(LicenseOperation.Activate,epoch);
                     }
@@ -326,7 +402,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 case AuthorizationPhase.Authorized:return localMessage??"当前授权验证通过。";
                 case AuthorizationPhase.NetworkUnavailable:return "授权服务暂时不可达，请先通过官方客户端或热点联网后重试。";
                 case AuthorizationPhase.RetryLater:return "授权服务繁忙，请稍后重试。";
-                case AuthorizationPhase.Denied:return "授权请求被拒绝，请核对卡密与设备绑定。";
+                case AuthorizationPhase.Denied:return localMessage??"授权请求被拒绝，请核对卡密与设备绑定。";
                 case AuthorizationPhase.SecurityError:return "授权响应未通过安全校验。";
                 case AuthorizationPhase.Expired:return "当前授权已到期，需要重新在线验证。";
                 default:return "尚未取得有效在线授权，请重试。";
