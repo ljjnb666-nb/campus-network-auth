@@ -71,15 +71,20 @@ try {
         go run ./cmd/audit-bundle $setups[0].FullName $packages[0].FullName $version
         if ($LASTEXITCODE -ne 0) { throw 'Setup and full package verification failed.' }
     } finally { Pop-Location }
+    $packagedFiles = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $zip = [IO.Compression.ZipFile]::OpenRead($packages[0].FullName)
     try {
-        foreach ($name in $files.Keys) {
-            $entries = @($zip.Entries | Where-Object { $_.Name -ceq $name })
-            if ($entries.Count -ne 1) { throw "Missing or duplicate package entry: $name" }
-            $stream = $entries[0].Open()
+        foreach ($entry in $zip.Entries) {
+            if (!$entry.Name -or $entry.FullName -cnotlike 'lib/app/*') { continue }
+            $stream = $entry.Open()
             try { $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
             finally { $stream.Dispose() }
-            if ($actual -ne $files[$name]) { throw "Package entry digest mismatch: $name" }
+            $packagedFiles.Add($entry.FullName, $actual)
+        }
+        foreach ($name in $files.Keys) {
+            $path = "lib/app/$name"
+            if (!$packagedFiles.ContainsKey($path)) { throw "Missing required package entry: $path" }
+            if ($packagedFiles[$path] -ne $files[$name]) { throw "Package entry digest mismatch: $path" }
         }
     } finally { $zip.Dispose() }
     $null = New-Item -ItemType Directory -Path $destination
@@ -97,6 +102,7 @@ try {
             velopackCliSha256 = $vpkDigest
             packagedFileSha256 = $files
         }
+        installedFileSha256 = $packagedFiles
         files = @(Get-ChildItem -LiteralPath $destination -File | ForEach-Object {
             [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
         })

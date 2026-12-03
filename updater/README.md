@@ -33,7 +33,7 @@
 
 后续安装器必须在独立 Windows 测试帐户或虚拟机完成。先验证签名和更新材料，再在应用显式同意且无认证会话时通过正常退出路径关闭托盘、主程序和己方子进程。用已有权限隔离机制启动固定安装流程。记录当前版本恢复点，等待可验证的健康回执，否则恢复旧版。升级及回滚不得搬动 DPAPI 数据、设备密钥或授权保存目录。安装器事务、真实授权数据兼容、UI 启动检查、强更、灰度、发布审批、遥测和 M12 尚待验收。
 
-构建启用安装的许可客户端后，用 `updater/Pack-WindowsCandidate.ps1` 生成全量包和 Setup。输入是候选目录、Velopack 1.2.161 CLI 的原始 nupkg、已独立核验的 .NET 10 x64 运行时及其 `dotnet.exe` SHA256，以及尚不存在的输出目录。脚本使用构建环境中的 Go 核对 Setup 内嵌全量包与单独输出的全量包一致，并核对候选清单、固定依赖、包内摘要及安装身份 `CheZhiCampus / CheZhi-LicensedCandidate.exe / win-x64`，输出 `package-manifest.json`，包含候选文件、Velopack CLI 和 .NET 启动程序的输入摘要。托管验收从已校验的 .NET ZIP 解压后记录启动程序摘要，并在打包阶段沿用。完整 .NET 运行时仍需通过独立可信归档核验。交付分发前对 Setup 完成独立 Authenticode 签名并以签名后的文件重新计算摘要，再走服务端发布审批。
+构建启用安装的许可客户端后，用 `updater/Pack-WindowsCandidate.ps1` 生成全量包和 Setup。输入是候选目录、Velopack 1.2.161 CLI 的原始 nupkg、已独立核验的 .NET 10 x64 运行时及其 `dotnet.exe` SHA256，以及尚不存在的输出目录。脚本使用构建环境中的 Go 核对 Setup 内嵌全量包与单独输出的全量包一致，并核对候选清单、固定依赖、包内摘要及安装身份 `CheZhiCampus / CheZhi-LicensedCandidate.exe / win-x64`，输出 `package-manifest.json`，包含候选文件、Velopack CLI 和 .NET 启动程序的输入摘要。托管验收从已校验的 .NET ZIP 解压后记录启动程序摘要，并在打包阶段沿用。完整 .NET 运行时仍需通过独立可信归档核验。清单的 installedFileSha256 记录 ZIP 内所有 lib/app 文件的完整路径和摘要，包括 Velopack 生成的载荷；授权 SDK 等要求出现在安装目录根部。交付分发前对 Setup 完成独立 Authenticode 签名并以签名后的文件重新计算摘要，再走服务端发布审批。
 
 ## M10-B.2 分发候选
 

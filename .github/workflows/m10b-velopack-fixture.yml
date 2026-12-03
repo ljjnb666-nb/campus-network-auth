@@ -155,6 +155,10 @@ jobs:
               $packageRecord.inputs.velopackCliSha256 -cne '2b56ce117f803fc70c103cb423bd040e395e40370f6ff6e10818e9ff9c26a323') {
             throw 'Packaging input digest evidence mismatch'
           }
+          if ($packageRecord.installedFileSha256.'lib/app/chezhi_license_sdk.dll' -ne (Get-FileHash -LiteralPath $sdk).Hash -or
+              $packageRecord.installedFileSha256.'lib/app/Squirrel.exe' -notmatch '\A[A-F0-9]{64}\z') {
+            throw 'Installed payload digest evidence missing'
+          }
           $wrong = "$env:RUNNER_TEMP/incorrect-full.nupkg"
           [IO.File]::WriteAllText($wrong, 'deliberately different')
           Push-Location updater
