@@ -2094,6 +2094,11 @@ internal static class Program
                 ShowFromTray();
                 MessageBox.Show(this, licenseGate.Message, "软件授权", MessageBoxButtons.OK, MessageBoxIcon.Information);
             });
+            var offlineLicense = new ToolStripMenuItem("离线授权（预览）");
+            offlineLicense.DropDownItems.Add("导出离线申请", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(0); });
+            offlineLicense.DropDownItems.Add("导入离线授权", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(1); });
+            offlineLicense.DropDownItems.Add("检查已保存的离线授权", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(2); });
+            trayMenu.Items.Add(offlineLicense);
             trayLicenseReplace = trayMenu.Items.Add("更换授权卡密", null, async delegate {
                 ShowFromTray(); await ManageLicenseAsync(false);
             });
@@ -3925,6 +3930,19 @@ internal static class Program
                 !retryTimer.Enabled && !stopping && activeTask == null &&
                 (running == null || Object.ReferenceEquals(running, completedProcess)) &&
                 !licenseGate.Busy;
+        }
+
+        private async Task ManageOfflineLicenseAsync(int action)
+        {
+            if (licenseManagementPending || !LicenseManagementContextValid()) return;
+            licenseManagementPending = true;
+            RefreshOperationPermissions();
+            try { await licenseGate.ManageOfflineAsync(this, action); }
+            finally
+            {
+                licenseManagementPending = false;
+                RefreshOperationPermissions();
+            }
         }
 
         private async Task ManageLicenseAsync(bool forget)

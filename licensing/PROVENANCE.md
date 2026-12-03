@@ -266,3 +266,28 @@ production trust, permission scope, signing, dependency evidence and
 authorized environment acceptance. P5 standalone licensing service
 capacity and recovery work can proceed independently of the client
 privilege blocker.
+
+## M12.2 desktop offline transfer preview
+
+Vendored bridge and candidate/fixture SDK pin move together to
+`f96f896bec4119a91c50a8f27577dcb9893aa90b` from server draft PR #18.
+The four unchanged SDK source files still match that checkout exactly.
+The old online ABI, online gate, updater permission requirements and all
+privileged prepare/restore boundaries are unchanged.
+
+The licensed candidate can export an ASCII-hex `.czrequest` (copy its
+contents into the isolated owner preview), import the corresponding binary
+`.czlicense`, and recheck a stored grant after process restart. Import
+checks the pending nonce, signed deployment/device/expiry and existing
+license ID and revision. Separate user/device/scope DPAPI state preserves
+the active record when a modified grant is rejected and consumes the nonce
+on successful import. Full-profile rollback and hostile same-user/admin
+access are outside the guarantees. Clock rollback below the last stored
+observation fails closed; expiration is checked by the pinned SDK.
+
+`Allowed` still requires a live online grant. A validated offline file
+does not admit launch/prepare and is not a release feature. Remaining:
+securely bind the online revalidation to the same license (the offline file
+has no card secret), implement bounded bootstrap admission and persisted
+denial handling, and pass full authorized-campus and production migration
+tests. Do not enable the isolated server development flag in production.

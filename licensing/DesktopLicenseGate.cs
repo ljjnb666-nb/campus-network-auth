@@ -8,7 +8,7 @@ using System.Windows.Forms;
 using Chezhi.Licensing;
 
 // All entrypoints are called on the WinForms thread; worker completion
-// resumes there. No automatic enrollment, offline grant or destructive
+// resumes there. No automatic enrollment, offline admission or destructive
 // recovery. A card is persisted only after successful online validation.
 internal sealed class DesktopLicenseGate : IDisposable
 {
@@ -219,6 +219,76 @@ internal sealed class DesktopLicenseGate : IDisposable
             return await CheckOnlineAsync(activated?LicenseOperation.Validate:LicenseOperation.Activate,epoch);
         }
         catch(Exception){return false;}
+        finally{busy=false;}
+    }
+    // This candidate supports transferring and checking the files only. The
+    // result must not set Allowed, alter an online grant, or launch a core.
+    internal async Task<bool> ManageOfflineAsync(IWin32Window owner,int action)
+    {
+        if(closed||busy)return false;
+        busy=true;int epoch=generation;
+        try
+        {
+            string path=null;
+            bool enroll=false,tpm=false;
+            if(action==0)
+            {
+                using(var picker=new SaveFileDialog{Filter="离线授权申请 (*.czrequest)|*.czrequest",
+                    DefaultExt="czrequest",AddExtension=true,OverwritePrompt=false,FileName="chezhi.czrequest"})
+                {
+                    if(picker.ShowDialog(owner)!=DialogResult.OK||closed||epoch!=generation)return false;
+                    path=picker.FileName;
+                }
+                var select=MessageBox.Show(owner,"已有设备身份请选择「否」。只有首次使用才选择「是」登记设备。",
+                    "导出离线授权申请",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2);
+                if(select==DialogResult.Cancel||closed||epoch!=generation)return false;
+                enroll=select==DialogResult.Yes;
+                if(enroll)
+                {
+                    var policy=MessageBox.Show(owner,"是否要求 TPM 硬件保护？选「是」时不可用就停止，不自动降级。",
+                        "首次设备登记",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button1);
+                    if(policy==DialogResult.Cancel||closed||epoch!=generation)return false;
+                    tpm=policy==DialogResult.Yes;
+                }
+            }
+            else if(action==1)
+            {
+                using(var picker=new OpenFileDialog{Filter="离线授权文件 (*.czlicense)|*.czlicense",CheckFileExists=true})
+                {
+                    if(picker.ShowDialog(owner)!=DialogResult.OK||closed||epoch!=generation)return false;
+                    path=picker.FileName;
+                }
+            }
+            else if(action!=2)return false;
+            // The saved state belongs only to the current Windows user/device/trust scope.
+            LicenseMetadata claims=await Task.Run(delegate{
+                var sdk=CreateClient();
+                using(var key=enroll?Enrollment().EnrollFirst(tpm?DeviceKeyPolicy.TpmRequired:DeviceKeyPolicy.Software):Enrollment().OpenExisting())
+                {
+#if CHEZHI_LICENSE_UI_TEST
+                    var store=OfflineLicenseStore.Fixture(fixture,key.Fingerprint,CandidateTrust.Scope);
+#else
+                    var store=new OfflineLicenseStore(key.Fingerprint,CandidateTrust.Scope);
+#endif
+                    if(action==0){store.Export(sdk,key,path);return null;}
+                    return action==1?store.Import(sdk,key,path):store.VerifyStored(sdk,key);
+                }
+            });
+            if(closed||epoch!=generation)return false;
+            string message=action==0?"申请已导出。把文件交给授权管理员；它不含你的卡密。新申请会替换旧的待处理申请。":
+                claims==null?"还没有已保存的离线授权。":
+                "离线授权文件已通过此设备的验签，有效期至 "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)
+                    .AddSeconds(claims.ExpiresAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm")+"。此候选版仅验证文件，尚不能用它发起连接。";
+            MessageBox.Show(owner,message,"离线授权预览",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            return action==0||claims!=null;
+        }
+        catch(Exception)
+        {
+            if(!closed&&epoch==generation)
+                MessageBox.Show(owner,"离线授权操作未完成。请检查 SDK 版本、Windows 时间、设备身份和文件；导出时请使用尚不存在的文件名。",
+                    "离线授权预览",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            return false;
+        }
         finally{busy=false;}
     }
     internal async Task<bool> ForgetAsync()

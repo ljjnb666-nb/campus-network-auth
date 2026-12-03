@@ -1,0 +1,82 @@
+// Hosted fixture: actual CNG, Ed25519/Go DLL and CurrentUser DPAPI. No service or access changes.
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using Chezhi.Licensing;
+using Microsoft.Win32;
+
+internal static class DesktopOfflineTransferSmoke
+{
+    private static void Require(bool ok,string name){if(!ok)throw new Exception(name);}
+    private static void Reject(Action action,string label)
+    {
+        try{action();}catch(InvalidOperationException){return;}catch(InvalidDataException){return;}catch(IOException){return;}
+        catch(CryptographicException){return;}throw new Exception(label);
+    }
+    private static int Main(string[] args)
+    {
+        try
+        {
+            Require(args.Length==3,"arguments");
+            string mode=args[0],dir=args[1],dll=args[2];
+            byte[] scope=new byte[32],digest;scope[0]=1;
+            using(var sha=SHA256.Create())using(var input=File.OpenRead(dll))digest=sha.ComputeHash(input);
+            string request=Path.Combine(dir,"request.czrequest"),grant=Path.Combine(dir,"grant.bin"),
+                slotFile=Path.Combine(dir,"slot.bin"),fpFile=Path.Combine(dir,"fingerprint.bin");
+            if(mode=="request")
+            {
+                Guid id=Guid.NewGuid();
+                using(var key=WindowsDeviceKey.Enroll(id,DeviceKeyPolicy.Software))
+                {
+                    File.WriteAllBytes(slotFile,id.ToByteArray());File.WriteAllBytes(fpFile,key.Fingerprint);
+                    byte[] placeholder=new byte[32];placeholder[0]=1;
+                    var sdk=new NativeLicenseClient(dll,digest,"https://offline-fixture.invalid",scope,placeholder);
+                    var store=OfflineLicenseStore.Fixture(id,key.Fingerprint,scope);
+                    Require(store.VerifyStored(sdk,key)==null,"empty record");
+                    store.Export(sdk,key,request);
+                    Reject(delegate{store.Export(sdk,key,request);},"export overwrote existing request");
+                    string hex=File.ReadAllText(request);
+                    Require(hex.Length==468,"request format");
+                    byte[] raw=new byte[234];
+                    for(int i=0;i<raw.Length;i++)raw[i]=Convert.ToByte(hex.Substring(i*2,2),16);
+                    File.WriteAllBytes(Path.Combine(dir,"request.bin"),raw);
+                }
+                return 0;
+            }
+            Guid slot=new Guid(File.ReadAllBytes(slotFile));
+            byte[] fp=File.ReadAllBytes(fpFile);
+            var reopened=OfflineLicenseStore.Fixture(slot,fp,scope);
+            if(mode=="cleanup")
+            {
+                Registry.CurrentUser.DeleteSubKey(reopened.FixturePath,false);
+                using(WindowsDeviceKey.Open(slot,DeviceKeyPolicy.Software,fp)){}
+                using(var key=CngKey.Open("CheZhiTech.License.v1."+slot.ToString("N"),CngProvider.MicrosoftSoftwareKeyStorageProvider))key.Delete();
+                return 0;
+            }
+            var trusted=new NativeLicenseClient(dll,digest,"https://offline-fixture.invalid",scope,File.ReadAllBytes(Path.Combine(dir,"trust.bin")));
+            using(var key=WindowsDeviceKey.Open(slot,DeviceKeyPolicy.Software,fp))
+            {
+                if(mode=="import")
+                {
+                    byte[] changed=File.ReadAllBytes(grant);changed[changed.Length-1]^=1;
+                    string tampered=Path.Combine(dir,"tampered.czlicense");File.WriteAllBytes(tampered,changed);
+                    Reject(delegate{reopened.Import(trusted,key,tampered);},"tampered grant accepted");
+                    Require(reopened.VerifyStored(trusted,key)==null,"tampering wrote state");
+                    Require(reopened.Import(trusted,key,grant).Revision==2,"signed import");
+                    Reject(delegate{reopened.Import(trusted,key,grant);},"consumed nonce accepted twice");
+                }
+                else
+                {
+                    Require(mode=="reopen","unknown mode");
+                    Require(reopened.VerifyStored(trusted,key).Revision==2,"DPAPI restart verification");
+                    byte[] differentScope=(byte[])scope.Clone();differentScope[0]^=1;
+                    var foreign=OfflineLicenseStore.Fixture(slot,fp,differentScope);
+                    Reject(delegate{foreign.VerifyStored(trusted,key);},"foreign scope opened DPAPI record");
+                }
+            }
+            Console.WriteLine("DESKTOP_OFFLINE_TRANSFER_"+mode.ToUpperInvariant()+"_PASS");
+            return 0;
+        }
+        catch(Exception e){Console.Error.WriteLine(e);return 1;}
+    }
+}
