@@ -57,12 +57,12 @@ internal sealed class DesktopLicenseGate : IDisposable
     }
     internal bool Busy {get{return busy;}}
     internal bool Allowed {get{return !closed && coordinator!=null && coordinator.CanStartProtectedOperation;}}
-    internal void Invalidate()
+    internal void Invalidate(bool recheckWhenIdle=false)
     {
         generation++;
         // Status messages from a previous verified context are no longer current.
         localMessage=null;
-        renewal.Invalidate(clock.ElapsedMilliseconds);
+        renewal.Invalidate(clock.ElapsedMilliseconds,recheckWhenIdle);
         if(coordinator!=null){coordinator.NetworkChanged(false);coordinator.NetworkChanged(true);}
     }
     private static NativeLicenseClient CreateClient()
@@ -198,11 +198,12 @@ internal sealed class DesktopLicenseGate : IDisposable
         await SaveAfterSuccessAsync(epoch);
         return !closed&&epoch==generation&&Allowed;
     }
-    // Only the active-session timer calls this. No dialog, enrollment or
+    // The evidence timer calls this for active sessions or scheduled rechecks.
+    // No dialog, enrollment or
     // activation attempt. The state machine, not the timer, grants admission.
-    internal async Task<bool> RenewIfDueAsync()
+    internal async Task<bool> RenewIfDueAsync(bool activeSession=true)
     {
-        if(closed||busy||!activated||coordinator==null||!renewal.Due(clock.ElapsedMilliseconds))return false;
+        if(closed||busy||!activated||coordinator==null||!renewal.Due(clock.ElapsedMilliseconds,activeSession))return false;
         busy=true;localMessage=null;
         int epoch=generation;
         try{await CheckOnlineAsync(LicenseOperation.Renew,epoch);return true;}

@@ -134,8 +134,36 @@ internal static class LicenseRenewalSmoke
         CheckInterruptedVerification();
         schedule.Record(AuthorizationPhase.Authorized,1000);schedule.Reset();
         Check(!schedule.Due(Int64.MaxValue),"reset");
+        CheckIdleRevalidation();
         Console.WriteLine("PASS renewal schedule: bounded intervals, backoff, terminal states and reset");
         return 0;
+    }
+
+    private static void CheckIdleRevalidation()
+    {
+        var schedule=new LicenseRenewalSchedule();
+        schedule.Invalidate(0,true);
+        Check(!schedule.Due(60000,false),"network event armed an unverified context");
+        schedule.Record(AuthorizationPhase.Authorized,0);
+        schedule.Invalidate(1000);
+        Check(!schedule.Due(120000,false),"manual invalidation armed an idle recheck");
+        schedule.Invalidate(2000,true);
+        Check(!schedule.Due(119999,false)&&schedule.Due(120000,false),"idle recheck skipped existing delay");
+        for(long now=120000;now<=240000;now+=60000)
+        {
+            Check(schedule.Due(now,false),"idle retry budget exhausted early");
+            schedule.Record(AuthorizationPhase.RetryLater,now);
+            Check(!schedule.Due(now+59999,false),"idle retry skipped server backoff");
+        }
+        Check(!schedule.Due(300000,false)&&schedule.Due(300000,true),"idle retries continued without a network event");
+        schedule.Invalidate(300000,true);
+        Check(schedule.Due(360000,false),"new network event did not rearm revalidation");
+        schedule.Record(AuthorizationPhase.Authorized,360000);
+        Check(!schedule.Due(480000,false),"idle verification success started periodic polling");
+        schedule.Record(AuthorizationPhase.Denied,480000);
+        schedule.Invalidate(481000,true);
+        Check(!schedule.Due(Int64.MaxValue,false),"network event retried explicit denial");
+        Console.WriteLine("PASS idle revalidation event, bounded retries, rate backoff and terminal denial");
     }
 }
 #endif

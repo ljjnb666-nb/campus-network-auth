@@ -2190,17 +2190,19 @@ internal static class Program
 #if CHEZHI_LICENSED
                 // Existing session remains usable for safe recovery; no
                 // fresh protected operation may bypass the online gate.
-                if (!isSelfTest && !serviceBusy && !connectCheckPending && !stopping &&
-                    !exitRequested && !powerSuspended && activeTask != null &&
-                    running != null && !Object.ReferenceEquals(running, completedProcess))
+                if (!isSelfTest && !licenseManagementPending && !serviceBusy && !connectCheckPending &&
+                    !stopping && !exitRequested && !powerSuspended)
                 {
                     int licenseEpoch = taskGeneration;
                     Process licenseProcess = running;
-                    bool attempted = await licenseGate.RenewIfDueAsync();
+                    bool activeSession = activeTask != null && licenseProcess != null &&
+                        !Object.ReferenceEquals(licenseProcess, completedProcess);
+                    bool attempted = await licenseGate.RenewIfDueAsync(activeSession);
                     if (IsDisposed || Disposing || resourcesDisposed) return;
                     if (attempted && licenseEpoch == taskGeneration && Object.ReferenceEquals(running, licenseProcess) &&
-                        !licenseGate.Allowed && !stopping && !userStopped && !exitRequested && !serviceBusy && !connectCheckPending)
-                        SetStatus(licenseGate.Message + " 当前会话暂不强制中断；新连接需重新验证。", ToneWarn);
+                        !licenseGate.Allowed && !stopping && (!activeSession || !userStopped) &&
+                        !exitRequested && !serviceBusy && !connectCheckPending)
+                        SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), ToneWarn);
                 }
 #endif
                 if (pendingServiceChild != null) await PollTimedOutServiceAsync();
@@ -4427,7 +4429,7 @@ internal static class Program
                     if (IsDisposed || Disposing || resourcesDisposed) return;
                     lastIdleObservation = null;
 #if CHEZHI_LICENSED
-                    licenseGate.Invalidate();
+                    licenseGate.Invalidate(recheckWhenIdle: true);
 #endif
                     InvalidateNetworkEvidence("检测到网络接口变化，当前可达性待重新确认。");
                     // Do not start/restart a core, change a service or revoke an authorized handoff.
@@ -4464,7 +4466,7 @@ internal static class Program
             bool checkIdleEnvironment = false;
             powerSuspended = suspended;
 #if CHEZHI_LICENSED
-            licenseGate.Invalidate();
+            licenseGate.Invalidate(recheckWhenIdle: !suspended);
 #endif
             taskGeneration++; // revoke stale environment checks and post-service continuation
             lastIdleObservation = null;
