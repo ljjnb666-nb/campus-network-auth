@@ -71,6 +71,18 @@ internal static class DesktopOfflineTransferSmoke
                     Require(reopened.Import(trusted,key,grant).Revision==2,"signed import");
                     Reject(delegate{reopened.Import(trusted,key,grant);},"consumed nonce accepted twice");
                 }
+                else if(mode=="denied")
+                {
+                    bool denied=false;
+                    try{reopened.VerifyStored(trusted,key);}
+                    catch(InvalidDataException e){denied=e.Message=="Offline authorization was denied online.";}
+                    Require(denied,"denial did not survive process restart");
+                    byte[] cardHash=new byte[32];cardHash[0]=1;cardHash[31]=1;
+                    denied=false;
+                    try{reopened.VerifyStoredForRevalidation(trusted,key,cardHash);}
+                    catch(InvalidDataException e){denied=e.Message=="Offline authorization was denied online.";}
+                    Require(denied,"same-license verification ignored durable denial");
+                }
                 else
                 {
                     Require(mode=="reopen","unknown mode");
@@ -104,6 +116,16 @@ internal static class DesktopOfflineTransferSmoke
                     Require(rollbackRejected,"failed verification lost persistent time checkpoint");
                     afterFailure.FixtureUnixNow=future;
                     Require(afterFailure.VerifyStored(trusted,key).Revision==2,"failed verification changed grant");
+                    OfflineLicenseStore.RevalidationCheckpoint checkpoint;
+                    Require(afterFailure.BeginRevalidation(trusted,key,cardHash,out checkpoint).Revision==2&&checkpoint!=null,"missing verified checkpoint");
+                    foreach(LicenseStatus transient in new[]{LicenseStatus.Unavailable,LicenseStatus.RetryLater,LicenseStatus.Cancelled,LicenseStatus.InternalFailure,LicenseStatus.UntrustedResponse,LicenseStatus.Ok})
+                        Require(!afterFailure.RecordOnlineOutcome(checkpoint,transient),"non-denial persisted");
+                    Require(afterFailure.VerifyStored(trusted,key).Revision==2,"transient failure invalidated stored grant");
+                    Require(!foreign.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"foreign scope accepted denial checkpoint");
+                    Require(!afterFailure.RecordOnlineOutcome(null,LicenseStatus.Denied),"missing checkpoint accepted");
+                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"explicit denial not persisted");
+                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"denial not idempotent");
+                    Reject(delegate{afterFailure.VerifyStored(trusted,key);},"denied grant still accepted");
                 }
             }
             Console.WriteLine("DESKTOP_OFFLINE_TRANSFER_"+mode.ToUpperInvariant()+"_PASS");
