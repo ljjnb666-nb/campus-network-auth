@@ -165,10 +165,32 @@ func verifyQuarantinedPackage(path string, release updatefeed.Release) error {
 	if err := release.VerifyPackage(locked); err != nil {
 		return err
 	}
-	return publisher(path, release.PublisherSHA256)
+	return verifyReleaseProof(path, release)
 }
 
 var errAuthenticodePublisher = errors.New("Authenticode publisher verification failed")
+
+func verifyReleaseProof(path string, release updatefeed.Release) error {
+	switch updateTrustScope {
+	case "":
+		if release.PackageSignature != "" {
+			return errUntrustedPublisher
+		}
+		return publisher(path, release.PublisherSHA256)
+	case updatefeed.SelfSignedSchema:
+		_, catalogKeys, err := releaseTrust()
+		if err != nil {
+			return err
+		}
+		packageKeys, err := configuredPackageKeys(catalogKeys)
+		if err != nil {
+			return err
+		}
+		return updatefeed.VerifyPackageClaim(channel, release, packageKeys)
+	default:
+		return errors.New("invalid updater build scope")
+	}
+}
 
 func publisher(path, expected string) error {
 	shell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -185,7 +207,17 @@ func publisher(path, expected string) error {
 }
 
 func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
-	body, err := get(client, "/"+channel+"/catalog-envelope.json", 48*1024)
+	return fetchCatalogForScope(client, keys, updatefeed.Schema, channel, checkpoint, floor, now)
+}
+
+func fetchCatalogForScope(client *http.Client, keys []ed25519.PublicKey, scope, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
+	path := "/" + channel + "/catalog-envelope.json"
+	if scope == updatefeed.SelfSignedSchema {
+		path = "/self-signed" + path
+	} else if scope != updatefeed.Schema {
+		return updatefeed.Catalog{}, checkpoint, errors.New("invalid updater build scope")
+	}
+	body, err := get(client, path, 48*1024)
 	if err != nil {
 		return updatefeed.Catalog{}, checkpoint, err
 	}
@@ -196,7 +228,7 @@ func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string,
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return updatefeed.Catalog{}, checkpoint, errors.New("invalid catalog envelope")
 	}
-	catalog, next, err := updatefeed.Accept(envelope.Catalog, envelope.Signature, keys, channel, checkpoint, now)
+	catalog, next, err := updatefeed.AcceptForSchema(envelope.Catalog, envelope.Signature, keys, scope, channel, checkpoint, now)
 	if err != nil {
 		return updatefeed.Catalog{}, checkpoint, err
 	}
@@ -295,15 +327,32 @@ func run(operation, approved string, desktopPID uint32) error {
 		return errors.New("unsupported update channel")
 	}
 	var floor uint64
-	var keys []ed25519.PublicKey
+	var keys, packages []ed25519.PublicKey
 	var publishers []string
+	scope := updatefeed.Schema
+	cachePrefix := "CheZhi.Update."
+	switch updateTrustScope {
+	case "":
+		if trustedPackageKeys != "" {
+			return errors.New("unexpected Ed25519 Setup keys in commercial build")
+		}
+	case updatefeed.SelfSignedSchema:
+		scope = updateTrustScope
+		cachePrefix = "CheZhi.Update.SelfSigned."
+	default:
+		return errors.New("invalid updater build scope")
+	}
 	if operation != "stats" {
 		var err error
 		floor, keys, err = releaseTrust()
 		if err != nil {
 			return err
 		}
-		publishers, err = parseTrustedPublishers(trustedPublishers)
+		if scope == updatefeed.SelfSignedSchema {
+			packages, err = configuredPackageKeys(keys)
+		} else {
+			publishers, err = parseTrustedPublishers(trustedPublishers)
+		}
 		if err != nil {
 			return err
 		}
@@ -322,7 +371,7 @@ func run(operation, approved string, desktopPID uint32) error {
 		return err
 	}
 	defer closeCache()
-	root := filepath.Join(cache, "CheZhi.Update."+channel)
+	root := filepath.Join(cache, cachePrefix+channel)
 	if operation != "stats" {
 		if err := os.Mkdir(root, 0700); err != nil && !os.IsExist(err) {
 			return err
@@ -337,7 +386,7 @@ func run(operation, approved string, desktopPID uint32) error {
 		return exportOutcomes(root, channel, os.Stdout)
 	}
 	client := &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	refresh, err := catalogSession(root, client, keys, channel, floor, publishers)
+	refresh, err := catalogSessionForScope(root, client, keys, channel, floor, scope, publishers, packages)
 	if err != nil {
 		return err
 	}

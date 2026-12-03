@@ -107,7 +107,11 @@ Windows 验收使用实际 WinForms 更新窗口和系统确认对话框，依�
 
 ## M12 初期发布与签名过渡
 
-初期有限发布使用独立人工交付流程，许可桌面构建省略更新辅助程序及安装开关。正式在线更新继续使用原有签名、审批及撤回链；初期发布包不可投放可安装的正式频道。当前检查更新也要求固定可信发布者，提醒列为后续可选项。详见 [分阶段发布计划](../RELEASE_CHECKLIST.md#m12-分阶段发布计划)。
+M12 首发候选采用独立 Ed25519 自主签名模式。构建更新器时固定 `main.updateTrustScope=chezhi.windows-update.self-signed.v1`、`main.trustedKeys`、独立的 `main.trustedPackageKeys` 和 `main.recoveryAuthority`，并保留渠道、版本和序号下限。该构建的 `main.trustedPublishers` 必须为空。商业 Authenticode 构建继续使用原有配置。
+
+自主签名使用单独的 HTTPS 清单路径及本机缓存目录。清单签名与独立 Setup 签名均验证通过后才提供更新。Setup 签名绑定渠道、版本、构建提交、文件长度及 SHA-256。暂存和安装交接重新核验实际文件及签名，安装前刷新清单并检查撤回。两种模式均保留原安装事务、目录保护和启动回执。操作系统仍按原策略处理安装和执行，Ed25519 信任只在 CheZhi 更新器内部生效。
+
+自主模式的实际 Velopack 标准用户升级、异常回退、数据保留和跨模式过渡仍须验收。详见 [分阶段发布计划](../RELEASE_CHECKLIST.md#m12-分阶段发布计划)。
 
 ## 独立固定安装包发布者
 
