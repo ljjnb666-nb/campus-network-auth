@@ -308,3 +308,23 @@ and neither persists the digest nor changes the saved grant on mismatch.
 It is exercised with the synthetic CNG fixture only; production card
 normalization/digest acquisition and the runtime revalidation workflow
 remain to be integrated. The live online admission gate is unchanged.
+
+## M12.2 durable online denial checkpoint
+
+The offline store can persist an explicit V2 denial against the exact
+verified grant snapshot and local device/user/trust storage scope. V2
+denial is generic; do not label it as proven revocation. The persisted
+marker is written under the existing cross-process lease. Network
+unavailability, retry, cancellation, local failure and success do not
+write a denial marker. An existing marker is not cleared by such outcomes.
+An independently verified replacement grant must have a strictly higher
+revision to clear a persisted denial. The original v1 record remains
+readable; a v2 record is deliberately rejected by older v1-only binaries.
+The same-user/profile rollback limitations remain unchanged.
+
+The hosted fixture injects outcome statuses after local CNG verification,
+tests scope binding and idempotence, and checks the marker from a separate
+Windows process. This is not an end-to-end authenticated server-denial
+test. The runtime caller must serialize attempts and discard stale
+results; this primitive does not yet subscribe to live online responses,
+and it does not change online admission or privileged actions.
