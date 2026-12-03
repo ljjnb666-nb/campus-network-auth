@@ -193,7 +193,7 @@ namespace Chezhi.Licensing
             return Lease(delegate{
                 Record state=Read();
                 if(state.Revision==0)return null;
-                long now=ObserveTime(state);
+                ObserveTime(state);
                 byte[] id;LicenseMetadata claim;
                 if(sdk.CheckOfflineGrant(state.Grant,state.License,state.Consumed,state.Revision,key,out id,out claim)!=LicenseStatus.Ok)
                     throw new InvalidDataException("Stored offline grant was not verified.");
