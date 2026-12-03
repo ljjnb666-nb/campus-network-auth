@@ -1,10 +1,10 @@
 name: M10-B Windows Velopack installation fixture
 on:
   pull_request:
-    paths: ['updater/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
+    paths: ['updater/**', 'licensing/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
   push:
-    branches: [codex/m10b-client-updates]
-    paths: ['updater/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
+    branches: [codex/m10b-client-updates, codex/m12-audit]
+    paths: ['updater/**', 'licensing/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
 permissions:
   contents: read
 jobs:
