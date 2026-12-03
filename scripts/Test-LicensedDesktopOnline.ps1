@@ -57,7 +57,7 @@ try {
             go test -run '^TestWindowsOfflineInteropFixture$' -count=1 -v ./internal/sdk
             if ($LASTEXITCODE -ne 0) {throw 'Desktop offline fixture signing failed'}
         } finally {Pop-Location}
-        foreach($mode in @('import','reopen')) {
+        foreach($mode in @('import','reopen','denied')) {
             & $transfer $mode $offline $dll
             if ($LASTEXITCODE -ne 0) {throw "Desktop offline $mode failed"}
         }
