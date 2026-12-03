@@ -32,6 +32,7 @@ namespace Chezhi.Licensing
             return new OfflineLicenseStore(Path+@"-Fixtures\"+id.ToString("N"),fingerprint,scope);
         }
         internal string FixturePath {get{return path;}}
+        internal long? FixtureUnixNow;
 #endif
         private OfflineLicenseStore(string storagePath,byte[] fingerprint,byte[] scope)
         {
@@ -177,8 +178,7 @@ namespace Chezhi.Licensing
             return Lease(delegate{
                 Record state=Read();
                 if(Zero(state.Pending))throw new InvalidOperationException("No pending offline request.");
-                long now=UnixNow();
-                if(now<state.ObservedAt)throw new InvalidOperationException("Windows time moved backwards.");
+                long now=ObserveTime(state);
                 byte[] id;LicenseMetadata claim;
                 if(sdk.CheckOfflineGrant(raw,state.License,state.Pending,state.Revision,key,out id,out claim)!=LicenseStatus.Ok)
                     throw new InvalidDataException("Offline grant was not verified.");
@@ -193,16 +193,31 @@ namespace Chezhi.Licensing
             return Lease(delegate{
                 Record state=Read();
                 if(state.Revision==0)return null;
-                long now=UnixNow();
-                if(now<state.ObservedAt)throw new InvalidOperationException("Windows time moved backwards.");
+                long now=ObserveTime(state);
                 byte[] id;LicenseMetadata claim;
                 if(sdk.CheckOfflineGrant(state.Grant,state.License,state.Consumed,state.Revision,key,out id,out claim)!=LicenseStatus.Ok)
                     throw new InvalidDataException("Stored offline grant was not verified.");
-                if(now>state.ObservedAt){state.ObservedAt=now;Write(state);}
                 return claim;
             });
         }
-        private static long UnixNow(){return (DateTime.UtcNow.Ticks-621355968000000000L)/TimeSpan.TicksPerSecond;}
+        // Persist the high-water mark before checking a previously imported grant.
+        // A failed signature/expiry check must not allow a later clock rollback.
+        // This deliberately fails closed on a forward clock jump; restoring a
+        // whole user profile remains outside the local protection boundary.
+        private long ObserveTime(Record state)
+        {
+            long now=UnixNow();
+            if(now<=0||now<state.ObservedAt)throw new InvalidOperationException("Windows time moved backwards.");
+            if(state.Revision!=0&&now>state.ObservedAt){state.ObservedAt=now;Write(state);}
+            return now;
+        }
+        private long UnixNow()
+        {
+#if CHEZHI_LICENSE_UI_TEST
+            if(FixtureUnixNow.HasValue)return FixtureUnixNow.Value;
+#endif
+            return (DateTime.UtcNow.Ticks-621355968000000000L)/TimeSpan.TicksPerSecond;
+        }
     }
 }
 #endif
