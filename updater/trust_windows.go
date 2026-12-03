@@ -25,7 +25,42 @@ var recoverySignature string
 // SHA256 digests of independently trusted Authenticode certificates.
 var trustedPublishers string
 
+// An empty scope is the existing Authenticode build. The linker selects a
+// separate Ed25519 build and pins its Setup keys independently of catalog keys.
+var updateTrustScope string
+var trustedPackageKeys string
+
 var errUntrustedPublisher = errors.New("catalog publisher is outside the updater trust pins")
+
+func configuredPackageKeys(catalogKeys []ed25519.PublicKey) ([]ed25519.PublicKey, error) {
+	if updateTrustScope != updatefeed.SelfSignedSchema || trustedPublishers != "" {
+		return nil, errors.New("invalid self-signed updater build scope")
+	}
+	pins, err := parseTrustedPublishers(trustedPackageKeys)
+	if err != nil {
+		return nil, errors.New("one or two distinct build-time Ed25519 Setup keys required")
+	}
+	authority, err := hex.DecodeString(recoveryAuthority)
+	if err != nil || len(authority) != ed25519.PublicKeySize {
+		return nil, errors.New("independent Ed25519 recovery authority required")
+	}
+	for _, key := range catalogKeys {
+		if slices.Equal(key, authority) {
+			return nil, errors.New("catalog and recovery key roles overlap")
+		}
+	}
+	keys := make([]ed25519.PublicKey, 0, len(pins))
+	for _, pin := range pins {
+		key, _ := hex.DecodeString(pin)
+		if slices.Equal(key, authority) || slices.ContainsFunc(catalogKeys, func(catalog ed25519.PublicKey) bool {
+			return slices.Equal(catalog, key)
+		}) {
+			return nil, errors.New("Setup signing key roles overlap")
+		}
+		keys = append(keys, ed25519.PublicKey(key))
+	}
+	return keys, nil
+}
 
 func parseTrustedPublishers(value string) ([]string, error) {
 	pins := strings.Split(value, ",")
@@ -64,7 +99,7 @@ func loadCheckpoint(path string, state any) (bool, error) {
 	return true, nil
 }
 
-func buildRecoveryTrust(name string, floor uint64, keys []ed25519.PublicKey) (uint64, string, error) {
+func recoveryTrustForScope(scope, name string, floor uint64, keys, packages []ed25519.PublicKey) (uint64, string, error) {
 	if recoveryGrant == "" && recoverySignature == "" {
 		return 1, "", nil
 	}
@@ -74,7 +109,7 @@ func buildRecoveryTrust(name string, floor uint64, keys []ed25519.PublicKey) (ui
 	if publicErr != nil || grantErr != nil || sigErr != nil {
 		return 0, "", errors.New("invalid build-time recovery encoding")
 	}
-	grant, digest, err := updatefeed.VerifyRecovery(raw, signature, authority, name, floor, keys)
+	grant, digest, err := updatefeed.VerifyRecoveryForSchema(raw, signature, authority, scope, name, floor, keys, packages)
 	return grant.Epoch, digest, err
 }
 
@@ -84,7 +119,17 @@ func catalogSession(root string, client *http.Client, keys []ed25519.PublicKey, 
 	if len(publishers) == 0 {
 		return nil, errors.New("Authenticode publisher pins are required")
 	}
-	epoch, digest, err := buildRecoveryTrust(name, floor, keys)
+	return catalogSessionForScope(root, client, keys, name, floor, updatefeed.Schema, publishers, nil)
+}
+
+func catalogSessionForScope(root string, client *http.Client, keys []ed25519.PublicKey, name string, floor uint64,
+	scope string, publishers []string, packages []ed25519.PublicKey) (func() (updatefeed.Catalog, error), error) {
+	if scope == updatefeed.Schema && (len(publishers) == 0 || len(packages) != 0) ||
+		scope == updatefeed.SelfSignedSchema && (len(publishers) != 0 || len(packages) == 0) ||
+		(scope != updatefeed.Schema && scope != updatefeed.SelfSignedSchema) {
+		return nil, errors.New("catalog session does not match the fixed trust scope")
+	}
+	epoch, digest, err := recoveryTrustForScope(scope, name, floor, keys, packages)
 	if err != nil {
 		return nil, err
 	}
@@ -114,12 +159,18 @@ func catalogSession(root string, client *http.Client, keys []ed25519.PublicKey, 
 		}
 	}
 	return func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalog(client, keys, name, checkpoint, floor, time.Now())
+		catalog, next, err := fetchCatalogForScope(client, keys, scope, name, checkpoint, floor, time.Now())
 		if err != nil {
 			return updatefeed.Catalog{}, err
 		}
-		if catalog.Release != nil && !slices.Contains(publishers, catalog.Release.PublisherSHA256) {
-			return updatefeed.Catalog{}, errUntrustedPublisher
+		if catalog.Release != nil {
+			if scope == updatefeed.SelfSignedSchema {
+				if err := updatefeed.VerifyPackageClaim(name, *catalog.Release, packages); err != nil {
+					return updatefeed.Catalog{}, err
+				}
+			} else if !slices.Contains(publishers, catalog.Release.PublisherSHA256) {
+				return updatefeed.Catalog{}, errUntrustedPublisher
+			}
 		}
 		if epoch == 1 {
 			err = saveCheckpoint(legacyPath, next)

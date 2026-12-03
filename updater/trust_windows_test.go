@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -17,6 +19,90 @@ import (
 
 	"chezhi.local/windowsupdater/updatefeed"
 )
+
+func TestSelfSignedUpdateRejectsCrossScopeAndChangedSetup(t *testing.T) {
+	setupKey, setupSecret, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogKey, catalogSecret, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldScope, oldPackages, oldPublishers, oldAuthority := updateTrustScope, trustedPackageKeys, trustedPublishers, recoveryAuthority
+	oldKeys, oldFloor, oldVersion, oldChannel := trustedKeys, minimumSequence, currentVersion, channel
+	defer func() {
+		updateTrustScope, trustedPackageKeys, trustedPublishers, recoveryAuthority = oldScope, oldPackages, oldPublishers, oldAuthority
+		trustedKeys, minimumSequence, currentVersion, channel = oldKeys, oldFloor, oldVersion, oldChannel
+	}()
+	updateTrustScope, trustedPublishers = updatefeed.SelfSignedSchema, ""
+	trustedPackageKeys, trustedKeys, recoveryAuthority = hex.EncodeToString(setupKey), hex.EncodeToString(catalogKey), hex.EncodeToString(authority)
+	minimumSequence, currentVersion, channel = "40", "1.0.0", "internal"
+	packages, err := configuredPackageKeys([]ed25519.PublicKey{catalogKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := []byte("isolated Setup fixture")
+	release := updatefeed.Release{Version: "1.1.0", Commit: strings.Repeat("a", 40), Policy: "normal",
+		Bytes: int64(len(body)), PackageSHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+	release.PackageSignature, err = updatefeed.SignPackageClaim(channel, release, setupSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, release.PackageSHA256+".verified.exe")
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyQuarantinedPackage(path, release); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Minute)
+	catalog := updatefeed.Catalog{Schema: updatefeed.SelfSignedSchema, Channel: channel, Sequence: 41,
+		Issued: now, Expires: now.Add(time.Hour), Release: &release}
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != origin+"/self-signed/internal/catalog-envelope.json" {
+			t.Fatalf("incorrect trust endpoint: %s", r.URL)
+		}
+		raw, _ := json.Marshal(catalog)
+		envelope, _ := json.Marshal(map[string][]byte{"catalog": raw, "signature": ed25519.Sign(catalogSecret, raw)})
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(envelope))}, nil
+	})}
+	refresh, err := catalogSessionForScope(root, client, []ed25519.PublicKey{catalogKey}, channel, 40,
+		updatefeed.SelfSignedSchema, nil, packages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	commercial := release
+	commercial.PackageSignature, commercial.PublisherSHA256 = "", strings.Repeat("b", 64)
+	catalog.Schema, catalog.Release, catalog.Sequence = updatefeed.Schema, &commercial, 42
+	if _, err := refresh(); err == nil || verifyQuarantinedPackage(path, commercial) == nil {
+		t.Fatal("self-signed build accepted a commercial manifest or package")
+	}
+	catalog.Schema, catalog.Release = updatefeed.SelfSignedSchema, nil
+	if _, err := refresh(); err != nil {
+		t.Fatalf("different scope consumed sequence number: %v", err)
+	}
+	body[0] ^= 1
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyQuarantinedPackage(path, release); err == nil {
+		t.Fatal("self-signed build accepted a changed Setup")
+	}
+	updateTrustScope = ""
+	if verifyReleaseProof(path, release) == nil {
+		t.Fatal("commercial build accepted a self-signed Setup claim")
+	}
+}
 
 func TestRecoveryGrantReplacesPoisonedSequenceWithoutResettingNewEpoch(t *testing.T) {
 	pair := func() (ed25519.PublicKey, ed25519.PrivateKey) {

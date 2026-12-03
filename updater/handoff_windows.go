@@ -38,7 +38,7 @@ func withInstallPayload(root string, approved updatefeed.Release, identity velop
 	if err := approved.VerifyPackage(outer); err != nil {
 		return err
 	}
-	if err := publisher(outerPath, approved.PublisherSHA256); err != nil {
+	if err := verifyReleaseProof(outerPath, approved); err != nil {
 		return err
 	}
 	payload, err := velopackbundle.Payload(outer, approved.Bytes)

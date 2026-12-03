@@ -12,6 +12,17 @@
 | .NET Framework | 4.x（Windows 系统自带） | 系统 | Microsoft Windows 许可 | 桌面程序（WinForms）运行时；系统自带，不随本程序分发 |
 | Windows 系统 API | DPAPI / WMI / ServiceController / Win32 | 系统 | Microsoft Windows 许可 | 凭据加密、服务与网络状态查询 |
 
+### 在线更新候选包的直接依赖
+
+| 组件 | 已核对的版本 | 许可及分发范围 |
+|---|---|---|
+| Velopack | 1.2.161 | MIT。客户端打包携带 Velopack.dll 及该版本生成的安装器、启动器和更新器。 |
+| Newtonsoft.Json | 13.0.4 | MIT。客户端打包携带上游 net45 DLL。 |
+| Go 运行时及标准库 | 隔离 Windows 工作流使用 1.26.11 | BSD-3-Clause。CheZhi.Update.exe 由 Go 构建。 |
+| golang.org/x/sys | v0.33.0 | BSD-3-Clause。CheZhi.Update.exe 使用 Windows 接口。 |
+
+以上声明取自固定上游版本，随桌面程序嵌入 Licenses.txt。最终分发还须核对 Velopack 原生安装器的传递依赖、原生授权 SDK 及签名包实际组成。构建归档和 DLL 的校验记录分别以工作流与部署脚本为准。
+
 已移除组件（历史版本曾使用）：mongoose（GPL-2.0-only/商业双许可，Web 界面服务器，已于 V1.2.0 整改中整体移除，不再链接，许可负担随之解除）。
 
 ## 漏洞核查记录

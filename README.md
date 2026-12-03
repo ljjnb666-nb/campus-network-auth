@@ -158,7 +158,7 @@ flowchart TD
 - cJSON 1.7.19 六项公开公告已完成初步源码适用性分类；32 位边界和最终二进制可达性仍需独立验证。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 构建依赖版本锁包含 20 项包，但实际安装包归档字节/签名未全部独立核验；静态链接组成及其许可义务仍待 link map、归档成员和来源证据。
 - 当前默认 GUI 仍使用 .NET Framework csc；Roslyn 是隔离候选，尚未切换默认构建。
-- 桌面源码许可、代码签名证书、独立 Windows 环境复现、升级/卸载、真实环境、DPI、服务交接及 24/72 小时长跑仍未完成。
+- 桌面源码许可、初期有限发布适用条件、正式在线安装的代码签名门禁、独立 Windows 环境复现、升级/卸载、真实环境、DPI、服务交接及针对性故障验收见 [发布检查清单](RELEASE_CHECKLIST.md)。
 - 正式敏感信息扫描在 CI #443 的指定提交中通过，但扫描器是启发式工具，不证明整个 Git 历史、所有文件类型或所有秘密形式均无泄漏。
 
 当前结论：`INTERNAL_RC_BASELINE_FROZEN`；`ROSLYN_DEFINED_OFFLINE_SUITE_VERIFIED`；`FULL_RELEASE_ACCEPTANCE_BLOCKED`。详细证据及 Codex 最终任务见 [FINAL_AUDIT.md](FINAL_AUDIT.md)、[RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) 和 [CODEX_HANDOFF.md](CODEX_HANDOFF.md)。

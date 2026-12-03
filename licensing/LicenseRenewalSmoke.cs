@@ -61,6 +61,51 @@ internal static class LicenseRenewalSmoke
             state.TryBegin(LicenseOperation.Validate)==null,"monotonic rollback not terminal");
         Console.WriteLine("PASS credential expiry, UTC/monotonic rollback, revision, denial, network and rate backoff");
     }
+    private static void CheckInterruptedVerification()
+    {
+        var clock=new TestClock();
+        var state=new AuthorizationState(clock);
+        Grant(state,clock,8);
+        var expiry=state.TryBegin(LicenseOperation.Renew);
+        Check(expiry!=null,"expected renewal");
+        var pastCardExpiry=new LicenseMetadata(9,clock.Utc,clock.Utc+60,clock.Utc+30);
+        Check(!state.Complete(expiry,LicenseStatus.Ok,pastCardExpiry)&&
+            !state.CanStartProtectedOperation,"receipt extended beyond card expiry");
+
+        Grant(state,clock,9);
+        var old=state.TryBegin(LicenseOperation.Renew);
+        Check(old!=null,"expected in-flight renewal");
+        var receipt=new LicenseMetadata(9,clock.Utc,clock.Utc+120,0);
+        state.NetworkChanged(false);
+        Check(state.Busy&&state.TryBegin(LicenseOperation.Validate)==null&&
+            !state.CanStartProtectedOperation,"disconnect reopened authorization");
+        state.NetworkChanged(true);
+        Check(state.Phase==AuthorizationPhase.NeedsVerification&&state.Busy&&
+            state.TryBegin(LicenseOperation.Validate)==null,"reconnect replaced the active native request");
+        Check(!state.Complete(old,LicenseStatus.Ok,receipt)&&!state.Busy&&
+            !state.CanStartProtectedOperation,"stale renewal granted after reconnect");
+
+        var current=state.TryBegin(LicenseOperation.Validate);
+        Check(current!=null,"expected a fresh online verification");
+        Check(!state.Complete(old,LicenseStatus.Ok,receipt)&&state.Busy,
+            "duplicate completion consumed a new native request");
+        Check(state.Complete(current,LicenseStatus.Ok,receipt)&&state.CanStartProtectedOperation,
+            "fresh verification did not recover admission");
+
+        var cancelled=state.TryBegin(LicenseOperation.Renew);
+        Check(cancelled!=null,"expected second renewal");
+        state.CancelAttempt();
+        Check(state.Busy&&!state.CanStartProtectedOperation&&
+            !state.Complete(cancelled,LicenseStatus.Ok,receipt)&&!state.Busy,
+            "cancelled renewal reused an authorization receipt");
+        var closing=state.TryBegin(LicenseOperation.Validate);
+        Check(closing!=null,"expected request during teardown test");
+        state.Shutdown();
+        Check(!state.Complete(closing,LicenseStatus.Ok,receipt)&&!state.CanStartProtectedOperation&&
+            state.Phase==AuthorizationPhase.Stopped,"shutdown accepted a late receipt");
+        Console.WriteLine("PASS interrupted verification, card expiry, stale releases and shutdown");
+    }
+
     private static int Main()
     {
         var schedule=new LicenseRenewalSchedule();
@@ -86,6 +131,7 @@ internal static class LicenseRenewalSmoke
         schedule.Invalidate(299000);
         Check(!schedule.Due(358999)&&schedule.Due(359000),"next interval cannot defer");
         CheckCredentialLifecycle();
+        CheckInterruptedVerification();
         schedule.Record(AuthorizationPhase.Authorized,1000);schedule.Reset();
         Check(!schedule.Due(Int64.MaxValue),"reset");
         Console.WriteLine("PASS renewal schedule: bounded intervals, backoff, terminal states and reset");

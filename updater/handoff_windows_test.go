@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,7 +58,8 @@ func TestDirectoryLeaseBlocksReplacementAndLinks(t *testing.T) {
 func TestSignedVelopackInstallHandoff(t *testing.T) {
 	fixture := os.Getenv("CHEZHI_HANDOFF_SETUP")
 	pin := os.Getenv("CHEZHI_HANDOFF_PUBLISHER")
-	if fixture == "" || pin == "" {
+	selfSigned := os.Getenv("CHEZHI_HANDOFF_TRUST") == "ed25519"
+	if fixture == "" || (!selfSigned && pin == "") {
 		t.Skip("signed Velopack Setup supplied in the hosted installation workflow")
 	}
 	body, err := os.ReadFile(fixture)
@@ -74,13 +76,24 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	}
 	secret := uiFixtureSigner()
 	key := secret.Public().(ed25519.PublicKey)
+	schema, catalogPath, mode := updatefeed.Schema, "/internal/catalog-envelope.json", "signed"
+	if selfSigned {
+		if pin != "" {
+			t.Fatal("Ed25519 fixture received a commercial publisher pin")
+		}
+		schema, catalogPath, mode = updatefeed.SelfSignedSchema, "/self-signed"+catalogPath, "ed25519"
+		release.PackageSignature, err = updatefeed.SignPackageClaim("internal", release, actualFixtureSetupTrust(t, key))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	var withdrawn atomic.Bool
 	var downloadRequests atomic.Int32
 	now := time.Now().UTC().Truncate(time.Second)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/internal/catalog-envelope.json":
-			catalog := updatefeed.Catalog{Schema: updatefeed.Schema, Channel: "internal",
+		case catalogPath:
+			catalog := updatefeed.Catalog{Schema: schema, Channel: "internal",
 				Sequence: 51, Issued: now, Expires: now.Add(time.Hour), Release: &release}
 			if withdrawn.Load() {
 				catalog.Sequence, catalog.Release = 52, nil
@@ -105,7 +118,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	root := t.TempDir()
 	var checkpoint updatefeed.Checkpoint
 	refresh := func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalog(client, []ed25519.PublicKey{key}, "internal", checkpoint, 51, time.Now())
+		catalog, next, err := fetchCatalogForScope(client, []ed25519.PublicKey{key}, schema, "internal", checkpoint, 51, time.Now())
 		if err == nil {
 			checkpoint = next
 		}
@@ -126,6 +139,27 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	if base == "" {
 		t.Fatal("missing installer fixture")
 	}
+	if selfSigned && os.Getenv("CHEZHI_M10B_FIXTURE_FAIL_B") == "1" {
+		state := filepath.Join(base, wintransaction.RootName)
+		old := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe", Version: "1.0.0"}
+		next := old
+		next.Version = release.Version
+		installation := filepath.Join(base, "installation")
+		worker, err := imageSHA(filepath.Join(installation, "current", workerExe))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx := &desktopTransaction{root: installation, state: state, old: old, candidate: next, workerPin: hex.EncodeToString(worker)}
+		err = tx.applyApprovedOffer(root, release, refresh, func() error { return nil })
+		if !errors.Is(err, installtxn.ErrRecovered) || !errors.Is(err, startup.ErrInvalidReceipt) || tx.receipt == nil {
+			t.Fatalf("rejected Ed25519 B did not restore A: %v", err)
+		}
+		if err := tx.receipt.Wait(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		t.Log("FIXTURE_ED25519_LICENSE_ROLLBACK_PASS")
+		return
+	}
 	if err := verifyOccupiedFixtureStaysAtA(base, filepath.Join(base, "bundle-B.nupkg")); err != nil {
 		t.Fatal(err)
 	}
@@ -138,17 +172,19 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	if err := os.WriteFile(ca, server.Certificate().Raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	runInstalledUpdatePanel(t, base, approved, "signed", server.URL, ca)
+	runInstalledUpdatePanel(t, base, approved, mode, server.URL, ca)
 	if downloadRequests.Load() != 2 {
 		t.Fatal("WinForms did not retrieve the signed package from distribution")
 	}
 	identity := velopackbundle.Identity{ID: filepath.Base(base), MainExe: "VelopackFixture.exe"}
-	t.Run("package mirror", func(t *testing.T) { testSignedPackageMirror(t, body, release, identity) })
 	refuse := func(_ string) error { t.Fatal("unexpected apply"); return nil }
-	wrongSigner := release
-	wrongSigner.PublisherSHA256 = strings.Repeat("0", 64)
-	if err := withInstallPayload(root, wrongSigner, identity, refresh, refuse); err == nil || !strings.Contains(err.Error(), "Authenticode") {
-		t.Fatalf("wrong publisher result: %v", err)
+	if !selfSigned {
+		t.Run("package mirror", func(t *testing.T) { testSignedPackageMirror(t, body, release, identity) })
+		wrongSigner := release
+		wrongSigner.PublisherSHA256 = strings.Repeat("0", 64)
+		if err := withInstallPayload(root, wrongSigner, identity, refresh, refuse); err == nil || !strings.Contains(err.Error(), "Authenticode") {
+			t.Fatalf("wrong publisher result: %v", err)
+		}
 	}
 	if err := withInstallPayload(root, release, identity, func() (updatefeed.Catalog, error) {
 		return updatefeed.Catalog{}, errors.New("test distribution offline")
@@ -195,7 +231,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	if err := withInstallPayload(root, release, identity, refresh, refuse); err == nil || !strings.Contains(err.Error(), "withdrawn") {
 		t.Fatalf("withdrawn manifest result: %v", err)
 	}
-	t.Log("FIXTURE_SIGNED_HTTPS_INSTALL_HANDOFF_PASS")
+	t.Log("FIXTURE_SIGNED_HTTPS_INSTALL_HANDOFF_PASS " + mode)
 }
 
 func TestDesktopTransactionFixture(t *testing.T) {
@@ -294,6 +330,26 @@ func applyDesktopFixture(t *testing.T, base, payload string, authorize func() er
 
 // The hosted packaging workflow installs the actual A, then supplies the
 // actual B, with a healthy and a deliberately corrupted receipt case.
+func actualFixtureSetupTrust(t *testing.T, catalogKey ed25519.PublicKey) ed25519.PrivateKey {
+	t.Helper()
+	oldScope, oldPackage, oldPublishers := updateTrustScope, trustedPackageKeys, trustedPublishers
+	oldCatalog, oldRecovery := trustedKeys, recoveryAuthority
+	oldFloor, oldVersion, oldChannel := minimumSequence, currentVersion, channel
+	t.Cleanup(func() {
+		updateTrustScope, trustedPackageKeys, trustedPublishers = oldScope, oldPackage, oldPublishers
+		trustedKeys, recoveryAuthority = oldCatalog, oldRecovery
+		minimumSequence, currentVersion, channel = oldFloor, oldVersion, oldChannel
+	})
+	setupKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x42}, ed25519.SeedSize))
+	recoveryKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x43}, ed25519.SeedSize))
+	updateTrustScope, trustedPublishers = updatefeed.SelfSignedSchema, ""
+	trustedKeys = hex.EncodeToString(catalogKey)
+	trustedPackageKeys = hex.EncodeToString(setupKey.Public().(ed25519.PublicKey))
+	recoveryAuthority = hex.EncodeToString(recoveryKey.Public().(ed25519.PublicKey))
+	minimumSequence, currentVersion, channel = "40", "1.0.0", "internal"
+	return setupKey
+}
+
 func TestActualInstalledCandidateUpgrade(t *testing.T) {
 	setup := os.Getenv("CHEZHI_HOSTED_SIGNED_CANDIDATE_SETUP")
 	if setup == "" {
@@ -324,8 +380,29 @@ func TestActualInstalledCandidateUpgrade(t *testing.T) {
 		Bytes: int64(len(body)), PackageSHA256: fmt.Sprintf("%x", sha256.Sum256(body)),
 		PublisherSHA256: os.Getenv("CHEZHI_HOSTED_CANDIDATE_SIGNER")}
 	key := uiFixtureSigner()
+	catalogKey := key.Public().(ed25519.PublicKey)
+	schema, catalogPath := updatefeed.Schema, "/internal/catalog-envelope.json"
+	var packageKeys []ed25519.PublicKey
+	publishers := []string{release.PublisherSHA256}
+	selfSigned := os.Getenv("CHEZHI_HOSTED_CANDIDATE_TRUST") == "ed25519"
+	if selfSigned {
+		if release.PublisherSHA256 != "" {
+			t.Fatal("Ed25519 fixture received a commercial publisher pin")
+		}
+		schema, catalogPath = updatefeed.SelfSignedSchema, "/self-signed"+catalogPath
+		setupKey := actualFixtureSetupTrust(t, catalogKey)
+		release.PackageSignature, err = updatefeed.SignPackageClaim("internal", release, setupKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packageKeys, err = configuredPackageKeys([]ed25519.PublicKey{catalogKey})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publishers = nil
+	}
 	now := time.Now().UTC().Truncate(time.Second)
-	catalog := updatefeed.Catalog{Schema: updatefeed.Schema, Channel: "internal",
+	catalog := updatefeed.Catalog{Schema: schema, Channel: "internal",
 		Sequence: 51, Issued: now, Expires: now.Add(time.Hour), Release: &release}
 	raw, err := json.Marshal(catalog)
 	if err != nil {
@@ -334,7 +411,7 @@ func TestActualInstalledCandidateUpgrade(t *testing.T) {
 	var downloaded atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/internal/catalog-envelope.json":
+		case catalogPath:
 			_ = json.NewEncoder(w).Encode(map[string][]byte{"catalog": raw, "signature": ed25519.Sign(key, raw)})
 		case "/packages/" + release.PackageSHA256 + ".exe":
 			downloaded.Add(1)
@@ -351,16 +428,11 @@ func TestActualInstalledCandidateUpgrade(t *testing.T) {
 		local.URL.Host = strings.TrimPrefix(server.URL, "https://")
 		return transport.RoundTrip(local)
 	})
-	var checkpoint updatefeed.Checkpoint
-	refresh := func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalog(client, []ed25519.PublicKey{key.Public().(ed25519.PublicKey)},
-			"internal", checkpoint, 51, time.Now())
-		if err == nil {
-			checkpoint = next
-		}
-		return catalog, err
-	}
 	cache := t.TempDir()
+	refresh, err := catalogSessionForScope(cache, client, []ed25519.PublicKey{catalogKey}, "internal", 51, schema, publishers, packageKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := stageSelected(client, cache, &release, offerDigest(release), refresh); err != nil {
 		t.Fatal(err)
 	}
@@ -393,8 +465,16 @@ func TestActualInstalledCandidateUpgrade(t *testing.T) {
 			bytes.Equal(actualWorker, worker) {
 			t.Fatalf("the installed updater did not change to the approved B build: %v", err)
 		}
-		t.Log("FIXTURE_ACTUAL_SIGNED_HTTPS_HEALTHY_B_COMMITTED_PASS")
+		if selfSigned {
+			t.Log("FIXTURE_ACTUAL_ED25519_HTTPS_HEALTHY_B_COMMITTED_PASS")
+		} else {
+			t.Log("FIXTURE_ACTUAL_SIGNED_HTTPS_HEALTHY_B_COMMITTED_PASS")
+		}
 	} else {
-		t.Log("FIXTURE_ACTUAL_SIGNED_HTTPS_BAD_B_RESTORED_A_PASS")
+		if selfSigned {
+			t.Log("FIXTURE_ACTUAL_ED25519_HTTPS_BAD_B_RESTORED_A_PASS")
+		} else {
+			t.Log("FIXTURE_ACTUAL_SIGNED_HTTPS_BAD_B_RESTORED_A_PASS")
+		}
 	}
 }
