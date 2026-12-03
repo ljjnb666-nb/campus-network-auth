@@ -328,3 +328,24 @@ Windows process. This is not an end-to-end authenticated server-denial
 test. The runtime caller must serialize attempts and discard stale
 results; this primitive does not yet subscribe to live online responses,
 and it does not change online admission or privileged actions.
+
+## M12.2 live online denial integration
+
+DesktopLicenseGate now derives an in-memory canonical card digest from
+the existing saved or manually entered card, bound to the coordinator's
+device fingerprint. Before an ordinary online attempt it captures a
+verified offline grant checkpoint on a worker, if one exists and matches.
+The existing V2 coordinator and online admission predicate are unchanged.
+An explicit Denied completion in the same UI generation and coordinator
+is recorded against that exact grant; a changed grant is not overwritten.
+Transient outcomes and stale logical completions do not write a denial.
+The digest is cleared on reset/disposal. A persistence failure is reported
+without treating the denied request as successful.
+
+Absent, expired, denied, unrelated or damaged offline records do not
+block ordinary online verification; they cannot create an offline
+admission. The existing hosted online and DPAPI fixture suites exercise
+the two boundaries separately. A unified fixture with a real signed grant
+and matching authenticated server denial, along with network recovery
+and actual authorized campus acceptance, is still required. No bootstrap
+admission or production change is introduced here.
