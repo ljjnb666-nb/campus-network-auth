@@ -392,3 +392,22 @@ online, unbinds the card in the database, checks durable denial and imports
 a higher signed revision. Owner download, replay and transaction rollback
 have separate PostgreSQL coverage. Acceptance on the target campus
 network and production signing and deployment approval remain open.
+
+### M12.3 V10 production issuance candidate alignment
+
+The four active SDK source pins now reference
+`7244e48170226a4224bd98f246a747366e7164c8` in ljjnb666-nb/chezhi-license
+(PR #18). The previous pin `73e62cd482021f3d155353e6a569836093ba5499` remains
+historical evidence. All five vendored managed SDK source blobs are
+unchanged and match the new service commit byte for byte.
+Service CI at the new pin: 47148370103, 47148370097 and 47148370236
+(18/18 jobs successful). PostgreSQL 17 and 18 logs confirm V9-to-V10
+upgrade, production-mode issuance in a disposable database, transaction,
+permission and populated ledger recovery fixtures.
+
+Re-run the Windows lifecycle against this exact pin, including the new
+V10 schema. No client admission, SDK source, trust anchors or production
+endpoint configuration are modified by the pin update. The production
+issuance switch remains off on the phone. M12.2 cold-start PR #17 is a
+separate integration gate; these pins do not assert a merged or deployed
+server version.
