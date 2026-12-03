@@ -89,6 +89,7 @@ namespace Chezhi.Licensing
             internal byte[] Pending=new byte[32],Consumed=new byte[32],License=new byte[12],Grant=new byte[271];
             internal ulong Revision;
             internal long ObservedAt;
+            internal bool Denied,Version2;
         }
         private Record Read()
         {
@@ -104,15 +105,17 @@ namespace Chezhi.Licensing
                 byte[] raw=ProtectedData.Unprotect(cipher,entropy,DataProtectionScope.CurrentUser);
                 try
                 {
-                    if(raw.Length!=RecordLength||raw[0]!=1)throw new InvalidDataException("Offline record version.");
-                    var record=new Record();
+                    bool v1=raw.Length==RecordLength&&raw[0]==1;
+                    bool v2=raw.Length==RecordLength+1&&raw[0]==2&&raw[RecordLength]<=1;
+                    if(!v1&&!v2)throw new InvalidDataException("Offline record version.");
+                    var record=new Record{Version2=v2,Denied=v2&&raw[RecordLength]==1};
                     Buffer.BlockCopy(raw,1,record.Pending,0,32);Buffer.BlockCopy(raw,33,record.Consumed,0,32);
                     Buffer.BlockCopy(raw,65,record.License,0,12);Buffer.BlockCopy(raw,93,record.Grant,0,271);
                     record.Revision=BitConverter.ToUInt64(raw,77);record.ObservedAt=BitConverter.ToInt64(raw,85);
                     bool empty=record.Revision==0;
                     if(record.Revision>(ulong)Int64.MaxValue||empty!=Zero(record.License)||
                         empty!=Zero(record.Consumed)||empty!=Zero(record.Grant)||
-                        (empty?record.ObservedAt!=0:record.ObservedAt<=0)||
+                        (empty?record.ObservedAt!=0||record.Denied:record.ObservedAt<=0)||
                         (!Zero(record.Pending)&&Equal(record.Pending,record.Consumed)))
                         throw new InvalidDataException("Invalid offline checkpoint.");
                     return record;
@@ -122,7 +125,9 @@ namespace Chezhi.Licensing
         }
         private void Write(Record value)
         {
-            byte[] raw=new byte[RecordLength];raw[0]=1;
+            bool v2=value.Version2||value.Denied;
+            byte[] raw=new byte[RecordLength+(v2?1:0)];raw[0]=(byte)(v2?2:1);
+            if(v2)raw[RecordLength]=(byte)(value.Denied?1:0);
             Buffer.BlockCopy(value.Pending,0,raw,1,32);Buffer.BlockCopy(value.Consumed,0,raw,33,32);
             Buffer.BlockCopy(value.License,0,raw,65,12);Buffer.BlockCopy(BitConverter.GetBytes(value.Revision),0,raw,77,8);
             Buffer.BlockCopy(BitConverter.GetBytes(value.ObservedAt),0,raw,85,8);Buffer.BlockCopy(value.Grant,0,raw,93,271);
@@ -182,6 +187,10 @@ namespace Chezhi.Licensing
                 byte[] id;LicenseMetadata claim;
                 if(sdk.CheckOfflineGrant(raw,state.License,state.Pending,state.Revision,key,out id,out claim)!=LicenseStatus.Ok)
                     throw new InvalidDataException("Offline grant was not verified.");
+                // A denied grant cannot be revived by reimporting the same revision.
+                if(state.Denied&&claim.Revision<=state.Revision)
+                    throw new InvalidDataException("Denied offline revision requires newer signed grant.");
+                state.Denied=false;
                 state.Consumed=state.Pending;state.Pending=new byte[32];
                 state.License=id;state.Revision=claim.Revision;state.ObservedAt=now;state.Grant=raw;
                 Write(state);
@@ -193,6 +202,7 @@ namespace Chezhi.Licensing
             return Lease(delegate{
                 Record state=Read();
                 if(state.Revision==0)return null;
+                RejectDenied(state);
                 ObserveTime(state);
                 byte[] id;LicenseMetadata claim;
                 if(sdk.CheckOfflineGrant(state.Grant,state.License,state.Consumed,state.Revision,key,out id,out claim)!=LicenseStatus.Ok)
@@ -205,22 +215,62 @@ namespace Chezhi.Licensing
         // Do not persist the digest or replace the stored license on mismatch.
         internal LicenseMetadata VerifyStoredForRevalidation(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] cardHash)
         {
+            RevalidationCheckpoint checkpoint;
+            return BeginRevalidation(sdk,key,cardHash,out checkpoint);
+        }
+        // Opaque snapshot ties an online result to the verified local record.
+        // The caller must serialize online attempts and discard stale results.
+        internal sealed class RevalidationCheckpoint
+        {
+            internal readonly byte[] ScopeDigest,GrantDigest;
+            internal RevalidationCheckpoint(byte[] scope,byte[] grant)
+            {ScopeDigest=scope;GrantDigest=grant;}
+        }
+        private static byte[] Digest(byte[] bytes)
+        {using(var sha=SHA256.Create())return sha.ComputeHash(bytes);}
+        private static void RejectDenied(Record state)
+        {
+            if(state.Denied)throw new InvalidDataException("Offline authorization was denied online.");
+        }
+        internal LicenseMetadata BeginRevalidation(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] cardHash,
+            out RevalidationCheckpoint checkpoint)
+        {
+            checkpoint=null;
             if(cardHash==null||cardHash.Length!=32||Zero(cardHash))
                 throw new ArgumentException("Invalid card digest.");
             byte[] digest=(byte[])cardHash.Clone();
             try
             {
-                return Lease(delegate{
+                RevalidationCheckpoint verified=null;
+                LicenseMetadata result=Lease(delegate{
                     Record state=Read();
                     if(state.Revision==0)return null;
+                    RejectDenied(state);
                     ObserveTime(state);
                     byte[] id;LicenseMetadata claim;
                     if(sdk.CheckOfflineGrantForRevalidation(state.Grant,state.License,state.Consumed,state.Revision,key,digest,out id,out claim)!=LicenseStatus.Ok)
                         throw new InvalidDataException("Stored grant and card were not verified.");
+                    verified=new RevalidationCheckpoint(Digest(entropy),Digest(state.Grant));
                     return claim;
                 });
+                checkpoint=verified;
+                return result;
             }
             finally{Array.Clear(digest,0,digest.Length);}
+        }
+        // Only the authenticated V2 exchange's explicit denial may call this.
+        // V2 denial is generic, not necessarily revocation. Transport errors,
+        // retry responses and cancellation are not durable denials.
+        internal bool RecordOnlineOutcome(RevalidationCheckpoint checkpoint,LicenseStatus status)
+        {
+            if(status!=LicenseStatus.Denied||checkpoint==null||
+                !Equal(checkpoint.ScopeDigest,Digest(entropy)))return false;
+            return Lease(delegate{
+                Record state=Read();
+                if(state.Revision==0||!Equal(checkpoint.GrantDigest,Digest(state.Grant)))return false;
+                if(!state.Denied){state.Denied=true;state.Version2=true;Write(state);}
+                return true;
+            });
         }
         // Persist the high-water mark before checking a previously imported grant.
         // A failed signature/expiry check must not allow a later clock rollback.
