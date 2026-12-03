@@ -123,6 +123,10 @@ internal static class DesktopOfflineTransferSmoke
                     Require(afterFailure.VerifyStored(trusted,key).Revision==2,"transient failure invalidated stored grant");
                     Require(!foreign.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"foreign scope accepted denial checkpoint");
                     Require(!afterFailure.RecordOnlineOutcome(null,LicenseStatus.Denied),"missing checkpoint accepted");
+                    byte[] staleGrant=(byte[])checkpoint.GrantDigest.Clone();staleGrant[0]^=1;
+                    var stale=new OfflineLicenseStore.RevalidationCheckpoint((byte[])checkpoint.ScopeDigest.Clone(),staleGrant);
+                    Require(!afterFailure.RecordOnlineOutcome(stale,LicenseStatus.Denied),"stale grant checkpoint accepted");
+                    Require(afterFailure.VerifyStored(trusted,key).Revision==2,"stale denial modified current grant");
                     Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"explicit denial not persisted");
                     Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"denial not idempotent");
                     Reject(delegate{afterFailure.VerifyStored(trusted,key);},"denied grant still accepted");
