@@ -140,8 +140,45 @@ internal static class LicenseRenewalSmoke
         schedule.Record(AuthorizationPhase.Authorized,1000);schedule.Reset();
         Check(!schedule.Due(Int64.MaxValue),"reset");
         CheckIdleRevalidation();
+        CheckDesktopAuthorizationPolicy();
         Console.WriteLine("PASS renewal schedule: bounded intervals, backoff, terminal states and reset");
         return 0;
+    }
+
+    private static void CheckDesktopAuthorizationPolicy()
+    {
+        foreach(AuthorizationPhase phase in Enum.GetValues(typeof(AuthorizationPhase)))
+        {
+            var access=DesktopAuthorizationPolicy.Project(phase,true,true);
+            bool allowed=phase==AuthorizationPhase.Authorized||
+                phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater;
+            Check(DesktopAuthorizationPolicy.AllowsProtectedOperation(access)==allowed,
+                "lifecycle accepted stale evidence in "+phase);
+        }
+        Check(!DesktopAuthorizationPolicy.AllowsProtectedOperation(
+            DesktopAuthorizationPolicy.Project(AuthorizationPhase.NetworkUnavailable,true,false)),
+            "network failure accepted stale online receipt");
+        Check(DesktopAuthorizationPolicy.Project(AuthorizationPhase.Denied,true,true)==
+            DesktopAuthorizationAccess.Rejected,"denial did not dominate");
+        long now=1800000000;
+        var online=new LicenseMetadata(7,now,now+300,0);
+        var lease=new LicenseMetadata(7,now-86399,now-86399+604800,0);
+        Check(DesktopAuthorizationPolicy.ShouldRefreshLease(online,null,now),"first lease not requested");
+        Check(!DesktopAuthorizationPolicy.ShouldRefreshLease(online,lease,now),"lease refreshed on routine verification");
+        lease=new LicenseMetadata(7,now-86400,now-86400+604800,0);
+        Check(DesktopAuthorizationPolicy.ShouldRefreshLease(online,lease,now),"daily refresh missed");
+        Check(DesktopAuthorizationPolicy.ShouldRefreshLease(online,new LicenseMetadata(6,now,now+604800,0),now),
+            "changed authorization revision not refreshed");
+        Check(!DesktopAuthorizationPolicy.ShouldRefreshLease(online,new LicenseMetadata(8,now,now+604800,0),now),
+            "rollback requested replacement");
+        Check(!DesktopAuthorizationPolicy.ShouldRefreshLease(null,lease,now),"lease requested without verified online decision");
+        var cappedOnline=new LicenseMetadata(7,now,now+300,now+3600);
+        var cappedLease=new LicenseMetadata(7,now-90000,now+3600,now+3600);
+        Check(!DesktopAuthorizationPolicy.ShouldRefreshLease(cappedOnline,cappedLease,now),
+            "lease already covers paid term");
+        Check(DesktopAuthorizationPolicy.ShouldRefreshLease(online,new LicenseMetadata(7,now-604800,now,0),now),
+            "expired lease not refreshed");
+        Console.WriteLine("PASS desktop lifecycle policy and independent seven-day lease refresh policy");
     }
 
     private static void CheckIdleRevalidation()

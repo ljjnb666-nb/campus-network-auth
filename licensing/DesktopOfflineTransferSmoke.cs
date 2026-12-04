@@ -145,9 +145,30 @@ internal static class DesktopOfflineTransferSmoke
                     var stale=new OfflineLicenseStore.RevalidationCheckpoint((byte[])checkpoint.ScopeDigest.Clone(),staleGrant);
                     Require(!afterFailure.RecordOnlineOutcome(stale,LicenseStatus.Denied),"stale grant checkpoint accepted");
                     Require(afterFailure.VerifyStored(trusted,key).Revision==2,"stale denial modified current grant");
-                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"explicit denial not persisted");
-                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"denial not idempotent");
-                    Reject(delegate{afterFailure.VerifyStored(trusted,key);},"denied grant still accepted");
+                    Require(!afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied,1),"rollback denial accepted");
+                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied,5),"signed denial epoch not persisted");
+                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied,5),"denial not idempotent");
+                    Require(!afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied,4),"stale denial overwrote epoch");
+                    var denialReopened=OfflineLicenseStore.Fixture(slot,fp,scope);
+                    denialReopened.FixtureUnixNow=future;
+                    Require(denialReopened.MinimumOnlineRevision(cardHash)==5,"denial floor lost across reopen");
+                    Require(denialReopened.RecordVerifiedDenial(cardHash,8),"newer repeated denial not retained");
+                    Require(!denialReopened.RecordVerifiedDenial(cardHash,7),"older repeated denial accepted");
+                    // The synthetic original ID is 01 followed by eleven
+                    // zero bytes. Flipping bit 0 would create the forbidden
+                    // all-zero ID, not a valid different card.
+                    byte[] invalid=(byte[])cardHash.Clone();invalid[0]^=1;
+                    Require(!denialReopened.RecordVerifiedDenial(invalid,3),"zero card identifier accepted");
+                    byte[] other=(byte[])cardHash.Clone();other[0]^=2;
+                    Require(denialReopened.MinimumOnlineRevision(other)==0,"different card inherited denial");
+                    Require(denialReopened.RecordVerifiedDenial(other,3),"no-grant denial not retained");
+                    var floorsReopened=OfflineLicenseStore.Fixture(slot,fp,scope);
+                    Require(floorsReopened.MinimumOnlineRevision(cardHash)==8&&floorsReopened.MinimumOnlineRevision(other)==3,
+                        "independent denial floors lost after reopening");
+                    Reject(delegate{denialReopened.VerifyStored(trusted,key);},"denied grant still accepted");
+                    OfflineLicenseStore.RevalidationCheckpoint deniedCheckpoint;
+                    Require(denialReopened.BeginRevalidation(trusted,key,cardHash,out deniedCheckpoint,forDispatch:true)==null,
+                        "denied lease admitted after reopen");
                 }
             }
             Console.WriteLine("DESKTOP_OFFLINE_TRANSFER_"+mode.ToUpperInvariant()+"_PASS");

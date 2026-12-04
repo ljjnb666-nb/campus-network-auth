@@ -41,3 +41,56 @@ internal sealed class LicenseRenewalSchedule
         if(due<earliest)due=earliest;
     }
 }
+
+// One shared projection of already-verified authorization evidence.
+// Neither this projection nor a renewal timer creates a grant.
+internal enum DesktopAuthorizationAccess
+{
+    RecoveryOnly, Online, Offline, Rejected, SecurityBlocked, Stopped
+}
+
+internal static class DesktopAuthorizationPolicy
+{
+    internal static DesktopAuthorizationAccess Project(AuthorizationPhase phase,bool online,bool offline)
+    {
+        switch(phase)
+        {
+            case AuthorizationPhase.Stopped:return DesktopAuthorizationAccess.Stopped;
+            case AuthorizationPhase.Denied:return DesktopAuthorizationAccess.Rejected;
+            case AuthorizationPhase.SecurityError:
+            case AuthorizationPhase.LocalError:
+            case AuthorizationPhase.RecoveryRequired:return DesktopAuthorizationAccess.SecurityBlocked;
+            case AuthorizationPhase.Authorized:
+                return online?DesktopAuthorizationAccess.Online:DesktopAuthorizationAccess.RecoveryOnly;
+            case AuthorizationPhase.NetworkUnavailable:
+            case AuthorizationPhase.RetryLater:
+                return offline?DesktopAuthorizationAccess.Offline:DesktopAuthorizationAccess.RecoveryOnly;
+            default:return DesktopAuthorizationAccess.RecoveryOnly;
+        }
+    }
+    internal static bool AllowsProtectedOperation(DesktopAuthorizationAccess access)
+    {
+        return access==DesktopAuthorizationAccess.Online||access==DesktopAuthorizationAccess.Offline;
+    }
+
+    // Called only with metadata verified for the SAME card, device, scope
+    // and signer. Scheduling is separate from admission and persistence.
+    // The future lease exchange must still be authenticated and atomic.
+    internal const long AutomaticLeaseSeconds=7*24*60*60;
+    internal const long LeaseRefreshSeconds=24*60*60;
+    internal static bool ShouldRefreshLease(LicenseMetadata online,LicenseMetadata lease,long utc)
+    {
+        if(online==null||!online.IsValid(utc))return false;
+        if(lease==null)return true;
+        if(lease.Revision>online.Revision)return false; // reject rollback elsewhere
+        if(lease.Revision<online.Revision||lease.LicenseExpiresAt!=online.LicenseExpiresAt)return true;
+        if(lease.IssuedAt<=0||lease.IssuedAt>utc||lease.ExpiresAt<=lease.IssuedAt||
+            lease.ExpiresAt-lease.IssuedAt>AutomaticLeaseSeconds||
+            (lease.LicenseExpiresAt!=0&&lease.ExpiresAt>lease.LicenseExpiresAt))return true;
+        if(utc>=lease.ExpiresAt)return true;
+        // Already covers the entire remaining paid term: another request
+        // cannot extend this lease. Avoid daily renewals near card expiry.
+        if(lease.LicenseExpiresAt!=0&&lease.ExpiresAt==lease.LicenseExpiresAt)return false;
+        return utc-lease.IssuedAt>=LeaseRefreshSeconds;
+    }
+}

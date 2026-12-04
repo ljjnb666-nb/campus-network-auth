@@ -42,6 +42,7 @@ try {
     @'
 internal static class CandidateTrust {
     internal static readonly string Origin="https://compile-only.invalid";
+    internal const bool SignedDecision=false;
     internal static readonly byte[] DllHash=new byte[32], Scope=new byte[32], SigningKey=new byte[32], CA=null;
 }
 '@ | Set-Content -LiteralPath $trust -Encoding UTF8

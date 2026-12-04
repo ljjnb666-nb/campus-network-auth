@@ -14,7 +14,8 @@ param(
     [ValidatePattern('^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$')][string]$UpdateVersion,
     [string]$VelopackAssemblyPath = '',
     [string]$NewtonsoftAssemblyPath = '',
-    [switch]$EnableUpdateInstall
+    [switch]$EnableUpdateInstall,
+    [switch]$EnableSignedDecision
 )
 $ErrorActionPreference='Stop'
 $uri=$null
@@ -69,6 +70,7 @@ function Assert-X64UpdateHelper([string]$Path) {
 $out=Join-Path $PSScriptRoot ('build-licensed-candidate-'+[Guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $out)
 try {
+    $decision=if ($EnableSignedDecision) {'true'} else {'false'}
     $trust=Join-Path $out 'CandidateTrust.cs'
     $origin64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Origin))
     @"
@@ -80,6 +82,7 @@ internal static class CandidateTrust {
     internal static readonly byte[] Scope=Convert.FromBase64String("$(HexBase64 $Deployment)");
     internal static readonly byte[] SigningKey=Convert.FromBase64String("$(HexBase64 $SigningKey)");
     internal static readonly byte[] CA=$ca;
+    internal const bool SignedDecision=$decision;
 }
 "@ | Set-Content -LiteralPath $trust -Encoding UTF8
     $dll=Join-Path $out 'chezhi_license_sdk.dll'
@@ -131,10 +134,11 @@ internal static class CandidateTrust {
     if ($updateStamp) { Remove-Item -LiteralPath $updateStamp -Force }
     Remove-Item -LiteralPath $trust,$coreCopy -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($exe+'.config')
-    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='a02d23f4f74704cacca2b179da275309c94848b7';sdkSha256=$SdkSha256;coreSha256=$m.Groups[1].Value;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
+    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='0ddc002026dc411f44924fa60a410fdfb2059240';sdkSha256=$SdkSha256;coreSha256=$m.Groups[1].Value;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
+    if ($EnableSignedDecision) { $manifest.signedDecision=$true }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'candidate-manifest.json') -Encoding UTF8
     Write-Host "NON-RELEASE candidate: $out"
 } catch {
