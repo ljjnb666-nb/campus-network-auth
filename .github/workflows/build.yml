@@ -551,7 +551,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ljjnb666-nb/chezhi-license
-          ref: 1c1a81aab85be35301a3a5ef469cd1a9d8201769
+          ref: e8901414a6ae44692cb1c273bf48badd68edf5a5
           path: sdk-fixture-source
           persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5

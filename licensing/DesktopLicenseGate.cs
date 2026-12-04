@@ -14,6 +14,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private LicenseCoordinator coordinator;
     private bool closed,busy,activated;
     private int generation;
+    private long automaticRetryAt;
     private string localMessage;
     private byte[] pendingCard,pendingFingerprint;
     private byte[] revalidationDigest,revalidationFingerprint;
@@ -30,6 +31,8 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal bool FixtureDefaultRemember;
     internal string FixtureOfflinePath;
     internal Action FixtureAfterDispatch;
+    internal bool FixtureAutomaticLease;
+    internal void FixtureLeaseRetryDue(){automaticRetryAt=0;}
     internal DesktopLicenseGate(Guid id)
     {
         if(id==Guid.Empty)throw new ArgumentException("fixture");
@@ -124,7 +127,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private void Reset()
     {
         if(coordinator!=null){coordinator.Dispose();coordinator=null;}
-        activated=false;offlineAdmission=null;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
+        activated=false;offlineAdmission=null;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
     }
     private void ClearPendingSave()
     {
@@ -207,6 +210,72 @@ internal sealed class DesktopLicenseGate : IDisposable
         }
         finally{Array.Clear(digest,0,digest.Length);}
     }
+    private bool AutomaticLeaseEnabled
+    {
+        get
+        {
+#if CHEZHI_LICENSE_UI_TEST
+            return FixtureAutomaticLease;
+#else
+            return true;
+#endif
+        }
+    }
+
+    // Runs in the coordinator's existing worker and native ticket.
+    // Only a fresh verified ordinary decision may trigger lease issuance.
+    private LicenseStatus RefreshAutomaticLease(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,
+        LicenseMetadata initial,OfflineCheck offline,Action markHandled,out LicenseMetadata result)
+    {
+        result=initial;
+        if(!sdk.SupportsAutomaticLease||!DesktopAuthorizationPolicy.ShouldRefreshLease(initial,
+            offline==null?null:offline.Claims,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+            return LicenseStatus.Ok;
+        if(offline==null)return LicenseStatus.InternalFailure;
+        // Resolve the ordinary online attempt before writing a new fence.
+        // Never allow a stale outcome to clear someone else's attempt.
+        if(offline.Checkpoint!=null)
+        {
+            if(!offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Ok))
+                return LicenseStatus.InternalFailure;
+            markHandled();
+        }
+        byte[] hash;
+        using(var sha=System.Security.Cryptography.SHA256.Create())hash=sha.ComputeHash(card);
+        try
+        {
+            var pending=offline.Store.BeginAutomaticRequest(sdk,key,hash);
+            LicenseMetadata next;byte[] raw;
+            LicenseStatus status=sdk.AuthorizeWithLease(LicenseOperation.Renew,card,key,pending.Request,out next,out raw);
+            if(status==LicenseStatus.Ok)
+            {
+                try
+                {
+                    if(next==null||next.Revision<initial.Revision)throw new InvalidDataException("Lease revision rollback.");
+                    offline.Store.CommitAutomaticGrant(sdk,key,pending,next,raw);
+                    result=next;return LicenseStatus.Ok;
+                }
+                catch(Exception)
+                {
+                    offline.Store.FinishAutomaticFailure(pending,LicenseStatus.UntrustedResponse);
+                    result=null;return LicenseStatus.UntrustedResponse;
+                }
+            }
+            if(!offline.Store.FinishAutomaticFailure(pending,status))
+            {result=null;return LicenseStatus.InternalFailure;}
+            // A disabled/older lease endpoint or transient outage is not a
+            // denial. Keep only the original verified online receipt, not
+            // an extended receipt or a newly invented offline grant.
+            if(status==LicenseStatus.Unavailable||status==LicenseStatus.RetryLater)
+            {
+                automaticRetryAt=clock.ElapsedMilliseconds+600000;
+                return LicenseStatus.Ok;
+            }
+            result=null;return status;
+        }
+        finally{Array.Clear(hash,0,hash.Length);}
+    }
+
     private async Task<bool> CheckOnlineAsync(LicenseOperation op,int epoch)
     {
         LicenseCoordinator current=coordinator;
@@ -227,8 +296,14 @@ internal sealed class DesktopLicenseGate : IDisposable
             return false;
         }
         bool paired=offline!=null&&offline.Checkpoint!=null;
+        bool outcomeHandled=false;
+        LicenseCoordinator.VerifiedOnlineFollowup followup=null;
+        if(AutomaticLeaseEnabled&&offline!=null&&clock.ElapsedMilliseconds>=automaticRetryAt)
+            followup=delegate(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,LicenseMetadata initial,out LicenseMetadata result){
+                return RefreshAutomaticLease(sdk,key,card,initial,offline,delegate{outcomeHandled=true;},out result);
+            };
         Task<bool> call=closed||epoch!=generation||current!=coordinator?null:
-            current.VerifyAsync(op,paired?offline.Claims.Revision:0);
+            current.VerifyAsync(op,paired?offline.Claims.Revision:0,followup);
         if(call==null&&paired)
             await Task.Run(delegate{offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Cancelled);});
 #if CHEZHI_LICENSE_UI_TEST
@@ -243,7 +318,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         renewal.Record(phase,clock.ElapsedMilliseconds);
         if(!paired&&offline!=null&&(phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
             localMessage=OfflineStatusMessage(offline.State);
-        if(call!=null&&paired)
+        if(call!=null&&paired&&!outcomeHandled)
         {
             LicenseStatus outcome=ok?LicenseStatus.Ok:
                 phase==AuthorizationPhase.Denied?LicenseStatus.Denied:

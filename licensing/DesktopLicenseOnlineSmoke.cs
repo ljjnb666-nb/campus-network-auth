@@ -360,6 +360,43 @@ internal static class DesktopLicenseOnlineSmoke
         }
     }
 
+    private static async Task CheckAutomaticLeaseRuntime(Form owner,Guid id,string directory)
+    {
+        string mode=Path.Combine(directory,"offline-mode");
+        var sdk=new NativeLicenseClient(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"chezhi_license_sdk.dll"),
+            CandidateTrust.DllHash,CandidateTrust.Origin,CandidateTrust.Scope,CandidateTrust.SigningKey,CandidateTrust.CA);
+        using(var key=DeviceEnrollment.Fixture(id).OpenExisting())
+        {
+            var store=OfflineLicenseStore.Fixture(id,key.Fingerprint,CandidateTrust.Scope);
+            try
+            {
+                byte[] card;
+                Check(LicenseCardInput.TryNormalize(FixtureCard,out card),"runtime card");
+                try{LicenseCardStore.Fixture(id).Save(card,key.Fingerprint,CandidateTrust.Scope);}
+                finally{Array.Clear(card,0,card.Length);}
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
+                    Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"runtime auto lease online admission");
+                Check(store.VerifyStored(sdk,key)!=null,"runtime did not persist automatic lease");
+                File.WriteAllText(mode,"unavailable");
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
+                    Check(await gate.VerifyAsync(owner,false)&&gate.Allowed&&gate.FixtureDialogCount==0,
+                        "runtime cold offline admission");
+                File.Delete(mode);
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
+                    Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"runtime online recovery");
+                File.WriteAllText(mode,"denied");
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
+                    Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed&&gate.RequiresReactivation,
+                        "runtime denial did not require reactivation");
+                File.WriteAllText(mode,"unavailable");
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
+                    Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed,"runtime denied lease survived offline restart");
+                Console.WriteLine("PASS automatic lease runtime: first online issuance, cold offline startup, online recovery and durable denial");
+            }
+            finally{File.Delete(mode);Registry.CurrentUser.DeleteSubKey(store.FixturePath,false);}
+        }
+    }
+
     private static async Task CheckOfflineRecovery(Form owner,Guid id,string directory)
     {
         string mode=Path.Combine(directory,"offline-mode");
@@ -626,6 +663,7 @@ internal static class DesktopLicenseOnlineSmoke
                         await Program.CheckOnlineMainWindowFixture(id,FixtureCard);
                         await CheckOfflineRecovery(owner,id,Path.GetDirectoryName(Path.GetFullPath(args[0])));
                         CheckAutomaticLeaseStore(id);
+                        await CheckAutomaticLeaseRuntime(owner,id,Path.GetDirectoryName(Path.GetFullPath(args[0])));
                         result=0;
                     }
                     catch(Exception ex){Console.Error.WriteLine(ex.GetType().Name+": "+ex.Message);}

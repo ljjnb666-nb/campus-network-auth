@@ -131,7 +131,7 @@ internal static class CandidateTrust {
     if ($updateStamp) { Remove-Item -LiteralPath $updateStamp -Force }
     Remove-Item -LiteralPath $trust,$coreCopy -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($exe+'.config')
-    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='1c1a81aab85be35301a3a5ef469cd1a9d8201769';sdkSha256=$SdkSha256;coreSha256=$m.Groups[1].Value;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
+    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='e8901414a6ae44692cb1c273bf48badd68edf5a5';sdkSha256=$SdkSha256;coreSha256=$m.Groups[1].Value;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
