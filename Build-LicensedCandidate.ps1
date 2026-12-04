@@ -14,6 +14,7 @@ param(
     [ValidatePattern('^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$')][string]$UpdateVersion,
     [string]$VelopackAssemblyPath = '',
     [string]$NewtonsoftAssemblyPath = '',
+    [ValidatePattern('\A[0-9a-f]{40}\z')][string]$SourceCommit,
     [switch]$EnableUpdateInstall,
     [switch]$EnableSignedDecision
 )
@@ -136,6 +137,7 @@ internal static class CandidateTrust {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($exe+'.config')
     $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='0ddc002026dc411f44924fa60a410fdfb2059240';sdkSha256=$SdkSha256;coreSha256=$m.Groups[1].Value;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
+    if ($SourceCommit) { $manifest.sourceCommit=$SourceCommit }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }

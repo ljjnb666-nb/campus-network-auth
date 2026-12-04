@@ -35,6 +35,10 @@
 
 构建启用安装的许可客户端后，用 `updater/Pack-WindowsCandidate.ps1` 生成全量包和 Setup。输入是候选目录、Velopack 1.2.161 CLI 的原始 nupkg、已独立核验的 .NET 10 x64 运行时及其 `dotnet.exe` SHA256，以及尚不存在的输出目录。脚本使用构建环境中的 Go 核对 Setup 内嵌全量包与单独输出的全量包一致，并核对候选清单、固定依赖、包内摘要及安装身份 `CheZhiCampus / CheZhi-LicensedCandidate.exe / win-x64`，输出 `package-manifest.json`，包含候选文件、Velopack CLI 和 .NET 启动程序的输入摘要。托管验收从已校验的 .NET ZIP 解压后记录启动程序摘要，并在打包阶段沿用。完整 .NET 运行时仍需通过独立可信归档核验。清单的 installedFileSha256 记录 ZIP 内所有 lib/app 文件的完整路径和摘要，包括 Velopack 生成的载荷；授权 SDK 等要求出现在安装目录根部。交付分发前对 Setup 完成独立 Authenticode 签名并以签名后的文件重新计算摘要，再走服务端发布审批。
 
+打包时将同一三段版本用于更新助手的 `main.currentVersion` 和桌面构建的 `-UpdateVersion`，并通过 `-SourceCommit` 记录构建源码。使用 `-PreviousPackageManifest` 指向当前产品最高已发版本的归档清单及与它同目录的全量包。打包器校验前版的摘要和产品元数据，拒绝同版本、降级或产品标识漂移。首次打包使用显式 `-InitialInstall`。
+
+内部手动验收使用 `-IncludeManualInstaller` 生成 `CheZhiCampus-Manual-Setup.exe`。它在安装前复核当前版本和共享安装锁，拒绝降级或正在运行的客户端，重复运行同版本直接结束。经用户确认后调用内嵌的 Velopack Setup，并复核安装后的版本和桌面文件摘要。直接用于更新分发的 Velopack Setup 仍由现有签名、授权及恢复流程处理。标准用户安装、升级、失败和回退应在隔离 Windows 用户或虚拟机验证。
+
 ## M10-B.2 分发候选
 
 客户端读取单个 catalog-envelope.json 对象。catalog 和 signature 字段均为 Base64，分别装载既有规范 JSON 和分离签名。每次发布以单个 R2 对象替换渠道的清单，保留较高序号空发布来撤回。离线签名工具同时输出原分离文件供管理端只读校验。包由按 SHA256 命名的固定路径读取，Worker 不提供写接口，R2 发布身份和对象不可变策略独立管控。发布前安装校验仍需在实际 Velopack 安装交接点完成，暂存状态不构成安装授权。
