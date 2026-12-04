@@ -97,7 +97,7 @@ namespace Chezhi.Licensing
         private sealed class Record
         {
             internal byte[] Pending=new byte[32],Consumed=new byte[32],License=new byte[12],Grant=new byte[271];
-            internal ulong Revision;
+            internal ulong Revision,DenialRevision;
             internal long ObservedAt;
             internal bool Denied,Version2;
             internal byte[] UnresolvedAttempt=new byte[AttemptLength];
@@ -121,10 +121,12 @@ namespace Chezhi.Licensing
                     bool v2=raw.Length==RecordLength+1&&raw[0]==2&&raw[RecordLength]<=1;
                     bool v3=raw.Length==RecordLength+1+AttemptLength&&raw[0]==3&&raw[RecordLength]==0;
                     bool v4=raw.Length==RecordLength+1+AttemptLength+64&&raw[0]==4&&raw[RecordLength]<=1;
-                    if(!v1&&!v2&&!v3&&!v4)throw new InvalidDataException("Offline record version.");
-                    var record=new Record{Version2=v2||v4,Denied=(v2||v4)&&raw[RecordLength]==1};
-                    if(v3||v4)Buffer.BlockCopy(raw,RecordLength+1,record.UnresolvedAttempt,0,AttemptLength);
-                    if(v4)
+                    bool v5=raw.Length==RecordLength+1+AttemptLength+64+8&&raw[0]==5&&raw[RecordLength]==1;
+                    if(!v1&&!v2&&!v3&&!v4&&!v5)throw new InvalidDataException("Offline record version.");
+                    var record=new Record{Version2=v2||v4||v5,Denied=(v2||v4||v5)&&raw[RecordLength]==1};
+                    if(v5)record.DenialRevision=BitConverter.ToUInt64(raw,RecordLength+1+AttemptLength+64);
+                    if(v3||v4||v5)Buffer.BlockCopy(raw,RecordLength+1,record.UnresolvedAttempt,0,AttemptLength);
+                    if(v4||v5)
                     {
                         Buffer.BlockCopy(raw,RecordLength+1+AttemptLength,record.AutoNonce,0,32);
                         Buffer.BlockCopy(raw,RecordLength+1+AttemptLength+32,record.AutoCard,0,32);
@@ -137,8 +139,12 @@ namespace Chezhi.Licensing
                         empty!=Zero(record.Consumed)||empty!=Zero(record.Grant)||
                         (empty?record.ObservedAt!=0||record.Denied:record.ObservedAt<=0)||
                         (v3&&(empty||Zero(record.UnresolvedAttempt)))||
-                        (v4&&(Zero(record.AutoNonce)||Zero(record.AutoCard)||Equal(record.AutoNonce,record.Consumed)||
-                            Equal(record.AutoNonce,record.Pending)||(record.Denied||empty)&&!Zero(record.UnresolvedAttempt)))||
+                        ((v4||v5)&&(Zero(record.AutoNonce)!=Zero(record.AutoCard)||
+                            (!Zero(record.AutoNonce)&&(Equal(record.AutoNonce,record.Consumed)||Equal(record.AutoNonce,record.Pending)))||
+                            (record.Denied||empty)&&!Zero(record.UnresolvedAttempt)))||
+                        (v4&&Zero(record.AutoNonce))||
+                        (v5&&(empty||record.DenialRevision==0||record.DenialRevision<record.Revision||
+                            record.DenialRevision>(ulong)Int64.MaxValue))||
                         (!Zero(record.Pending)&&Equal(record.Pending,record.Consumed)))
                         throw new InvalidDataException("Invalid offline checkpoint.");
                     return record;
@@ -151,14 +157,19 @@ namespace Chezhi.Licensing
             bool v2=value.Version2||value.Denied;
             bool v3=!Zero(value.UnresolvedAttempt);
             bool v4=!Zero(value.AutoNonce);
-            byte[] raw=new byte[RecordLength+(v4?1+AttemptLength+64:v3?1+AttemptLength:v2?1:0)];
-            raw[0]=(byte)(v4?4:v3?3:v2?2:1);
-            if(v4)
+            bool v5=value.DenialRevision!=0;
+            if(v5&&(!value.Denied||value.Revision==0||value.DenialRevision<value.Revision||
+                value.DenialRevision>(ulong)Int64.MaxValue||v3))
+                throw new InvalidDataException("Invalid signed denial checkpoint.");
+            byte[] raw=new byte[RecordLength+(v5?1+AttemptLength+64+8:v4?1+AttemptLength+64:v3?1+AttemptLength:v2?1:0)];
+            raw[0]=(byte)(v5?5:v4?4:v3?3:v2?2:1);
+            if(v4||v5)
             {
                 raw[RecordLength]=(byte)(value.Denied?1:0);
                 Buffer.BlockCopy(value.UnresolvedAttempt,0,raw,RecordLength+1,AttemptLength);
                 Buffer.BlockCopy(value.AutoNonce,0,raw,RecordLength+1+AttemptLength,32);
                 Buffer.BlockCopy(value.AutoCard,0,raw,RecordLength+1+AttemptLength+32,32);
+                if(v5)Buffer.BlockCopy(BitConverter.GetBytes(value.DenialRevision),0,raw,RecordLength+1+AttemptLength+64,8);
             }
             else if(v3)Buffer.BlockCopy(value.UnresolvedAttempt,0,raw,RecordLength+1,AttemptLength);
             else if(v2)raw[RecordLength]=(byte)(value.Denied?1:0);
@@ -239,7 +250,7 @@ namespace Chezhi.Licensing
                     Equal(history.Consumed,nonce)||claim.Revision<history.Revision))
                     throw new InvalidDataException("Offline grant does not match the last verified checkpoint for this card.");
                 // A denied grant cannot be revived by reimporting the same revision.
-                if((history.Denied||(!confirmedAutomatic||!Object.ReferenceEquals(history,state))&&!Zero(history.UnresolvedAttempt))&&claim.Revision<=history.Revision)
+                if((history.Denied||(!confirmedAutomatic||!Object.ReferenceEquals(history,state))&&!Zero(history.UnresolvedAttempt))&&claim.Revision<=Math.Max(history.Revision,history.DenialRevision))
                     throw new InvalidDataException("Restricted offline revision requires newer signed grant.");
                 if(changingCard)
                 {
@@ -250,7 +261,7 @@ namespace Chezhi.Licensing
                     Write(state,HistoryName(state.License));
                     state.Pending=pending;state.AutoNonce=autoNonce;state.AutoCard=autoCard;
                 }
-                state.Denied=false;
+                state.Denied=false;state.DenialRevision=0;
                 state.UnresolvedAttempt=new byte[AttemptLength];
                 state.Consumed=nonce;state.Pending=new byte[32];ClearAutomatic(state);
                 state.License=id;state.Revision=claim.Revision;state.ObservedAt=now;state.Grant=raw;
@@ -265,6 +276,20 @@ namespace Chezhi.Licensing
         private static byte[] CardId(byte[] hash)
         {
             byte[] id=new byte[12];Buffer.BlockCopy(hash,0,id,0,id.Length);return id;
+        }
+
+        // A denied grant carries a separate epoch floor: never rewrite its signed revision.
+        // A different card has an independent history under the same device/scope.
+        internal ulong MinimumOnlineRevision(byte[] cardHash)
+        {
+            if(cardHash==null||cardHash.Length!=32||Zero(cardHash))throw new ArgumentException("Invalid card digest.");
+            byte[] id=CardId(cardHash);
+            return Lease(delegate{
+                Record state=Read();
+                if(!Equal(state.License,id))state=Read(HistoryName(id));
+                if(state.Revision!=0&&!Equal(state.License,id))throw new InvalidDataException("Invalid card history.");
+                return Math.Max(state.Revision,state.DenialRevision);
+            });
         }
 
         // Persist the request before dispatch; fence same-card admission.
@@ -325,9 +350,10 @@ namespace Chezhi.Licensing
                 return Promote(state,wire,id,claim,request.Nonce,now,true);
             });
         }
-        internal bool FinishAutomaticFailure(AutomaticRequest request,LicenseStatus status)
+        internal bool FinishAutomaticFailure(AutomaticRequest request,LicenseStatus status,ulong denialRevision=0)
         {
-            if(status==LicenseStatus.Ok)return false;
+            if(status==LicenseStatus.Ok||denialRevision>(ulong)Int64.MaxValue||
+                (denialRevision!=0&&status!=LicenseStatus.Denied))return false;
             return Lease(delegate{
                 Record state=Read();
                 if(!MatchesAutomatic(state,request))return false;
@@ -335,6 +361,8 @@ namespace Chezhi.Licensing
                 {
                     if(status==LicenseStatus.Denied)
                     {
+                        if(denialRevision!=0&&denialRevision<Math.Max(state.Revision,state.DenialRevision))return false;
+                        state.DenialRevision=Math.Max(state.DenialRevision,denialRevision);
                         state.Denied=true;state.Version2=true;state.UnresolvedAttempt=new byte[AttemptLength];
                     }
                     else if(!request.Inherited&&(status==LicenseStatus.Unavailable||status==LicenseStatus.RetryLater||
@@ -474,8 +502,9 @@ namespace Chezhi.Licensing
         }
         // A fence inherited from an interrupted attempt needs a confirmed
         // online result. A transient failure can release only a fresh fence.
-        internal bool RecordOnlineOutcome(RevalidationCheckpoint checkpoint,LicenseStatus status)
+        internal bool RecordOnlineOutcome(RevalidationCheckpoint checkpoint,LicenseStatus status,ulong denialRevision=0)
         {
+            if(denialRevision>(ulong)Int64.MaxValue||(denialRevision!=0&&status!=LicenseStatus.Denied))return false;
             if(checkpoint==null||
                 !Equal(checkpoint.ScopeDigest,Digest(entropy)))return false;
             bool confirmed=status==LicenseStatus.Ok||status==LicenseStatus.Denied;
@@ -489,11 +518,13 @@ namespace Chezhi.Licensing
                 if(checkpoint.Attempt==null)
                 {
                     if(!Zero(state.UnresolvedAttempt))return false;
-                    if(state.Denied)return true;
+                    if(state.Denied)return denialRevision==0||denialRevision==state.DenialRevision;
                 }
                 else if(!Equal(state.UnresolvedAttempt,checkpoint.Attempt))return false;
+                if(denialRevision!=0&&denialRevision<Math.Max(state.Revision,state.DenialRevision))return false;
                 ClearAutomatic(state);
                 state.Denied=status==LicenseStatus.Denied;
+                state.DenialRevision=state.Denied?Math.Max(state.DenialRevision,denialRevision):0;
                 state.UnresolvedAttempt=new byte[AttemptLength];
                 state.Version2=true;
                 Write(state);

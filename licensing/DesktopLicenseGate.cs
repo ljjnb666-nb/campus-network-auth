@@ -179,6 +179,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         internal LicenseMetadata Claims;
         internal OfflineGrantState State;
         internal long LastUtc,Deadline;
+        internal ulong MinimumRevision;
     }
     private async Task<OfflineCheck> CaptureOfflineCheckAsync()
     {
@@ -204,6 +205,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                     long utc=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     LicenseMetadata claims=store.BeginRevalidation(CreateClient(),key,digest,out checkpoint,out state,forDispatch:true);
                     return new OfflineCheck{Store=store,Checkpoint=checkpoint,Claims=claims,LastUtc=utc,State=state,
+                        MinimumRevision=store.MinimumOnlineRevision(digest),
                         Deadline=claims==null?0:started+Math.Max(0,claims.ExpiresAt-utc)*1000};
                 }
             });
@@ -279,7 +281,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                     result=null;return LicenseStatus.UntrustedResponse;
                 }
             }
-            if(!offline.Store.FinishAutomaticFailure(pending,status))
+            if(!offline.Store.FinishAutomaticFailure(pending,status,denialRevision))
             {result=null;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;return LicenseStatus.InternalFailure;}
             // A disabled/older lease endpoint or transient outage is not a
             // denial. Keep only the original verified online receipt, not
@@ -324,7 +326,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                     signedDecision,out result,out reason,out denialRevision);
             };
         Task<bool> call=closed||epoch!=generation||current!=coordinator?null:
-            current.VerifyAsync(op,paired?offline.Checkpoint.MinimumRevision:0,followup);
+            current.VerifyAsync(op,offline==null?0:Math.Max(offline.MinimumRevision,paired?offline.Checkpoint.MinimumRevision:0),followup);
         if(call==null&&paired)
             await Task.Run(delegate{offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Cancelled);});
 #if CHEZHI_LICENSE_UI_TEST
@@ -349,7 +351,8 @@ internal sealed class DesktopLicenseGate : IDisposable
             {
                 // The exact-grant snapshot prevents a late denial from
                 // overwriting a replacement authorization.
-                bool recorded=await Task.Run(delegate{return offline.Store.RecordOnlineOutcome(offline.Checkpoint,outcome);});
+                ulong denialRevision=outcome==LicenseStatus.Denied?current.DenialRevision:0;
+                bool recorded=await Task.Run(delegate{return offline.Store.RecordOnlineOutcome(offline.Checkpoint,outcome,denialRevision);});
                 if(!closed&&epoch==generation&&current==coordinator)
                 {
                     if(!recorded&&outcome==LicenseStatus.Denied)

@@ -145,9 +145,17 @@ internal static class DesktopOfflineTransferSmoke
                     var stale=new OfflineLicenseStore.RevalidationCheckpoint((byte[])checkpoint.ScopeDigest.Clone(),staleGrant);
                     Require(!afterFailure.RecordOnlineOutcome(stale,LicenseStatus.Denied),"stale grant checkpoint accepted");
                     Require(afterFailure.VerifyStored(trusted,key).Revision==2,"stale denial modified current grant");
-                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"explicit denial not persisted");
-                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied),"denial not idempotent");
-                    Reject(delegate{afterFailure.VerifyStored(trusted,key);},"denied grant still accepted");
+                    Require(!afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied,1),"rollback denial accepted");
+                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied,5),"signed denial epoch not persisted");
+                    Require(afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied,5),"denial not idempotent");
+                    Require(!afterFailure.RecordOnlineOutcome(checkpoint,LicenseStatus.Denied,4),"stale denial overwrote epoch");
+                    var reopened=OfflineLicenseStore.Fixture(slot,fp,scope);
+                    reopened.FixtureUnixNow=future;
+                    Require(reopened.MinimumOnlineRevision(cardHash)==5,"denial floor lost across reopen");
+                    Reject(delegate{reopened.VerifyStored(trusted,key);},"denied grant still accepted");
+                    OfflineLicenseStore.RevalidationCheckpoint deniedCheckpoint;
+                    Require(reopened.BeginRevalidation(trusted,key,cardHash,out deniedCheckpoint,forDispatch:true)==null,
+                        "denied lease admitted after reopen");
                 }
             }
             Console.WriteLine("DESKTOP_OFFLINE_TRANSFER_"+mode.ToUpperInvariant()+"_PASS");
