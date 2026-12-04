@@ -61,9 +61,23 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal bool Busy {get{return busy;}}
     // Denied is an authoritative rejection, not a network failure or a
     // short-lived online proof reaching its refresh deadline.
-    internal bool RequiresReactivation {get{return !closed&&coordinator!=null&&coordinator.Phase==AuthorizationPhase.Denied;}}
+    internal bool RequiresReactivation {get{return Access==DesktopAuthorizationAccess.Rejected;}}
     private bool OnlineAllowed {get{return !closed&&coordinator!=null&&coordinator.CanStartProtectedOperation;}}
-    internal bool Allowed {get{return OnlineAllowed||OfflineAllowed();}}
+    private DesktopAuthorizationAccess Access
+    {
+        get
+        {
+            if(closed)return DesktopAuthorizationAccess.Stopped;
+            if(coordinator==null)return DesktopAuthorizationAccess.RecoveryOnly;
+            var phase=coordinator.Phase;
+            // Do not consult the local grant on denial, security failure,
+            // or while an online decision is unresolved.
+            bool offline=(phase==AuthorizationPhase.NetworkUnavailable||
+                phase==AuthorizationPhase.RetryLater)&&OfflineAllowed();
+            return DesktopAuthorizationPolicy.Project(phase,OnlineAllowed,offline);
+        }
+    }
+    internal bool Allowed {get{return DesktopAuthorizationPolicy.AllowsProtectedOperation(Access);}}
 
     private bool OfflineAllowed()
     {
@@ -317,7 +331,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         try
         {
             if(replace&&!interactive)return false;
-            if(!replace&&offlineAdmission!=null&&!renewal.Due(clock.ElapsedMilliseconds)&&OfflineAllowed())
+            if(!replace&&offlineAdmission!=null&&!renewal.Due(clock.ElapsedMilliseconds)&&Access==DesktopAuthorizationAccess.Offline)
                 return true;
             if(coordinator==null&&!replace)
             {
@@ -529,7 +543,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         {
             if(closed)return "授权已关闭。";
             if(busy)return "授权操作正在进行，请稍后。";
-            if(OfflineAllowed())
+            if(Access==DesktopAuthorizationAccess.Offline)
                 return coordinator.Phase==AuthorizationPhase.RetryLater?
                     "离线授权有效；在线授权服务繁忙。":"离线授权有效；等待在线授权复核。";
             if(coordinator==null)return localMessage??"未完成授权，请核对卡密、设备身份及可信配置。";
