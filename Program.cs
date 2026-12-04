@@ -1436,6 +1436,11 @@ internal static class Program
                 if (!window.CheckDisposedResourcesForTest() || corePath != null)
                     throw new InvalidOperationException("Online main-window fixture cleanup failed.");
             }
+            using (var reopened = new MainWindow(dir, true, id))
+            {
+                reopened.Show();
+                await reopened.CheckSavedStartupAuthorizationForTest();
+            }
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }
@@ -2218,7 +2223,7 @@ internal static class Program
                     Process licenseProcess = running;
                     bool activeSession = activeTask != null && licenseProcess != null &&
                         !Object.ReferenceEquals(licenseProcess, completedProcess);
-                    bool attempted = await licenseGate.RenewIfDueAsync(activeSession);
+                    bool attempted = await licenseGate.RenewIfDueAsync(activeSession || !authorizationLocked);
                     if (IsDisposed || Disposing || resourcesDisposed) return;
                     if (licenseEpoch == taskGeneration && Object.ReferenceEquals(running, licenseProcess) &&
                         !licenseGate.Allowed && !stopping && (!activeSession || !userStopped) &&
@@ -3251,6 +3256,21 @@ internal static class Program
             ShowFromTray();
             RequireFixture(Visible && licenseGate.Allowed, "tray reopen lost authorized idle context");
             Console.WriteLine("PASS real MainWindow authorization, offline safety boundary, stop invalidation, suspend/resume and tray");
+            licenseGate.FixtureCard = "AAAAA-AAAAA-AAAAA-AAAAA-AAAAA";
+            RequireFixture(!await licenseGate.VerifyAsync(this, true, true) && licenseGate.RequiresReactivation,
+                "fixture authoritative denial missing");
+            licenseGate.FixtureCancel = true;
+            RequireFixture(!await RunAuthorizationEntryAsync(false) && authorizationLocked && !prepare.Enabled &&
+                restore.Enabled && connect.Text == "激活软件" && !licenseGate.Allowed,
+                "denied authorization did not enter recovery-only mode");
+            Console.WriteLine("PASS authoritative denial returned to activation, cancellation kept recovery-only access");
+        }
+        internal async Task CheckSavedStartupAuthorizationForTest()
+        {
+            RequireFixture(await RunAuthorizationEntryAsync(true) && licenseGate.Allowed &&
+                licenseGate.FixtureDialogCount == 0 && !authorizationLocked,
+                "fresh MainWindow failed silent saved-card startup");
+            Console.WriteLine("PASS fresh MainWindow reused verified DPAPI card without activation dialog");
         }
 #endif
 
@@ -3980,6 +4000,7 @@ internal static class Program
             licenseManagementPending = true;
             authorizationLocked = true;
             retryTimer.Stop();
+            if (running == null || Object.ReferenceEquals(running, completedProcess)) activeTask = null;
             tray.Visible = false;
             Hide();
             RefreshOperationPermissions();
@@ -3998,7 +4019,7 @@ internal static class Program
                     while (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     {
                         var choice = MessageBox.Show(this, licenseGate.Message +
-                            "\n\n是：重新核验已保存的卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
+                            "\n\n是：重新核验当前卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
                             "软件授权未完成", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
                         if (choice == DialogResult.Cancel) break;
                         authorized = await licenseGate.VerifyAsync(this, choice == DialogResult.No, choice == DialogResult.No);
