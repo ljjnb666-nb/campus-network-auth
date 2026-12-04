@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted CI fixture only' }
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $sdk=(Resolve-Path -LiteralPath $SdkSource).Path
-$pin='57369b9097534530db1b018e2ff9adbaa24c6578'
+$pin='a02d23f4f74704cacca2b179da275309c94848b7'
 if ((git -C $sdk rev-parse HEAD).Trim() -cne $pin) { throw 'SDK checkout mismatch' }
 foreach ($name in @('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs','LicenseCoordinator.cs')) {
     if ((Get-FileHash -LiteralPath (Join-Path $root ('licensing/'+$name)) -Algorithm SHA256).Hash -cne
@@ -34,10 +34,56 @@ try {
         if ($LASTEXITCODE -ne 0) {throw 'Fixture build failed'}
     } finally {Pop-Location}
     $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $sources=@('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs','LicenseCoordinator.cs','DesktopLicenseGate.cs','LicenseCardStore.cs','LicenseRenewalSchedule.cs','LicenseCardInput.cs','DesktopLicenseOnlineSmoke.cs') | ForEach-Object {(Resolve-Path -LiteralPath (Join-Path $root ('licensing/'+$_))).Path}
+    $sources=@('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs','LicenseCoordinator.cs','DesktopLicenseGate.cs','LicenseCardStore.cs','LicenseRenewalSchedule.cs','LicenseCardInput.cs','OfflineLicenseStore.cs','DesktopLicenseOnlineSmoke.cs') | ForEach-Object {(Resolve-Path -LiteralPath (Join-Path $root ('licensing/'+$_))).Path}
     $sources+=@('Program.cs','CredentialStore.cs','ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs') | ForEach-Object {(Resolve-Path -LiteralPath (Join-Path $root $_)).Path}
     $exe=Join-Path $temp 'OnlineSmoke.exe'
     & $csc /nologo /target:exe /platform:x64 /main:DesktopLicenseOnlineSmoke /define:CHEZHI_LICENSED,CHEZHI_LICENSE_UI_TEST,CHEZHI_SDK_TEST,CHEZHI_CARD_TEST /r:System.dll /r:System.Core.dll /r:System.Security.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.ServiceProcess.dll /r:System.Management.dll "/out:$exe" $sources
     if ($LASTEXITCODE -ne 0) {throw 'Desktop online fixture compile failed'}
     & (Join-Path $sdk 'sdk/windows/Run-OnlineSmoke.ps1') -Bin $temp
+    $transfer=Join-Path $temp 'DesktopOfflineTransferSmoke.exe'
+    $transferSources=@('AuthorizationState.cs','WindowsDeviceKey.cs','NativeLicenseClient.cs','OfflineLicenseStore.cs','DesktopOfflineTransferSmoke.cs') |
+        ForEach-Object {(Resolve-Path -LiteralPath (Join-Path $root ('licensing/'+$_))).Path}
+    & $csc /nologo /target:exe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_LICENSE_UI_TEST /r:System.dll /r:System.Core.dll /r:System.Security.dll "/out:$transfer" $transferSources
+    if ($LASTEXITCODE -ne 0) {throw 'Desktop offline fixture compile failed'}
+    $offline=Join-Path $temp 'offline'
+    [void](New-Item -ItemType Directory -Path $offline)
+    $dll=Join-Path $temp 'chezhi_license_sdk.dll'
+    try {
+        & $transfer request $offline $dll
+        if ($LASTEXITCODE -ne 0) {throw 'Desktop offline export failed'}
+        $env:CHEZHI_OFFLINE_INTEROP_FIXTURE=$offline
+        Push-Location -LiteralPath $sdk
+        try {
+            go test -run '^TestWindowsOfflineInteropFixture$' -count=1 -v ./internal/sdk
+            if ($LASTEXITCODE -ne 0) {throw 'Desktop offline fixture signing failed'}
+        } finally {Pop-Location}
+        foreach($mode in @('import','reopen','denied')) {
+            & $transfer $mode $offline $dll
+            if ($LASTEXITCODE -ne 0) {throw "Desktop offline $mode failed"}
+        }
+    } finally {
+        Remove-Item Env:CHEZHI_OFFLINE_INTEROP_FIXTURE -ErrorAction SilentlyContinue
+        if ((Test-Path -LiteralPath (Join-Path $offline 'slot.bin')) -and
+            (Test-Path -LiteralPath (Join-Path $offline 'fingerprint.bin'))) {
+            & $transfer cleanup $offline $dll
+            if ($LASTEXITCODE -ne 0) {throw 'Desktop offline fixture cleanup failed'}
+        }
+    }
+    & (Join-Path $root 'updater/fixture/Invoke-WithPostgresFixture.ps1') -Action {
+        $previousFixture = $env:CHEZHI_WINDOWS_OFFLINE_FIXTURE
+        $env:CHEZHI_WINDOWS_OFFLINE_FIXTURE = $exe
+        Push-Location -LiteralPath $sdk
+        try {
+            $log = @(go test -run '^TestPostgresWindowsDesktopOfflineLifecycle$' -count=1 -v .)
+            $testExit = $LASTEXITCODE
+            $log | Write-Host
+            if ($testExit -ne 0 -or !($log -match 'POSTGRES_DESKTOP_recover_PASS') -or
+                !($log -match 'POSTGRES_DESKTOP_cleanup_PASS')) {
+                throw 'Unified PostgreSQL and Windows offline lifecycle did not complete'
+            }
+        } finally {
+            Pop-Location
+            $env:CHEZHI_WINDOWS_OFFLINE_FIXTURE = $previousFixture
+        }
+    }
 } finally {Remove-Item -LiteralPath $temp -Recurse -Force}

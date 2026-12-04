@@ -1,11 +1,22 @@
 using System;
 using System.Text;
+using System.Security.Cryptography;
 
 // Same 25-character Crockford format as the issuer. Canonicalize before
 // any enrollment or online exchange; reject malformed input locally.
 internal static class LicenseCardInput
 {
     private const string Alphabet="0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    // Match issuer HashKey: SHA-256 over the canonical grouped ASCII card.
+    // Only the digest leaves this helper; clear the temporary card bytes.
+    internal static bool TryDigest(string input,out byte[] digest)
+    {
+        digest=null;
+        byte[] card;
+        if(!TryNormalize(input,out card))return false;
+        try{using(var sha=SHA256.Create())digest=sha.ComputeHash(card);return true;}
+        finally{Array.Clear(card,0,card.Length);}
+    }
     internal static bool TryNormalize(string input,out byte[] card)
     {
         card=null;
