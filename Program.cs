@@ -2214,8 +2214,8 @@ internal static class Program
                 // Expiry must not wait behind a slow WMI/SCM observation.
                 ExpireNetworkEvidence(evidenceClock.ElapsedMilliseconds);
 #if CHEZHI_LICENSED
-                // Existing session remains usable for safe recovery; no
-                // fresh protected operation may bypass the online gate.
+                // An authoritative denial uses the existing graceful core
+                // stop flow. Transport failure alone never stops a session.
                 if (!isSelfTest && !licenseManagementPending && !serviceBusy && !connectCheckPending &&
                     !stopping && !exitRequested && !powerSuspended)
                 {
@@ -2230,7 +2230,7 @@ internal static class Program
                         !exitRequested && !serviceBusy && !connectCheckPending)
                     {
                         if (!authorizationLocked && licenseGate.RequiresReactivation)
-                            await RunAuthorizationEntryAsync(false);
+                            await HandleAuthorizationRejectionAsync();
                         else if (attempted)
                             SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), ToneWarn);
                     }
@@ -3260,7 +3260,16 @@ internal static class Program
             RequireFixture(!await licenseGate.VerifyAsync(this, true, true) && licenseGate.RequiresReactivation,
                 "fixture authoritative denial missing");
             licenseGate.FixtureCancel = true;
-            RequireFixture(!await RunAuthorizationEntryAsync(false) && authorizationLocked && !prepare.Enabled &&
+            // Pending retry is canceled before entering activation; no
+            // actual campus authentication in this hosted fixture.
+            activeTask = new AuthTask("dummy-user", "dummy-pass", 1, false);
+            userStopped = false;
+            await HandleAuthorizationRejectionAsync();
+            RequireFixture(userStopped && activeTask == null && !retryTimer.Enabled &&
+                !authorizationLocked && licenseGate.RequiresReactivation,
+                "denial did not cancel scheduled connection");
+            await HandleAuthorizationRejectionAsync();
+            RequireFixture(authorizationLocked && !prepare.Enabled &&
                 restore.Enabled && connect.Text == "激活软件" && !licenseGate.Allowed,
                 "denied authorization did not enter recovery-only mode");
             Console.WriteLine("PASS authoritative denial returned to activation, cancellation kept recovery-only access");
@@ -3993,6 +4002,23 @@ internal static class Program
 
         // Own the presentation and management slot until the existing
         // verifier completes. No parallel activation or fresh network start.
+        private async Task HandleAuthorizationRejectionAsync()
+        {
+            if (!licenseGate.RequiresReactivation || authorizationLocked || stopping ||
+                serviceBusy || connectCheckPending || exitRequested || powerSuspended) return;
+            if ((running != null && !Object.ReferenceEquals(running, completedProcess)) ||
+                activeTask != null || retryTimer.Enabled)
+            {
+                // Cancel all scheduled starts before requesting graceful
+                // logout. Do not force-kill or hide the stop/recovery UI.
+                // The next evidence tick opens activation after cleanup.
+                try { BeginStop(); SetStatus("授权已被拒绝，正在停止认证并清理连接；完成后请重新激活。", ToneWarn, true); }
+                catch (Exception) { SetStatus("授权已被拒绝，停止请求未完成，请停止认证或恢复天翼。", ToneFail); }
+                return;
+            }
+            await RunAuthorizationEntryAsync(false);
+        }
+
         private async Task<bool> RunAuthorizationEntryAsync(bool checkSaved)
         {
             if (resourcesDisposed || IsDisposed || Disposing || exitRequested || powerSuspended ||
@@ -4014,8 +4040,8 @@ internal static class Program
                 if (!authorized && !isSelfTest && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                 {
                     // Explicitly choose retry or the recovery-only interface.
-                    // Keep an existing session available while the user buys
-                    // a replacement; never launch/retry a new protected core.
+                    // Only recovery operations remain available. Automatic
+                    // denial handling requests graceful logout before entry.
                     while (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     {
                         var choice = MessageBox.Show(this, licenseGate.Message +

@@ -303,7 +303,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 return RefreshAutomaticLease(sdk,key,card,initial,offline,delegate{outcomeHandled=true;},out result);
             };
         Task<bool> call=closed||epoch!=generation||current!=coordinator?null:
-            current.VerifyAsync(op,paired?offline.Claims.Revision:0,followup);
+            current.VerifyAsync(op,paired?offline.Checkpoint.MinimumRevision:0,followup);
         if(call==null&&paired)
             await Task.Run(delegate{offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Cancelled);});
 #if CHEZHI_LICENSE_UI_TEST
@@ -316,7 +316,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         localMessage=null;
         AuthorizationPhase phase=current.Phase;
         renewal.Record(phase,clock.ElapsedMilliseconds);
-        if(!paired&&offline!=null&&(phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
+        if(offline!=null&&(!paired||offline.Claims==null)&&(phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
             localMessage=OfflineStatusMessage(offline.State);
         if(call!=null&&paired&&!outcomeHandled)
         {
@@ -333,7 +333,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 {
                     if(!recorded&&outcome==LicenseStatus.Denied)
                         localMessage="授权请求被拒绝；本地授权记录已变更，未写入旧结果。";
-                    if(recorded&&(outcome==LicenseStatus.Unavailable||outcome==LicenseStatus.RetryLater))
+                    if(recorded&&offline.Claims!=null&&(outcome==LicenseStatus.Unavailable||outcome==LicenseStatus.RetryLater))
                         offlineAdmission=offline;
                 }
             }

@@ -373,8 +373,9 @@ namespace Chezhi.Licensing
         {
             internal readonly byte[] ScopeDigest,GrantDigest,Attempt;
             internal readonly bool NeedsConfirmedResult;
-            internal RevalidationCheckpoint(byte[] scope,byte[] grant,byte[] attempt=null,bool needsConfirmedResult=false)
-            {ScopeDigest=scope;GrantDigest=grant;Attempt=attempt;NeedsConfirmedResult=needsConfirmedResult;}
+            internal readonly ulong MinimumRevision;
+            internal RevalidationCheckpoint(byte[] scope,byte[] grant,byte[] attempt=null,bool needsConfirmedResult=false,ulong minimumRevision=0)
+            {ScopeDigest=scope;GrantDigest=grant;Attempt=attempt;NeedsConfirmedResult=needsConfirmedResult;MinimumRevision=minimumRevision;}
         }
         private static byte[] Digest(byte[] bytes)
         {using(var sha=SHA256.Create())return sha.ComputeHash(bytes);}
@@ -436,7 +437,21 @@ namespace Chezhi.Licensing
                     {
                         observed=status==LicenseStatus.OfflineGrantExpired?OfflineGrantState.Expired:
                             status==LicenseStatus.OfflineGrantClock?OfflineGrantState.ClockError:OfflineGrantState.TrustError;
-                        if(forDispatch)return null;
+                        if(forDispatch)
+                        {
+                            // Expiry is returned only AFTER signature, scope,
+                            // card, device fingerprint and nonce verification.
+                            // It is not admission, but keep the denial/revision
+                            // fence when asking the server about this same card.
+                            if(status==LicenseStatus.OfflineGrantExpired)
+                            {
+                                bool inherited=!Zero(state.UnresolvedAttempt);
+                                byte[] attempt=Guid.NewGuid().ToByteArray();
+                                state.UnresolvedAttempt=attempt;Write(state);
+                                verified=new RevalidationCheckpoint(Digest(entropy),Digest(state.Grant),attempt,inherited,state.Revision);
+                            }
+                            return null;
+                        }
                         throw new InvalidDataException("Stored grant and card were not verified.");
                     }
                     if(forDispatch)
@@ -445,7 +460,7 @@ namespace Chezhi.Licensing
                         byte[] attempt=Guid.NewGuid().ToByteArray();
                         state.UnresolvedAttempt=attempt;
                         Write(state);
-                        verified=new RevalidationCheckpoint(Digest(entropy),Digest(state.Grant),attempt,needsConfirmedResult);
+                        verified=new RevalidationCheckpoint(Digest(entropy),Digest(state.Grant),attempt,needsConfirmedResult,state.Revision);
                     }
                     else verified=new RevalidationCheckpoint(Digest(entropy),Digest(state.Grant));
                     observed=OfflineGrantState.Verified;
