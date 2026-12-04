@@ -29,6 +29,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal bool FixtureRemember,FixtureCancel,FixtureFirst;
     internal bool FixtureConfirmFirst=true;
     internal int FixtureDialogCount,FixtureConfirmationCount;
+    internal string FixtureLastVerifyButtonText;
     internal int FixtureOfflineAction=-1,FixtureOfflineDialogCount;
     internal bool FixtureDefaultRemember;
     internal string FixtureOfflinePath;
@@ -475,6 +476,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                     dialog.Shown+=delegate{
                         FixtureDialogCount++;
                         FixtureDefaultRemember=dialog.Remember;
+                        FixtureLastVerifyButtonText=((Button)dialog.AcceptButton).Text;
                         dialog.FixtureConfirmEnrollment=delegate{FixtureConfirmationCount++;return FixtureConfirmFirst;};
                         dialog.BeginInvoke((Action)delegate{
                             if(FixtureOfflineAction>=0)dialog.FixtureChooseOffline();
@@ -860,9 +862,9 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(identityOnly){enroll.Visible=false;tpm.Visible=false;remember.Visible=false;}
             panel.Controls.Add(new Label{Text=identityOnly?"仅在本机核对卡密与离线授权是否一致。不保存卡密，不进行联网验证或授予连接权限。":
                 offlineImported?"授权文件已导入。请填写购买的卡密继续验证，不要重复登记设备。联网不可用时按已签发授权规则处理。":
-                (String.IsNullOrEmpty(reason)?"":reason+"\n\n")+"电脑已联网可直接在线激活；未联网请使用下方离线激活。已有设备不要勾选首次登记。设备丢失需人工恢复。",Dock=DockStyle.Fill,AutoSize=false},0,5);
+                (String.IsNullOrEmpty(reason)?"":reason+"\n\n")+"请输入卡密并点击「验证」。已有有效离线授权时，无需预先联网；尚未取得授权文件且无法联网时，请使用下方离线激活。已有设备不要勾选首次登记。设备丢失需人工恢复。",Dock=DockStyle.Fill,AutoSize=false},0,5);
             var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
-            var ok=new Button{Text=identityOnly?"核对卡密":offlineImported?"验证卡密并激活":"在线激活",AutoSize=true};var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true};
+            var ok=new Button{Text=identityOnly?"核对卡密":"验证",AutoSize=true};var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true};
             ok.Click+=delegate{
                 byte[] normalized;
                 if(!LicenseCardInput.TryNormalize(card.Text,out normalized))

@@ -105,6 +105,7 @@ internal static class DesktopLicenseOnlineSmoke
             CheckNoIdentity(enrollment,"declined enrollment created identity");
             gate.FixtureConfirmFirst=true;
             Check(await gate.VerifyAsync(owner,true)&&gate.Allowed&&gate.FixtureDialogCount==4&&gate.FixtureConfirmationCount==2,"explicit first enrollment and activation");
+            Check(gate.FixtureLastVerifyButtonText=="验证","online/offline-neutral activation button");
             using(WindowsDeviceKey key=enrollment.OpenExisting())fp=key.Fingerprint;
             Check(gate.Message.Contains("当前授权验证通过")&&gate.Message.Contains("卡密实际"),"verified online paid expiry not displayed");
             gate.FixtureFirst=false;
@@ -477,7 +478,7 @@ internal static class DesktopLicenseOnlineSmoke
                 {
                     gate.FixtureOfflineAction=1;gate.FixtureOfflinePath=grant;gate.FixtureCard=FixtureCard;
                     Check(await gate.VerifyAsync(owner,true,true)&&gate.Allowed&&!gate.Busy&&
-                        gate.FixtureOfflineDialogCount==1&&gate.FixtureDialogCount==2,
+                        gate.FixtureOfflineDialogCount==1&&gate.FixtureDialogCount==2&&gate.FixtureLastVerifyButtonText=="验证",
                         "activation dialog signed import and matching card admission");
                 }
                 Console.WriteLine("PASS activation dialog offline entry, cancel, signed export/import and matching card admission");
