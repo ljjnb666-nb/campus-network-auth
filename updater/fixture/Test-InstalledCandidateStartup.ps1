@@ -26,6 +26,33 @@ function Close-TestProcess([Diagnostics.Process]$Process) {
     } finally { $Process.Dispose() }
 }
 
+# Process.MainWindowTitle excludes owned modal dialogs. Inspect all visible
+# top-level windows of this exact process, including its activation modal.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class InstalledFixtureWindows {
+    private delegate bool Visitor(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(Visitor visitor, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
+    public static string[] Titles(int pid) {
+        var titles = new List<string>();
+        EnumWindows(delegate(IntPtr hwnd, IntPtr data) {
+            uint owner; GetWindowThreadProcessId(hwnd, out owner);
+            if(owner == (uint)pid && IsWindowVisible(hwnd)) {
+                var text = new StringBuilder(512);
+                if(GetWindowText(hwnd,text,text.Capacity)>0) titles.Add(text.ToString());
+            }
+            return true;
+        }, IntPtr.Zero);
+        return titles.ToArray();
+    }
+}
+'@
 # Velopack silent installation runs the install hook and skips first launch.
 $installer = Start-TestProcess (Resolve-Path -LiteralPath $Setup).Path @('--silent','--installto',$root)
 try {
@@ -76,14 +103,17 @@ foreach ($commit in @($false,$true)) {
             # Clean profile: the first visible application window must be
             # activation, not the protected main UI. A health receipt alone
             # must never authorize a campus connection.
-            if ($client.MainWindowTitle -ceq '澈知科技 - 校园网连接') {
-                throw 'The unlicensed installed desktop exposed its main window.'
+            $titles = @([InstalledFixtureWindows]::Titles($client.Id))
+            if ($titles -ccontains '澈知科技 · 软件授权') {
+                if ($titles -ccontains '澈知科技 - 校园网连接') {
+                    throw 'The unlicensed installed desktop exposed its main window alongside activation.'
+                }
+                break
             }
-            if ($client.MainWindowTitle -ceq '澈知科技 · 软件授权') { break }
             Start-Sleep -Milliseconds 200
         } while ($until.Elapsed.TotalSeconds -lt 15)
-        if ($client.MainWindowTitle -cne '澈知科技 · 软件授权') {
-            throw 'The committed unlicensed desktop did not open its activation dialog.'
+        if ($titles -cnotcontains '澈知科技 · 软件授权') {
+            throw "The committed unlicensed desktop did not open its activation dialog. Visible windows: $($titles -join '; ')"
         }
         Write-Host 'FIXTURE_ACTUAL_INSTALLED_DESKTOP_ACTIVATION_REQUIRED'
     } finally { Close-TestProcess $client }
