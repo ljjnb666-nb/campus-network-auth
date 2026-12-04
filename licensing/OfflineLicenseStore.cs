@@ -273,6 +273,19 @@ namespace Chezhi.Licensing
         }
         internal LicenseMetadata Import(NativeLicenseClient sdk,WindowsDeviceKey key,string file)
         {
+            bool ignored;
+            return ImportCore(sdk,key,file,false,out ignored);
+        }
+
+        // Exact repeats can report the status of the active grant. They do not
+        // consume a nonce, replace a grant, or clear a newer pending request.
+        internal LicenseMetadata ImportOrVerifySaved(NativeLicenseClient sdk,WindowsDeviceKey key,string file,out bool alreadyImported)
+        {
+            return ImportCore(sdk,key,file,true,out alreadyImported);
+        }
+
+        private LicenseMetadata ImportCore(NativeLicenseClient sdk,WindowsDeviceKey key,string file,bool verifyRepeat,out bool alreadyImported)
+        {
             byte[] raw=new byte[271];
             using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read))
             {
@@ -286,8 +299,15 @@ namespace Chezhi.Licensing
                 }
                 if(stream.ReadByte()!=-1)throw new InvalidDataException("Unexpected trailing data.");
             }
-            return Lease(delegate{
+            bool repeat=false;
+            LicenseMetadata result=Lease(delegate{
                 Record state=Read();
+                if(verifyRepeat&&state.Revision!=0&&Equal(state.Grant,raw))
+                {
+                    LicenseMetadata saved=VerifyStoredGrant(sdk,key,state);
+                    repeat=true;
+                    return saved;
+                }
                 if(Zero(state.Pending))throw new InvalidOperationException("No pending offline request.");
                 long now=ObserveTime(state);
                 byte[] id;LicenseMetadata claim;
@@ -295,6 +315,8 @@ namespace Chezhi.Licensing
                     throw new InvalidDataException("Offline grant was not verified.");
                 return Promote(state,raw,id,claim,state.Pending,now,false);
             });
+            alreadyImported=repeat;
+            return result;
         }
 
         private LicenseMetadata Promote(Record state,byte[] raw,byte[] id,LicenseMetadata claim,byte[] nonce,long now,bool confirmedAutomatic)
@@ -431,18 +453,20 @@ namespace Chezhi.Licensing
         }
         internal LicenseMetadata VerifyStored(NativeLicenseClient sdk,WindowsDeviceKey key)
         {
-            return Lease(delegate{
-                Record state=Read();
-                if(state.Revision==0)return null;
-                RejectDenied(state);
-                if(!Zero(state.UnresolvedAttempt))
-                    throw new InvalidDataException("Offline authorization has an unresolved online verification.");
-                ObserveTime(state);
-                byte[] id;LicenseMetadata claim;
-                if(sdk.CheckOfflineGrant(state.Grant,state.License,state.Consumed,state.Revision,key,out id,out claim)!=LicenseStatus.Ok)
-                    throw new InvalidDataException("Stored offline grant was not verified.");
-                return claim;
-            });
+            return Lease(delegate{return VerifyStoredGrant(sdk,key,Read());});
+        }
+
+        private LicenseMetadata VerifyStoredGrant(NativeLicenseClient sdk,WindowsDeviceKey key,Record state)
+        {
+            if(state.Revision==0)return null;
+            RejectDenied(state);
+            if(!Zero(state.UnresolvedAttempt))
+                throw new InvalidDataException("Offline authorization has an unresolved online verification.");
+            ObserveTime(state);
+            byte[] id;LicenseMetadata claim;
+            if(sdk.CheckOfflineGrant(state.Grant,state.License,state.Consumed,state.Revision,key,out id,out claim)!=LicenseStatus.Ok)
+                throw new InvalidDataException("Stored offline grant was not verified.");
+            return claim;
         }
         // Correlate a saved grant with a locally obtained V2 card digest.
         // This is a read/verification operation, not an admission decision.
