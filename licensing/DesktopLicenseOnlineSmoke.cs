@@ -54,6 +54,13 @@ internal static class DesktopLicenseOnlineSmoke
         // Start with no enrollment record: the actual dialog, not the
         // test setup, must initiate the isolated CNG/DPAPI enrollment.
         CheckNoIdentity(enrollment,"fixture identity already exists");
+        using(var cancelled=new DesktopLicenseGate(id))
+        {
+            cancelled.FixtureOfflineAction=2;
+            Check(!await cancelled.VerifyAsync(owner,true)&&!cancelled.Allowed&&!cancelled.Busy&&
+                cancelled.FixtureOfflineDialogCount==1,"cancelled offline entry admitted");
+            CheckNoIdentity(enrollment,"cancelled offline entry created identity");
+        }
         using(var gate=new DesktopLicenseGate(id))
         {
             Check(!gate.Allowed,"initial grant");
@@ -305,13 +312,25 @@ internal static class DesktopLicenseOnlineSmoke
                 Check(LicenseCardInput.TryNormalize(FixtureCard,out card),"fixture card format");
                 try{LicenseCardStore.Fixture(id).Save(card,key.Fingerprint,CandidateTrust.Scope);}
                 finally{Array.Clear(card,0,card.Length);}
-                store.Export(sdk,key,request);
+                using(var gate=new DesktopLicenseGate(id))
+                {
+                    gate.FixtureOfflineAction=0;gate.FixtureOfflinePath=request;
+                    Check(!await gate.VerifyAsync(owner,true,true)&&!gate.Allowed&&!gate.Busy&&
+                        gate.FixtureOfflineDialogCount==1&&File.Exists(request),"activation dialog offline export");
+                }
                 File.WriteAllText(mode,"issue");
                 using(var gate=new DesktopLicenseGate(id))
                     Check(await gate.VerifyAsync(owner,false),"bound device could not request fixture grant");
                 File.Copy(grant,firstGrant);
-                Check(store.Import(sdk,key,grant).Revision==7,"signed offline import");
                 File.WriteAllText(mode,"unavailable");
+                using(var gate=new DesktopLicenseGate(id))
+                {
+                    gate.FixtureOfflineAction=1;gate.FixtureOfflinePath=grant;gate.FixtureCard=FixtureCard;
+                    Check(await gate.VerifyAsync(owner,true,true)&&gate.Allowed&&!gate.Busy&&
+                        gate.FixtureOfflineDialogCount==1&&gate.FixtureDialogCount==2,
+                        "activation dialog signed import and matching card admission");
+                }
+                Console.WriteLine("PASS activation dialog offline entry, cancel, signed export/import and matching card admission");
                 using(var gate=new DesktopLicenseGate(id))
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"offline software admission failed");
                 using(var gate=new DesktopLicenseGate(id))
