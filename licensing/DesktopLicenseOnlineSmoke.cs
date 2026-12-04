@@ -295,6 +295,71 @@ internal static class DesktopLicenseOnlineSmoke
         finally{Cleanup(raceId);}
         Console.WriteLine("PASS enrollment fault stages 1/2, corrupt DPAPI record, missing/replaced key, concurrent enrollment; blocked desktop recovery paths");
     }
+    private static void CheckAutomaticLeaseStore(Guid id)
+    {
+        var sdk=new NativeLicenseClient(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"chezhi_license_sdk.dll"),
+            CandidateTrust.DllHash,CandidateTrust.Origin,CandidateTrust.Scope,CandidateTrust.SigningKey,CandidateTrust.CA);
+        using(var key=DeviceEnrollment.Fixture(id).OpenExisting())
+        {
+            var store=OfflineLicenseStore.Fixture(id,key.Fingerprint,CandidateTrust.Scope);
+            byte[] card;
+            Check(LicenseCardInput.TryNormalize(FixtureCard,out card),"automatic card");
+            try
+            {
+                byte[] digest;
+                using(var sha=SHA256.Create())digest=sha.ComputeHash(card);
+                var first=store.BeginAutomaticRequest(sdk,key,digest);
+                LicenseMetadata online;byte[] raw;
+                Check(sdk.AuthorizeWithLease(LicenseOperation.Validate,card,key,first.Request,out online,out raw)==LicenseStatus.Ok,
+                    "automatic lease exchange");
+                var reopened=OfflineLicenseStore.Fixture(id,key.Fingerprint,CandidateTrust.Scope);
+                byte[] tampered=(byte[])raw.Clone();tampered[tampered.Length-1]^=1;
+                bool rejected=false;
+                try{reopened.CommitAutomaticGrant(sdk,key,first,online,tampered);}
+                catch(InvalidDataException){rejected=true;}
+                Check(rejected&&reopened.VerifyStored(sdk,key)==null,"tampered automatic lease persisted");
+                Check(reopened.CommitAutomaticGrant(sdk,key,first,online,raw).Revision==online.Revision,"atomic first promotion");
+                Check(reopened.VerifyStored(sdk,key).Revision==online.Revision,"reopen automatic lease");
+                var old=store.BeginAutomaticRequest(sdk,key,digest);
+                rejected=false;
+                try{reopened.VerifyStored(sdk,key);}catch(InvalidDataException){rejected=true;}
+                Check(rejected,"in-flight automatic refresh admitted old grant");
+                Check(store.FinishAutomaticFailure(old,LicenseStatus.Unavailable),"fresh network failure not recorded");
+                Check(reopened.VerifyStored(sdk,key).Revision==online.Revision,"transient failure lost old grant");
+                old=store.BeginAutomaticRequest(sdk,key,digest);
+                var newer=reopened.BeginAutomaticRequest(sdk,key,digest);
+                Check(!store.FinishAutomaticFailure(old,LicenseStatus.Denied),"stale denial changed replacement");
+                Check(reopened.FinishAutomaticFailure(newer,LicenseStatus.Unavailable),"inherited failure not recorded");
+                rejected=false;
+                try{store.VerifyStored(sdk,key);}catch(InvalidDataException){rejected=true;}
+                Check(rejected,"inherited fence released by transport failure");
+                newer=store.BeginAutomaticRequest(sdk,key,digest);
+                Check(sdk.AuthorizeWithLease(LicenseOperation.Renew,card,key,newer.Request,out online,out raw)==LicenseStatus.Ok,
+                    "automatic recovery exchange");
+                Check(reopened.CommitAutomaticGrant(sdk,key,newer,online,raw).Revision==online.Revision,
+                    "confirmed automatic renewal did not recover fence");
+                Check(store.VerifyStored(sdk,key).Revision==online.Revision,"renewed grant unavailable");
+                newer=store.BeginAutomaticRequest(sdk,key,digest);
+                Check(store.FinishAutomaticFailure(newer,LicenseStatus.Denied),"automatic denial not recorded");
+                rejected=false;
+                try{reopened.VerifyStored(sdk,key);}catch(InvalidDataException){rejected=true;}
+                Check(rejected,"automatic denial lost on reopen");
+                newer=store.BeginAutomaticRequest(sdk,key,digest);
+                Check(sdk.AuthorizeWithLease(LicenseOperation.Renew,card,key,newer.Request,out online,out raw)==LicenseStatus.Ok,
+                    "fixture same revision response");
+                rejected=false;
+                try{reopened.CommitAutomaticGrant(sdk,key,newer,online,raw);}catch(InvalidDataException){rejected=true;}
+                Check(rejected,"same-revision response restored denied grant");
+                Console.WriteLine("PASS automatic lease store: DPAPI reopen, atomic promotion, tamper, stale attempt, transient and inherited fences, denial");
+            }
+            finally
+            {
+                Array.Clear(card,0,card.Length);
+                Registry.CurrentUser.DeleteSubKey(store.FixturePath,false);
+            }
+        }
+    }
+
     private static async Task CheckOfflineRecovery(Form owner,Guid id,string directory)
     {
         string mode=Path.Combine(directory,"offline-mode");
@@ -560,6 +625,7 @@ internal static class DesktopLicenseOnlineSmoke
                         await RunEnrollmentFaults(owner);
                         await Program.CheckOnlineMainWindowFixture(id,FixtureCard);
                         await CheckOfflineRecovery(owner,id,Path.GetDirectoryName(Path.GetFullPath(args[0])));
+                        CheckAutomaticLeaseStore(id);
                         result=0;
                     }
                     catch(Exception ex){Console.Error.WriteLine(ex.GetType().Name+": "+ex.Message);}

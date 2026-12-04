@@ -101,6 +101,7 @@ namespace Chezhi.Licensing
             internal long ObservedAt;
             internal bool Denied,Version2;
             internal byte[] UnresolvedAttempt=new byte[AttemptLength];
+            internal byte[] AutoNonce=new byte[32],AutoCard=new byte[32];
         }
         private Record Read(string name=Value)
         {
@@ -119,9 +120,15 @@ namespace Chezhi.Licensing
                     bool v1=raw.Length==RecordLength&&raw[0]==1;
                     bool v2=raw.Length==RecordLength+1&&raw[0]==2&&raw[RecordLength]<=1;
                     bool v3=raw.Length==RecordLength+1+AttemptLength&&raw[0]==3&&raw[RecordLength]==0;
-                    if(!v1&&!v2&&!v3)throw new InvalidDataException("Offline record version.");
-                    var record=new Record{Version2=v2,Denied=v2&&raw[RecordLength]==1};
-                    if(v3)Buffer.BlockCopy(raw,RecordLength+1,record.UnresolvedAttempt,0,AttemptLength);
+                    bool v4=raw.Length==RecordLength+1+AttemptLength+64&&raw[0]==4&&raw[RecordLength]<=1;
+                    if(!v1&&!v2&&!v3&&!v4)throw new InvalidDataException("Offline record version.");
+                    var record=new Record{Version2=v2||v4,Denied=(v2||v4)&&raw[RecordLength]==1};
+                    if(v3||v4)Buffer.BlockCopy(raw,RecordLength+1,record.UnresolvedAttempt,0,AttemptLength);
+                    if(v4)
+                    {
+                        Buffer.BlockCopy(raw,RecordLength+1+AttemptLength,record.AutoNonce,0,32);
+                        Buffer.BlockCopy(raw,RecordLength+1+AttemptLength+32,record.AutoCard,0,32);
+                    }
                     Buffer.BlockCopy(raw,1,record.Pending,0,32);Buffer.BlockCopy(raw,33,record.Consumed,0,32);
                     Buffer.BlockCopy(raw,65,record.License,0,12);Buffer.BlockCopy(raw,93,record.Grant,0,271);
                     record.Revision=BitConverter.ToUInt64(raw,77);record.ObservedAt=BitConverter.ToInt64(raw,85);
@@ -130,6 +137,8 @@ namespace Chezhi.Licensing
                         empty!=Zero(record.Consumed)||empty!=Zero(record.Grant)||
                         (empty?record.ObservedAt!=0||record.Denied:record.ObservedAt<=0)||
                         (v3&&(empty||Zero(record.UnresolvedAttempt)))||
+                        (v4&&(Zero(record.AutoNonce)||Zero(record.AutoCard)||Equal(record.AutoNonce,record.Consumed)||
+                            Equal(record.AutoNonce,record.Pending)||(record.Denied||empty)&&!Zero(record.UnresolvedAttempt)))||
                         (!Zero(record.Pending)&&Equal(record.Pending,record.Consumed)))
                         throw new InvalidDataException("Invalid offline checkpoint.");
                     return record;
@@ -141,9 +150,17 @@ namespace Chezhi.Licensing
         {
             bool v2=value.Version2||value.Denied;
             bool v3=!Zero(value.UnresolvedAttempt);
-            byte[] raw=new byte[RecordLength+(v3?1+AttemptLength:v2?1:0)];
-            raw[0]=(byte)(v3?3:v2?2:1);
-            if(v3)Buffer.BlockCopy(value.UnresolvedAttempt,0,raw,RecordLength+1,AttemptLength);
+            bool v4=!Zero(value.AutoNonce);
+            byte[] raw=new byte[RecordLength+(v4?1+AttemptLength+64:v3?1+AttemptLength:v2?1:0)];
+            raw[0]=(byte)(v4?4:v3?3:v2?2:1);
+            if(v4)
+            {
+                raw[RecordLength]=(byte)(value.Denied?1:0);
+                Buffer.BlockCopy(value.UnresolvedAttempt,0,raw,RecordLength+1,AttemptLength);
+                Buffer.BlockCopy(value.AutoNonce,0,raw,RecordLength+1+AttemptLength,32);
+                Buffer.BlockCopy(value.AutoCard,0,raw,RecordLength+1+AttemptLength+32,32);
+            }
+            else if(v3)Buffer.BlockCopy(value.UnresolvedAttempt,0,raw,RecordLength+1,AttemptLength);
             else if(v2)raw[RecordLength]=(byte)(value.Denied?1:0);
             Buffer.BlockCopy(value.Pending,0,raw,1,32);Buffer.BlockCopy(value.Consumed,0,raw,33,32);
             Buffer.BlockCopy(value.License,0,raw,65,12);Buffer.BlockCopy(BitConverter.GetBytes(value.Revision),0,raw,77,8);
@@ -178,6 +195,7 @@ namespace Chezhi.Licensing
                 if(sdk.CreateOfflineRequest(key,out request,out nonce)!=LicenseStatus.Ok||Equal(nonce,state.Consumed))
                     throw new InvalidOperationException("Could not generate signed offline request.");
                 state.Pending=nonce;
+                ClearAutomatic(state); // manual export supersedes pending automatic exchange
                 using(var output=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                 {
                     // The owner preview currently expects lowercase hex.
@@ -209,29 +227,121 @@ namespace Chezhi.Licensing
                 byte[] id;LicenseMetadata claim;
                 if(sdk.CheckOfflineGrant(raw,new byte[12],state.Pending,0,key,out id,out claim)!=LicenseStatus.Ok)
                     throw new InvalidDataException("Offline grant was not verified.");
+                return Promote(state,raw,id,claim,state.Pending,now,false);
+            });
+        }
+
+        private LicenseMetadata Promote(Record state,byte[] raw,byte[] id,LicenseMetadata claim,byte[] nonce,long now,bool confirmedAutomatic)
+        {
                 bool changingCard=state.Revision!=0&&!Equal(state.License,id);
                 Record history=Equal(state.License,id)?state:Read(HistoryName(id));
                 if(history.Revision!=0&&(!Equal(history.License,id)||now<history.ObservedAt||
-                    Equal(history.Consumed,state.Pending)||claim.Revision<history.Revision))
+                    Equal(history.Consumed,nonce)||claim.Revision<history.Revision))
                     throw new InvalidDataException("Offline grant does not match the last verified checkpoint for this card.");
                 // A denied grant cannot be revived by reimporting the same revision.
-                if((history.Denied||!Zero(history.UnresolvedAttempt))&&claim.Revision<=history.Revision)
+                if((history.Denied||(!confirmedAutomatic||!Object.ReferenceEquals(history,state))&&!Zero(history.UnresolvedAttempt))&&claim.Revision<=history.Revision)
                     throw new InvalidDataException("Restricted offline revision requires newer signed grant.");
                 if(changingCard)
                 {
                     // The active value remains authoritative until its replacement
                     // is written. Losing power after the copy keeps the old grant.
-                    byte[] pending=state.Pending;
-                    state.Pending=new byte[32];
+                    byte[] pending=state.Pending,autoNonce=state.AutoNonce,autoCard=state.AutoCard;
+                    state.Pending=new byte[32];ClearAutomatic(state);
                     Write(state,HistoryName(state.License));
-                    state.Pending=pending;
+                    state.Pending=pending;state.AutoNonce=autoNonce;state.AutoCard=autoCard;
                 }
                 state.Denied=false;
                 state.UnresolvedAttempt=new byte[AttemptLength];
-                state.Consumed=state.Pending;state.Pending=new byte[32];
+                state.Consumed=nonce;state.Pending=new byte[32];ClearAutomatic(state);
                 state.License=id;state.Revision=claim.Revision;state.ObservedAt=now;state.Grant=raw;
                 Write(state);
                 return claim;
+        }
+
+        private static void ClearAutomatic(Record state)
+        {
+            state.AutoNonce=new byte[32];state.AutoCard=new byte[32];
+        }
+        private static byte[] CardId(byte[] hash)
+        {
+            byte[] id=new byte[12];Buffer.BlockCopy(hash,0,id,0,id.Length);return id;
+        }
+
+        // Persist the request before dispatch; fence same-card admission.
+        // An interrupted attempt requires a confirmed online result.
+        internal sealed class AutomaticRequest
+        {
+            internal readonly byte[] Request,Nonce,CardHash,ScopeDigest,GrantDigest,Attempt;
+            internal readonly bool Inherited,SameCard;
+            internal AutomaticRequest(byte[] request,byte[] nonce,byte[] hash,byte[] scope,byte[] grant,
+                byte[] attempt,bool inherited,bool same)
+            {
+                Request=request;Nonce=(byte[])nonce.Clone();CardHash=(byte[])hash.Clone();
+                ScopeDigest=scope;GrantDigest=grant;Attempt=(byte[])attempt.Clone();
+                Inherited=inherited;SameCard=same;
+            }
+        }
+        internal AutomaticRequest BeginAutomaticRequest(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] cardHash)
+        {
+            if(cardHash==null||cardHash.Length!=32||Zero(cardHash))throw new ArgumentException("Invalid card digest.");
+            byte[] hash=(byte[])cardHash.Clone();
+            return Lease(delegate{
+                Record state=Read();ObserveTime(state);
+                byte[] request,nonce;
+                if(sdk.CreateOfflineRequest(key,out request,out nonce)!=LicenseStatus.Ok||
+                    Equal(nonce,state.Consumed)||Equal(nonce,state.Pending)||Equal(nonce,state.AutoNonce))
+                    throw new InvalidOperationException("Could not create automatic lease request.");
+                bool same=state.Revision!=0&&Equal(state.License,CardId(hash));
+                bool inherited=!Zero(state.UnresolvedAttempt);
+                if(same&&!state.Denied)state.UnresolvedAttempt=Guid.NewGuid().ToByteArray();
+                state.AutoNonce=nonce;state.AutoCard=hash;
+                Write(state);
+                return new AutomaticRequest(request,nonce,hash,Digest(entropy),Digest(state.Grant),
+                    state.UnresolvedAttempt,inherited,same);
+            });
+        }
+        private bool MatchesAutomatic(Record state,AutomaticRequest request)
+        {
+            return request!=null&&!Zero(state.AutoNonce)&&Equal(request.ScopeDigest,Digest(entropy))&&
+                Equal(state.AutoNonce,request.Nonce)&&Equal(state.AutoCard,request.CardHash)&&
+                Equal(Digest(state.Grant),request.GrantDigest)&&Equal(state.UnresolvedAttempt,request.Attempt);
+        }
+        internal LicenseMetadata CommitAutomaticGrant(NativeLicenseClient sdk,WindowsDeviceKey key,
+            AutomaticRequest request,LicenseMetadata online,byte[] raw)
+        {
+            if(request==null||online==null||raw==null||raw.Length!=271)
+                throw new ArgumentException("Missing verified lease result.");
+            byte[] wire=(byte[])raw.Clone();
+            return Lease(delegate{
+                Record state=Read();
+                if(!MatchesAutomatic(state,request))throw new InvalidDataException("Stale automatic lease result.");
+                long now=ObserveTime(state);
+                byte[] id,expected=CardId(request.CardHash);LicenseMetadata claim;
+                if(!online.IsValid(now)||sdk.CheckOfflineGrantForRevalidation(wire,expected,request.Nonce,
+                    online.Revision,key,request.CardHash,out id,out claim)!=LicenseStatus.Ok||
+                    claim.Revision!=online.Revision||claim.IssuedAt!=online.IssuedAt||
+                    claim.LicenseExpiresAt!=online.LicenseExpiresAt)
+                    throw new InvalidDataException("Automatic lease and online result do not match.");
+                return Promote(state,wire,id,claim,request.Nonce,now,true);
+            });
+        }
+        internal bool FinishAutomaticFailure(AutomaticRequest request,LicenseStatus status)
+        {
+            if(status==LicenseStatus.Ok)return false;
+            return Lease(delegate{
+                Record state=Read();
+                if(!MatchesAutomatic(state,request))return false;
+                if(request.SameCard)
+                {
+                    if(status==LicenseStatus.Denied)
+                    {
+                        state.Denied=true;state.Version2=true;state.UnresolvedAttempt=new byte[AttemptLength];
+                    }
+                    else if(!request.Inherited&&(status==LicenseStatus.Unavailable||status==LicenseStatus.RetryLater||
+                        status==LicenseStatus.Cancelled))
+                        state.UnresolvedAttempt=new byte[AttemptLength];
+                }
+                ClearAutomatic(state);Write(state);return true;
             });
         }
         internal LicenseMetadata VerifyStored(NativeLicenseClient sdk,WindowsDeviceKey key)
@@ -309,6 +419,7 @@ namespace Chezhi.Licensing
                     }
                     if(forDispatch)
                     {
+                        if(!Zero(state.AutoNonce)){ClearAutomatic(state);Write(state);}
                         byte[] cardId=new byte[state.License.Length];
                         Buffer.BlockCopy(digest,0,cardId,0,cardId.Length);
                         if(!Equal(cardId,state.License)){observed=OfflineGrantState.DifferentCard;return null;}
@@ -366,6 +477,7 @@ namespace Chezhi.Licensing
                     if(state.Denied)return true;
                 }
                 else if(!Equal(state.UnresolvedAttempt,checkpoint.Attempt))return false;
+                ClearAutomatic(state);
                 state.Denied=status==LicenseStatus.Denied;
                 state.UnresolvedAttempt=new byte[AttemptLength];
                 state.Version2=true;
