@@ -539,7 +539,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 case AuthorizationPhase.Authorized:return localMessage??"当前授权验证通过。";
                 case AuthorizationPhase.NetworkUnavailable:return "授权服务暂时不可达。"+(localMessage??"当前没有可用的离线授权。");
                 case AuthorizationPhase.RetryLater:return "授权服务繁忙，请稍后重试。"+(localMessage??"");
-                case AuthorizationPhase.Denied:return localMessage??"卡密授权已失效（可能已过期、吊销或设备不匹配）。如已过期，请购买新卡密。";
+                case AuthorizationPhase.Denied:return localMessage??"服务端已拒绝卡密授权（可能已过期、吊销或设备不匹配）。如已过期，请购买新卡密。";
                 case AuthorizationPhase.SecurityError:return "授权响应未通过安全校验。";
                 case AuthorizationPhase.Expired:return "当前授权已到期，需要重新在线验证。";
                 default:return localMessage??"尚未取得有效在线授权，请重试。";

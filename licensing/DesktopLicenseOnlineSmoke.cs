@@ -470,7 +470,7 @@ internal static class DesktopLicenseOnlineSmoke
                         Check(admitted&&gate.Allowed&&gate.Message.Contains("当前授权验证通过"),"authenticated online revalidation");
                         break;
                     case "denied":
-                        Check(!admitted&&!gate.Allowed&&gate.Message.Contains("拒绝"),"authenticated V2 denial");
+                        Check(!admitted&&!gate.Allowed&&gate.RequiresReactivation&&gate.Message.Contains("拒绝"),"authenticated V2 denial");
                         break;
                     case "blocked":
                         Check(!admitted&&!gate.Allowed,"denial was lost after process restart");
