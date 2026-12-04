@@ -176,6 +176,10 @@ namespace Chezhi.Licensing
             Buffer.BlockCopy(value.Pending,0,raw,1,32);Buffer.BlockCopy(value.Consumed,0,raw,33,32);
             Buffer.BlockCopy(value.License,0,raw,65,12);Buffer.BlockCopy(BitConverter.GetBytes(value.Revision),0,raw,77,8);
             Buffer.BlockCopy(BitConverter.GetBytes(value.ObservedAt),0,raw,85,8);Buffer.BlockCopy(value.Grant,0,raw,93,271);
+            WriteProtected(raw,name);
+        }
+        private void WriteProtected(byte[] raw,string name)
+        {
             byte[] cipher;
             try{cipher=ProtectedData.Protect(raw,entropy,DataProtectionScope.CurrentUser);}
             finally{Array.Clear(raw,0,raw.Length);}
@@ -194,6 +198,57 @@ namespace Chezhi.Licensing
         private static string HistoryName(byte[] license)
         {
             return "Previous-"+BitConverter.ToString(license).Replace("-","");
+        }
+
+        // Independent card-scoped floor also exists when no grant was ever
+        // issued. The card identifier is authenticated inside the DPAPI value;
+        // a value copied to a different card's name fails closed.
+        private static string FloorName(byte[] id){return "Denial-"+BitConverter.ToString(id).Replace("-","");}
+        private ulong ReadFloor(byte[] id)
+        {
+            using(var key=Registry.CurrentUser.OpenSubKey(path))
+            {
+                if(key==null)return 0;
+                CheckAcl(key.GetAccessControl());
+                string name=FloorName(id);
+                object value=key.GetValue(name,null,RegistryValueOptions.DoNotExpandEnvironmentNames);
+                if(value==null)return 0;
+                byte[] cipher=value as byte[];
+                if(cipher==null||cipher.Length==0||cipher.Length>4096||key.GetValueKind(name)!=RegistryValueKind.Binary)
+                    throw new InvalidDataException("Malformed denial floor.");
+                byte[] raw=ProtectedData.Unprotect(cipher,entropy,DataProtectionScope.CurrentUser);
+                try
+                {
+                    if(raw.Length!=21||raw[0]!=1)throw new InvalidDataException("Denial floor version.");
+                    byte[] saved=new byte[12];Buffer.BlockCopy(raw,1,saved,0,12);
+                    ulong revision=BitConverter.ToUInt64(raw,13);
+                    if(!Equal(saved,id)||revision==0||revision>(ulong)Int64.MaxValue)
+                        throw new InvalidDataException("Invalid denial floor.");
+                    return revision;
+                }
+                finally{Array.Clear(raw,0,raw.Length);}
+            }
+        }
+        // Caller holds the cross-process lease. A stale negative must never
+        // replace a higher authenticated revision. Equal is idempotent.
+        private bool RaiseFloor(byte[] id,ulong revision,Record current)
+        {
+            if(revision==0||revision>(ulong)Int64.MaxValue||Zero(id))return false;
+            Record history=Equal(current.License,id)?current:Read(HistoryName(id));
+            if(history.Revision!=0&&!Equal(history.License,id))throw new InvalidDataException("Invalid card history.");
+            ulong floor=ReadFloor(id);
+            if(revision<Math.Max(floor,Math.Max(history.Revision,history.DenialRevision)))return false;
+            if(revision==floor)return true;
+            byte[] raw=new byte[21];raw[0]=1;Buffer.BlockCopy(id,0,raw,1,12);
+            Buffer.BlockCopy(BitConverter.GetBytes(revision),0,raw,13,8);
+            WriteProtected(raw,FloorName(id));
+            return true;
+        }
+        internal bool RecordVerifiedDenial(byte[] cardHash,ulong revision)
+        {
+            if(cardHash==null||cardHash.Length!=32||Zero(cardHash))return false;
+            byte[] id=CardId(cardHash);
+            return Lease(delegate{return RaiseFloor(id,revision,Read());});
         }
 
         // CreateNew makes file export non-destructive. The checkpoint is written
@@ -244,6 +299,7 @@ namespace Chezhi.Licensing
 
         private LicenseMetadata Promote(Record state,byte[] raw,byte[] id,LicenseMetadata claim,byte[] nonce,long now,bool confirmedAutomatic)
         {
+                if(claim.Revision<=ReadFloor(id))throw new InvalidDataException("Grant must advance beyond signed denial floor.");
                 bool changingCard=state.Revision!=0&&!Equal(state.License,id);
                 Record history=Equal(state.License,id)?state:Read(HistoryName(id));
                 if(history.Revision!=0&&(!Equal(history.License,id)||now<history.ObservedAt||
@@ -288,7 +344,7 @@ namespace Chezhi.Licensing
                 Record state=Read();
                 if(!Equal(state.License,id))state=Read(HistoryName(id));
                 if(state.Revision!=0&&!Equal(state.License,id))throw new InvalidDataException("Invalid card history.");
-                return Math.Max(state.Revision,state.DenialRevision);
+                return Math.Max(ReadFloor(id),Math.Max(state.Revision,state.DenialRevision));
             });
         }
 
@@ -357,6 +413,7 @@ namespace Chezhi.Licensing
             return Lease(delegate{
                 Record state=Read();
                 if(!MatchesAutomatic(state,request))return false;
+                if(denialRevision!=0&&!RaiseFloor(CardId(request.CardHash),denialRevision,state))return false;
                 if(request.SameCard)
                 {
                     if(status==LicenseStatus.Denied)
@@ -411,14 +468,14 @@ namespace Chezhi.Licensing
         {
             return Lease(delegate{
                 Record state=Read();
-                return state.Revision>0&&!state.Denied&&Zero(state.UnresolvedAttempt)&&
+                return state.Revision>0&&!state.Denied&&state.Revision>ReadFloor(state.License)&&Zero(state.UnresolvedAttempt)&&
                     now>=state.ObservedAt&&Equal(checkpoint.ScopeDigest,Digest(entropy))&&
                     Equal(checkpoint.GrantDigest,Digest(state.Grant));
             },0);
         }
-        private static void RejectDenied(Record state)
+        private void RejectDenied(Record state)
         {
-            if(state.Denied)throw new InvalidDataException("Offline authorization was denied online.");
+            if(state.Denied||(state.Revision!=0&&state.Revision<=ReadFloor(state.License)))throw new InvalidDataException("Offline authorization was denied online.");
         }
         internal LicenseMetadata BeginRevalidation(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] cardHash,
             out RevalidationCheckpoint checkpoint,bool forDispatch=false)
@@ -452,7 +509,7 @@ namespace Chezhi.Licensing
                         byte[] cardId=new byte[state.License.Length];
                         Buffer.BlockCopy(digest,0,cardId,0,cardId.Length);
                         if(!Equal(cardId,state.License)){observed=OfflineGrantState.DifferentCard;return null;}
-                        if(state.Denied){observed=OfflineGrantState.Denied;return null;}
+                        if(state.Denied||state.Revision<=ReadFloor(state.License)){observed=OfflineGrantState.Denied;return null;}
                     }
                     RejectDenied(state);
                     if(!forDispatch&&!Zero(state.UnresolvedAttempt))
@@ -518,10 +575,10 @@ namespace Chezhi.Licensing
                 if(checkpoint.Attempt==null)
                 {
                     if(!Zero(state.UnresolvedAttempt))return false;
-                    if(state.Denied)return denialRevision==0||denialRevision==state.DenialRevision;
+                    if(state.Denied&&denialRevision==0)return true;
                 }
                 else if(!Equal(state.UnresolvedAttempt,checkpoint.Attempt))return false;
-                if(denialRevision!=0&&denialRevision<Math.Max(state.Revision,state.DenialRevision))return false;
+                if(denialRevision!=0&&!RaiseFloor(state.License,denialRevision,state))return false;
                 ClearAutomatic(state);
                 state.Denied=status==LicenseStatus.Denied;
                 state.DenialRevision=state.Denied?Math.Max(state.DenialRevision,denialRevision):0;

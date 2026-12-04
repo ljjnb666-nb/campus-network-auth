@@ -152,6 +152,14 @@ internal static class DesktopOfflineTransferSmoke
                     var denialReopened=OfflineLicenseStore.Fixture(slot,fp,scope);
                     denialReopened.FixtureUnixNow=future;
                     Require(denialReopened.MinimumOnlineRevision(cardHash)==5,"denial floor lost across reopen");
+                    Require(denialReopened.RecordVerifiedDenial(cardHash,8),"newer repeated denial not retained");
+                    Require(!denialReopened.RecordVerifiedDenial(cardHash,7),"older repeated denial accepted");
+                    byte[] other=(byte[])cardHash.Clone();other[0]^=1;
+                    Require(denialReopened.MinimumOnlineRevision(other)==0,"different card inherited denial");
+                    Require(denialReopened.RecordVerifiedDenial(other,3),"no-grant denial not retained");
+                    var floorsReopened=OfflineLicenseStore.Fixture(slot,fp,scope);
+                    Require(floorsReopened.MinimumOnlineRevision(cardHash)==8&&floorsReopened.MinimumOnlineRevision(other)==3,
+                        "independent denial floors lost after reopening");
                     Reject(delegate{denialReopened.VerifyStored(trusted,key);},"denied grant still accepted");
                     OfflineLicenseStore.RevalidationCheckpoint deniedCheckpoint;
                     Require(denialReopened.BeginRevalidation(trusted,key,cardHash,out deniedCheckpoint,forDispatch:true)==null,

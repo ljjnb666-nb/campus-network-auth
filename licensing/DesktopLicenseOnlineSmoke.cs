@@ -378,6 +378,19 @@ internal static class DesktopLicenseOnlineSmoke
                 using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true,FixtureSignedDecision=true})
                     Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed&&gate.RequiresReactivation&&
                         gate.Message.Contains("卡密已过期"),"lease followup denial lost precise reason or allowed admission");
+                byte[] digest;
+                Check(LicenseCardInput.TryDigest(FixtureCard,out digest),"runtime card digest");
+                Check(OfflineLicenseStore.Fixture(id,key.Fingerprint,CandidateTrust.Scope).MinimumOnlineRevision(digest)==7,
+                    "first lease denial epoch missing after reopen");
+                File.WriteAllText(mode,"expired");
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true,FixtureSignedDecision=true})
+                    Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed&&gate.RequiresReactivation,
+                        "ordinary no-grant signed denial allowed admission");
+                Check(store.MinimumOnlineRevision(digest)==7,"ordinary denial lost epoch");
+                // The next independent scenario intentionally starts with a
+                // fresh fixture store; the real product never clears a floor.
+                Registry.CurrentUser.DeleteSubKey(store.FixturePath,false);
+                Array.Clear(digest,0,digest.Length);
                 File.Delete(mode);
                 using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true,FixtureSignedDecision=true})
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"runtime signed auto lease online admission");

@@ -180,6 +180,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         internal OfflineGrantState State;
         internal long LastUtc,Deadline;
         internal ulong MinimumRevision;
+        internal byte[] CardHash;
     }
     private async Task<OfflineCheck> CaptureOfflineCheckAsync()
     {
@@ -205,7 +206,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                     long utc=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     LicenseMetadata claims=store.BeginRevalidation(CreateClient(),key,digest,out checkpoint,out state,forDispatch:true);
                     return new OfflineCheck{Store=store,Checkpoint=checkpoint,Claims=claims,LastUtc=utc,State=state,
-                        MinimumRevision=store.MinimumOnlineRevision(digest),
+                        MinimumRevision=store.MinimumOnlineRevision(digest),CardHash=(byte[])digest.Clone(),
                         Deadline=claims==null?0:started+Math.Max(0,claims.ExpiresAt-utc)*1000};
                 }
             });
@@ -341,6 +342,23 @@ internal sealed class DesktopLicenseGate : IDisposable
         renewal.Record(phase,clock.ElapsedMilliseconds);
         if(offline!=null&&(!paired||offline.Claims==null)&&(phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
             localMessage=OfflineStatusMessage(offline.State);
+        if(call!=null&&offline!=null&&!paired&&!outcomeHandled&&phase==AuthorizationPhase.Denied&&current.DenialRevision!=0)
+        {
+            // No matching live grant is required to retain an authenticated
+            // negative epoch (first activation, historical or already denied).
+            ulong denied=current.DenialRevision;
+            try
+            {
+                if(!await Task.Run(delegate{return offline.Store.RecordVerifiedDenial(offline.CardHash,denied);})&&
+                    !closed&&epoch==generation&&current==coordinator)
+                    localMessage="授权请求被拒绝；拒绝版本低于本地记录。";
+            }
+            catch(Exception)
+            {
+                if(!closed&&epoch==generation&&current==coordinator)
+                    localMessage="授权请求被拒绝，但本地拒绝记录写入失败。请重新检查授权。";
+            }
+        }
         if(call!=null&&paired&&!outcomeHandled)
         {
             LicenseStatus outcome=ok?LicenseStatus.Ok:
