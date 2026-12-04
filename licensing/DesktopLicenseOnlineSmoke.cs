@@ -24,6 +24,34 @@ internal static class DesktopLicenseOnlineSmoke
         return b;
     }
     private static void Check(bool value,string label){if(!value)throw new Exception(label);}
+    private static void CheckOfflineDiagnostics()
+    {
+        var stage=DesktopLicenseGate.OfflineOperationStage.Transfer;
+        Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidOperationException("No pending offline request.")).Contains("L07"),"pending request diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidDataException("Offline grant was not verified.")).Contains("L10"),"grant verification diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(0,stage,false,new IOException("secret path",unchecked((int)0x80070050))).Contains("L06"),"existing file diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(0,DesktopLicenseGate.OfflineOperationStage.Device,true,new Exception("secret")).Contains("L02"),"enrollment diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(1,DesktopLicenseGate.OfflineOperationStage.Sdk,false,new Exception("secret")).Contains("L01"),"SDK diagnostic");
+        Check(!DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new Exception("secret")).Contains("secret"),"exception leaked into UI");
+        Console.WriteLine("PASS offline support codes without raw exception text");
+    }
+    private static void CheckExpiryPresentation()
+    {
+        long now=1796385600;
+        var monthly=new LicenseMetadata(2,now,now+604800,now+2592000);
+        string message=DesktopLicenseGate.OfflineVerificationMessage(monthly,false);
+        string lease=DateTimeOffset.FromUnixTimeSeconds(monthly.ExpiresAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm",System.Globalization.CultureInfo.InvariantCulture);
+        string paid=DateTimeOffset.FromUnixTimeSeconds(monthly.LicenseExpiresAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm",System.Globalization.CultureInfo.InvariantCulture);
+        Check(lease!=paid&&message.Contains("卡密实际到期时间："+paid)&&message.Contains("本次离线授权有效至："+lease),
+            "paid expiration confused with offline lease");
+        Check(!message.Contains("激活成功")&&!message.Contains("购买新卡密"),"import overstated activation or demanded purchase");
+        var permanent=new LicenseMetadata(2,now,now+604800,0);
+        string perpetual=DesktopLicenseGate.OfflineVerificationMessage(permanent,true);
+        Check(perpetual.Contains("永久有效")&&perpetual.Contains(lease)&&perpetual.Contains("身份一致"),"permanent card display");
+        Check(DesktopLicenseGate.PaidExpiryMessage(null)==""&&DesktopLicenseGate.PaidExpiryMessage(new LicenseMetadata(2,now,now+300,Int64.MaxValue)).Contains("无法显示"),
+            "absent or out-of-range display metadata");
+        Console.WriteLine("PASS separate verified paid expiry, offline lease expiry and perpetual card presentation");
+    }
     private static void CheckCardDigest()
     {
         const string expected="B436FEDBD945A44F33AFF0B89BF4A03F604BA05076211F02C5BE02386F247B7E";
@@ -77,7 +105,9 @@ internal static class DesktopLicenseOnlineSmoke
             CheckNoIdentity(enrollment,"declined enrollment created identity");
             gate.FixtureConfirmFirst=true;
             Check(await gate.VerifyAsync(owner,true)&&gate.Allowed&&gate.FixtureDialogCount==4&&gate.FixtureConfirmationCount==2,"explicit first enrollment and activation");
+            Check(gate.FixtureLastVerifyButtonText=="验证","online/offline-neutral activation button");
             using(WindowsDeviceKey key=enrollment.OpenExisting())fp=key.Fingerprint;
+            Check(gate.Message.Contains("当前授权验证通过")&&gate.Message.Contains("卡密实际"),"verified online paid expiry not displayed");
             gate.FixtureFirst=false;
             byte[] saved=store.Load(fp,CandidateTrust.Scope);
             Check(saved!=null&&System.Text.Encoding.ASCII.GetString(saved)==FixtureCard,"verified save");
@@ -85,7 +115,7 @@ internal static class DesktopLicenseOnlineSmoke
             gate.FixtureCancel=true;
             Check(!await gate.VerifyAsync(owner,true,true)&&gate.Allowed,"cancel replacement lost grant");
             gate.FixtureCancel=false;
-            gate.Invalidate();Check(!gate.Allowed,"network invalidation");
+            gate.Invalidate();Check(!gate.Allowed&&!gate.Message.Contains("卡密实际"),"network invalidation retained stale display");
             Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"fresh validation");
             gate.FixtureRenewDue();
             Check(await gate.RenewIfDueAsync()&&gate.Allowed,"real renewal");
@@ -448,7 +478,7 @@ internal static class DesktopLicenseOnlineSmoke
                 {
                     gate.FixtureOfflineAction=1;gate.FixtureOfflinePath=grant;gate.FixtureCard=FixtureCard;
                     Check(await gate.VerifyAsync(owner,true,true)&&gate.Allowed&&!gate.Busy&&
-                        gate.FixtureOfflineDialogCount==1&&gate.FixtureDialogCount==2,
+                        gate.FixtureOfflineDialogCount==1&&gate.FixtureDialogCount==2&&gate.FixtureLastVerifyButtonText=="验证",
                         "activation dialog signed import and matching card admission");
                 }
                 Console.WriteLine("PASS activation dialog offline entry, cancel, signed export/import and matching card admission");
@@ -663,6 +693,8 @@ internal static class DesktopLicenseOnlineSmoke
         try
         {
             CheckCardDigest();
+            CheckExpiryPresentation();
+            CheckOfflineDiagnostics();
             string[] cfg=File.ReadAllLines(args[0]);
             var uri=new Uri(cfg[0]);
             if(uri.Scheme!="https"||uri.Host!="127.0.0.1")return 2;
