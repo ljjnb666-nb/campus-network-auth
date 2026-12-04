@@ -73,10 +73,19 @@ foreach ($commit in @($false,$true)) {
         do {
             $client.Refresh()
             if ($client.HasExited) { throw 'The committed desktop exited before opening its window.' }
-            if ($client.MainWindowTitle -ceq '澈知科技 - 校园网连接') { break }
+            # Clean profile: the first visible application window must be
+            # activation, not the protected main UI. A health receipt alone
+            # must never authorize a campus connection.
+            if ($client.MainWindowTitle -ceq '澈知科技 - 校园网连接') {
+                throw 'The unlicensed installed desktop exposed its main window.'
+            }
+            if ($client.MainWindowTitle -ceq '澈知科技 · 软件授权') { break }
             Start-Sleep -Milliseconds 200
         } while ($until.Elapsed.TotalSeconds -lt 15)
-        if ($client.MainWindowTitle -cne '澈知科技 - 校园网连接') { throw 'The committed desktop did not open its window.' }
+        if ($client.MainWindowTitle -cne '澈知科技 · 软件授权') {
+            throw 'The committed unlicensed desktop did not open its activation dialog.'
+        }
+        Write-Host 'FIXTURE_ACTUAL_INSTALLED_DESKTOP_ACTIVATION_REQUIRED'
     } finally { Close-TestProcess $client }
 }
 Write-Host 'FIXTURE_ACTUAL_INSTALLED_DESKTOP_STARTUP_RECEIPT_PASS'
