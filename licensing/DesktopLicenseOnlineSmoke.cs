@@ -384,10 +384,11 @@ internal static class DesktopLicenseOnlineSmoke
                 File.Delete(mode);
                 using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"runtime online recovery");
-                File.WriteAllText(mode,"denied");
-                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
-                    Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed&&gate.RequiresReactivation,
-                        "runtime denial did not require reactivation");
+                File.WriteAllText(mode,"expired");
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true,FixtureSignedDecision=true})
+                    Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed&&gate.RequiresReactivation&&
+                        gate.Message.Contains("卡密已过期")&&gate.Message.Contains("购买新卡密"),
+                        "runtime signed expiry did not require reactivation with precise message");
                 File.WriteAllText(mode,"unavailable");
                 using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
                     Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed,"runtime denied lease survived offline restart");

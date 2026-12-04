@@ -31,7 +31,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal bool FixtureDefaultRemember;
     internal string FixtureOfflinePath;
     internal Action FixtureAfterDispatch;
-    internal bool FixtureAutomaticLease;
+    internal bool FixtureAutomaticLease,FixtureSignedDecision;
     internal void FixtureLeaseRetryDue(){automaticRetryAt=0;}
     internal DesktopLicenseGate(Guid id)
     {
@@ -210,6 +210,18 @@ internal sealed class DesktopLicenseGate : IDisposable
         }
         finally{Array.Clear(digest,0,digest.Length);}
     }
+    private bool SignedDecisionEnabled
+    {
+        get
+        {
+#if CHEZHI_LICENSE_UI_TEST
+            return FixtureSignedDecision;
+#else
+            return CandidateTrust.SignedDecision;
+#endif
+        }
+    }
+
     private bool AutomaticLeaseEnabled
     {
         get
@@ -387,7 +399,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         {
             if(closed||epoch!=generation||saved.Card==null)return false;
             byte[] fingerprint=saved.Key.Fingerprint;
-            coordinator=new LicenseCoordinator(CreateClient(),saved.Key,saved.Card);
+            coordinator=new LicenseCoordinator(CreateClient(),saved.Key,saved.Card,SignedDecisionEnabled);
             saved.Key=null;activated=true;
             SetRevalidationContext(saved.Card,fingerprint);
             return true;
@@ -481,7 +493,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                         });
                         if(closed||epoch!=generation){key.Dispose();return false;}
                         byte[] fingerprint=key.Fingerprint;
-                        try{coordinator=new LicenseCoordinator(sdk,key,card);}
+                        try{coordinator=new LicenseCoordinator(sdk,key,card,SignedDecisionEnabled);}
                         catch{key.Dispose();throw;}
                         SetRevalidationContext(card,fingerprint);
                         if(remember){pendingCard=(byte[])card.Clone();pendingFingerprint=fingerprint;}
@@ -628,7 +640,17 @@ internal sealed class DesktopLicenseGate : IDisposable
                 case AuthorizationPhase.Authorized:return localMessage??"当前授权验证通过。";
                 case AuthorizationPhase.NetworkUnavailable:return "授权服务暂时不可达。"+(localMessage??"当前没有可用的离线授权。");
                 case AuthorizationPhase.RetryLater:return "授权服务繁忙，请稍后重试。"+(localMessage??"");
-                case AuthorizationPhase.Denied:return localMessage??"服务端已拒绝卡密授权（可能已过期、吊销或设备不匹配）。如已过期，请购买新卡密。";
+                case AuthorizationPhase.Denied:
+                    string reason;
+                    switch(coordinator.DenialReason)
+                    {
+                        case AuthorizationDenialReason.CardExpired:reason="卡密已过期，请购买新卡密并重新激活。";break;
+                        case AuthorizationDenialReason.CardRevoked:reason="卡密已被吊销，请联系授权客服。";break;
+                        case AuthorizationDenialReason.DeviceMismatch:reason="卡密与当前设备不匹配，请联系授权客服。";break;
+                        case AuthorizationDenialReason.DeviceRecoveryRequired:reason="设备授权需要重新激活或恢复，请核对设备身份。";break;
+                        default:reason="服务端已拒绝卡密授权，具体原因未确认，请核对卡密或联系客服。";break;
+                    }
+                    return reason+(String.IsNullOrEmpty(localMessage)?"":" "+localMessage);
                 case AuthorizationPhase.SecurityError:return "授权响应未通过安全校验。";
                 case AuthorizationPhase.Expired:return "当前授权已到期，需要重新在线验证。";
                 default:return localMessage??"尚未取得有效在线授权，请重试。";
