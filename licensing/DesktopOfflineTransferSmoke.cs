@@ -154,7 +154,12 @@ internal static class DesktopOfflineTransferSmoke
                     Require(denialReopened.MinimumOnlineRevision(cardHash)==5,"denial floor lost across reopen");
                     Require(denialReopened.RecordVerifiedDenial(cardHash,8),"newer repeated denial not retained");
                     Require(!denialReopened.RecordVerifiedDenial(cardHash,7),"older repeated denial accepted");
-                    byte[] other=(byte[])cardHash.Clone();other[0]^=1;
+                    // The synthetic original ID is 01 followed by eleven
+                    // zero bytes. Flipping bit 0 would create the forbidden
+                    // all-zero ID, not a valid different card.
+                    byte[] invalid=(byte[])cardHash.Clone();invalid[0]^=1;
+                    Require(!denialReopened.RecordVerifiedDenial(invalid,3),"zero card identifier accepted");
+                    byte[] other=(byte[])cardHash.Clone();other[0]^=2;
                     Require(denialReopened.MinimumOnlineRevision(other)==0,"different card inherited denial");
                     Require(denialReopened.RecordVerifiedDenial(other,3),"no-grant denial not retained");
                     var floorsReopened=OfflineLicenseStore.Fixture(slot,fp,scope);
