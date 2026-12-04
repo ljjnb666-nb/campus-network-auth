@@ -11,10 +11,11 @@ try {
     @'
 using System;
 using System.IO;
+using System.Collections.Generic;
 
 internal static class ManualInstallerBuild {
     internal const string Version = "1.1.1";
-    internal const string DesktopSha256 = "";
+    internal static readonly Dictionary<string,string> ExpectedFiles = new Dictionary<string,string>();
 }
 
 internal static class ManualInstallerSmoke {
@@ -27,20 +28,28 @@ internal static class ManualInstallerSmoke {
         var previous = Version.Parse("1.0.0");
         var target = Version.Parse("1.1.1");
         Require(ManualInstaller.ReadInstalledVersion(root) == null);
-        Require(ManualInstaller.ShouldInstall(null, target));
+        Require(ManualInstaller.ShouldInstall(null, target, false));
         Directory.CreateDirectory(current);
         var manifest = Path.Combine(current, "sq.version");
         var good = "<package xmlns=\"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd\"><metadata><id>CheZhiCampus</id><version>1.0.0</version><mainExe>CheZhi-LicensedCandidate.exe</mainExe><os>win</os><machineArchitecture>x64</machineArchitecture></metadata></package>";
         File.WriteAllText(manifest, good);
         Require(ManualInstaller.ReadInstalledVersion(root) == previous);
-        Require(ManualInstaller.ShouldInstall(previous, target));
-        Require(!ManualInstaller.ShouldInstall(target, target));
-        try { ManualInstaller.ShouldInstall(target, previous); return 3; }
+        Require(ManualInstaller.ShouldInstall(previous, target, false));
+        Require(!ManualInstaller.ShouldInstall(target, target, true));
+        Require(ManualInstaller.ShouldInstall(target, target, false));
+        var name = "payload.bin";
+        var digest = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        Require(!ManualInstaller.MatchesInstalledFile(current, name, digest));
+        File.WriteAllBytes(Path.Combine(current, name), new byte[] { 97, 98, 99 });
+        Require(ManualInstaller.MatchesInstalledFile(current, name, digest));
+        File.WriteAllBytes(Path.Combine(current, name), new byte[] { 97, 98, 100 });
+        Require(!ManualInstaller.MatchesInstalledFile(current, name, digest));
+        try { ManualInstaller.ShouldInstall(target, previous, false); return 3; }
         catch (InvalidOperationException) { }
         File.WriteAllText(manifest, good.Replace("<id>CheZhiCampus</id>", "<id>DifferentProduct</id>"));
         try { ManualInstaller.ReadInstalledVersion(root); return 4; }
         catch (InvalidDataException) { }
-        Console.WriteLine("PASS first install, forward upgrade, repeat, downgrade and wrong product");
+        Console.WriteLine("PASS first install, forward upgrade, healthy repeat, same-version repair, downgrade and wrong product");
         return 0;
     }
 }

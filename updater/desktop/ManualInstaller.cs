@@ -56,12 +56,34 @@ internal static class ManualInstaller
         return nodes[0].InnerText;
     }
 
-    internal static bool ShouldInstall(Version installed, Version target)
+    internal static bool ShouldInstall(Version installed, Version target, bool healthy)
     {
         if (installed == null) return true;
         if (installed > target)
             throw new InvalidOperationException("已安装版本 " + installed + " 高于安装包版本 " + target + "，已拒绝降级。");
-        return installed < target;
+        return installed < target || !healthy;
+    }
+
+    internal static bool MatchesInstalledFile(string directory, string name, string expected)
+    {
+        var path = Path.Combine(directory, name);
+        try
+        {
+            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new SecurityException("安装文件类型无效。");
+            using (var file = File.OpenRead(path))
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "") == expected;
+        }
+        catch (FileNotFoundException) { return false; }
+    }
+
+    private static bool IsHealthy(string root)
+    {
+        var current = Path.Combine(root, "current");
+        foreach (var file in ManualInstallerBuild.ExpectedFiles)
+            if (!MatchesInstalledFile(current, file.Key, file.Value)) return false;
+        return true;
     }
 
     private static void RequireStopped()
@@ -111,12 +133,15 @@ internal static class ManualInstaller
             var root = Path.Combine(local, Product);
             var target = Version.Parse(ManualInstallerBuild.Version);
             var installed = ReadInstalledVersion(root);
-            if (!ShouldInstall(installed, target))
+            var repairing = installed == target;
+            if (!ShouldInstall(installed, target, repairing && IsHealthy(root)))
             {
                 MessageBox.Show("已安装 " + target + "，无需重复安装。", Product);
                 return 0;
             }
-            var prompt = installed == null ? "安装 " + target + "？" : "从 " + installed + " 升级到 " + target + "？";
+            var prompt = installed == null ? "安装 " + target + "？" :
+                repairing ? "检测到安装文件缺失或损坏。修复 " + target + "？" :
+                "从 " + installed + " 升级到 " + target + "？";
             if (MessageBox.Show(prompt, Product, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK)
                 return 0;
             using (var identity = WindowsIdentity.GetCurrent())
@@ -133,15 +158,12 @@ internal static class ManualInstaller
                         if (!Object.Equals(installed, ReadInstalledVersion(root)))
                             throw new InvalidOperationException("安装状态已变化，请重新运行安装包。");
                         RunSetup();
-                        using (var file = File.OpenRead(Path.Combine(root, "current", MainExe)))
-                        using (var sha = SHA256.Create())
-                            if (ReadInstalledVersion(root) != target ||
-                                BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "") != ManualInstallerBuild.DesktopSha256)
-                                throw new IOException("安装结果未通过版本和文件校验。");
+                        if (ReadInstalledVersion(root) != target || !IsHealthy(root))
+                            throw new IOException("安装结果未通过版本和文件校验。");
                     }
                 }
             }
-            MessageBox.Show("已安装 " + target + "。可从开始菜单打开客户端。", Product);
+            MessageBox.Show((repairing ? "已修复 " : "已安装 ") + target + "。可从开始菜单打开客户端。", Product);
             return 0;
         }
         catch (Exception ex)

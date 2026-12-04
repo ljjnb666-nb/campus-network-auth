@@ -119,10 +119,16 @@ try {
     if ($IncludeManualInstaller) {
         $manual = Join-Path $temp 'CheZhiCampus-Manual-Setup.exe'
         $settings = Join-Path $temp 'ManualInstallerBuild.cs'
+        $expectedFiles = foreach ($entry in $files.GetEnumerator()) {
+            '        {{ "{0}", "{1}" }},' -f $entry.Key, $entry.Value.ToUpperInvariant()
+        }
         @"
+using System.Collections.Generic;
 internal static class ManualInstallerBuild {
     internal const string Version = "$version";
-    internal const string DesktopSha256 = "$($files[$main])";
+    internal static readonly Dictionary<string,string> ExpectedFiles = new Dictionary<string,string> {
+$($expectedFiles -join [Environment]::NewLine)
+    };
 }
 "@ | Set-Content -LiteralPath $settings -Encoding utf8
         $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
