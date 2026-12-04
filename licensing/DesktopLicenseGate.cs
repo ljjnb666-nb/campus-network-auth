@@ -558,6 +558,8 @@ internal sealed class DesktopLicenseGate : IDisposable
     {
         if(closed||!busy||epoch!=generation)return false;
         byte[] digest=null;
+        OfflineOperationStage stage=OfflineOperationStage.Selection;
+        bool enrolling=false;
         try
         {
             string path=null;
@@ -570,12 +572,18 @@ internal sealed class DesktopLicenseGate : IDisposable
 #endif
                 {
                 using(var picker=new SaveFileDialog{Filter="离线授权申请 (*.czrequest)|*.czrequest",
-                    DefaultExt="czrequest",AddExtension=true,OverwritePrompt=false,FileName="chezhi.czrequest"})
+                    DefaultExt="czrequest",AddExtension=true,OverwritePrompt=false,
+                    FileName="chezhi-"+Guid.NewGuid().ToString("N")+".czrequest"})
                 {
                     if(picker.ShowDialog(owner)!=DialogResult.OK||closed||epoch!=generation)return false;
                     path=picker.FileName;
                 }
-                var select=MessageBox.Show(owner,"已有设备身份请选择「否」。只有首次使用才选择「是」登记设备。",
+                if(File.Exists(path))
+                {
+                    MessageBox.Show(owner,"申请文件已存在，请使用新的文件名。原文件未覆盖。","导出离线授权申请",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    return false;
+                }
+                var select=MessageBox.Show(owner,"已有设备身份（曾成功激活或导出申请）请选择「否」。仅从未登记过此设备才选择「是」。",
                     "导出离线授权申请",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2);
                 if(select==DialogResult.Cancel||closed||epoch!=generation)return false;
                 enroll=select==DialogResult.Yes;
@@ -614,15 +622,20 @@ internal sealed class DesktopLicenseGate : IDisposable
             }
             else if(action!=2)return false;
             // The saved state belongs only to the current Windows user/device/trust scope.
+            enrolling=enroll;
             LicenseMetadata claims=await Task.Run(delegate{
+                stage=OfflineOperationStage.Sdk;
                 var sdk=CreateClient();
+                stage=OfflineOperationStage.Device;
                 using(var key=enroll?Enrollment().EnrollFirst(tpm?DeviceKeyPolicy.TpmRequired:DeviceKeyPolicy.Software):Enrollment().OpenExisting())
                 {
+                    stage=OfflineOperationStage.Store;
 #if CHEZHI_LICENSE_UI_TEST
                     var store=OfflineLicenseStore.Fixture(fixture,key.Fingerprint,CandidateTrust.Scope);
 #else
                     var store=new OfflineLicenseStore(key.Fingerprint,CandidateTrust.Scope);
 #endif
+                    stage=OfflineOperationStage.Transfer;
                     if(action==0){store.Export(sdk,key,path);return null;}
                     if(action==3)return store.VerifyStoredForRevalidation(sdk,key,digest);
                     return action==1?store.Import(sdk,key,path):store.VerifyStored(sdk,key);
@@ -639,17 +652,53 @@ internal sealed class DesktopLicenseGate : IDisposable
             MessageBox.Show(owner,message,"离线授权",MessageBoxButtons.OK,MessageBoxIcon.Information);
             return action==0||claims!=null;
         }
-        catch(Exception)
+        catch(Exception error)
         {
             if(!closed&&epoch==generation)
+            {
+                string message=OfflineFailureMessage(action,stage,enrolling,error);
 #if CHEZHI_LICENSE_UI_TEST
                 if(FixtureOfflinePath==null)
 #endif
-                MessageBox.Show(owner,action==3?"卡密与离线授权核对未完成。请核对卡密、设备身份、授权文件及 Windows 时间。原授权未被替换。":"离线授权操作未完成。请检查 SDK 版本、Windows 时间、设备身份和文件；导出时请使用尚不存在的文件名。",
-                    "离线授权",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                MessageBox.Show(owner,message,"离线授权",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            }
             return false;
         }
         finally{if(digest!=null)Array.Clear(digest,0,digest.Length);}
+    }
+    internal enum OfflineOperationStage { Selection,Sdk,Device,Store,Transfer }
+    // Fixed, non-sensitive support codes. Never show exception text, paths,
+    // key identifiers or trust material from an unexpected exception.
+    internal static string OfflineFailureMessage(int action,OfflineOperationStage stage,bool enrolling,Exception error)
+    {
+        if(stage==OfflineOperationStage.Sdk)
+            return "授权组件加载或完整性校验失败。请核对安装包与 SDK 是否配套，不要单独替换 DLL。（L01）";
+        if(stage==OfflineOperationStage.Device)
+            return enrolling?"无法完成首次设备登记。已有设备请重新导出申请并选择「否」；请勿删除设备身份。（L02）":
+                "无法打开当前 Windows 用户的设备身份。请确认使用原 Windows 账号并联系客服，不要重新登记或删除密钥。（L03）";
+        if(error is OfflineClockException)
+            return "Windows 时间早于上次授权记录。请核对系统日期、时间及同步状态后重试。（L04）";
+        if(error is System.Security.SecurityException||error is System.Security.Cryptography.CryptographicException||stage==OfflineOperationStage.Store)
+            return "本地授权记录或其安全校验未通过。请保留原记录并联系客服。（L05）";
+        if(action==0&&error is IOException&&(((error.HResult&0xffff)==80)||((error.HResult&0xffff)==183)))
+            return "申请文件已存在，请改用新的文件名。原文件不会被覆盖。（L06）";
+        if(action==1&&error is InvalidOperationException&&error.Message=="No pending offline request.")
+            return "没有待处理的设备申请。若已导入，请检查已保存的离线授权；否则重新导出申请并仅导入对应的新授权文件。（L07）";
+        if(action==1&&error is InvalidDataException&&
+            (error.Message=="Wrong offline grant length."||error.Message=="Unexpected trailing data."))
+            return "授权文件格式或长度不正确，请确认是管理员签发的原始 .czlicense 文件。（L08）";
+        if(error is InvalidDataException&&
+            (error.Message=="Grant must advance beyond signed denial floor."||
+             error.Message=="Restricted offline revision requires newer signed grant."||
+             error.Message=="Offline grant does not match the last verified checkpoint for this card."||
+             error.Message=="Offline authorization was denied online."||
+             error.Message=="Offline authorization has an unresolved online verification."))
+            return "本地授权存在历史限制或待确认记录。请联网复核或联系客服，不要清除授权记录。（L09）";
+        if(action==1&&error is InvalidDataException&&error.Message=="Offline grant was not verified.")
+            return "授权文件未通过验证。请核对是否对应最新设备申请、当前设备、授权期限及签发服务。（L10）";
+        if(error is IOException||error is UnauthorizedAccessException)
+            return "无法读取或写入文件或本地授权记录。请检查文件权限、占用状态及可用空间后重试。（L11）";
+        return "离线授权操作未完成。请保留原记录并联系客服，提供此错误编号。（L12）";
     }
     internal async Task<bool> ForgetAsync()
     {

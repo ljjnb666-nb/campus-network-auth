@@ -24,6 +24,17 @@ internal static class DesktopLicenseOnlineSmoke
         return b;
     }
     private static void Check(bool value,string label){if(!value)throw new Exception(label);}
+    private static void CheckOfflineDiagnostics()
+    {
+        var stage=DesktopLicenseGate.OfflineOperationStage.Transfer;
+        Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidOperationException("No pending offline request.")).Contains("L07"),"pending request diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidDataException("Offline grant was not verified.")).Contains("L10"),"grant verification diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(0,stage,false,new IOException("secret path",unchecked((int)0x80070050))).Contains("L06"),"existing file diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(0,DesktopLicenseGate.OfflineOperationStage.Device,true,new Exception("secret")).Contains("L02"),"enrollment diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(1,DesktopLicenseGate.OfflineOperationStage.Sdk,false,new Exception("secret")).Contains("L01"),"SDK diagnostic");
+        Check(!DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new Exception("secret")).Contains("secret"),"exception leaked into UI");
+        Console.WriteLine("PASS offline support codes without raw exception text");
+    }
     private static void CheckExpiryPresentation()
     {
         long now=1796385600;
@@ -682,6 +693,7 @@ internal static class DesktopLicenseOnlineSmoke
         {
             CheckCardDigest();
             CheckExpiryPresentation();
+            CheckOfflineDiagnostics();
             string[] cfg=File.ReadAllLines(args[0]);
             var uri=new Uri(cfg[0]);
             if(uri.Scheme!="https"||uri.Host!="127.0.0.1")return 2;
