@@ -27,6 +27,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal bool FixtureConfirmFirst=true;
     internal int FixtureDialogCount,FixtureConfirmationCount;
     internal int FixtureOfflineAction=-1,FixtureOfflineDialogCount;
+    internal bool FixtureDefaultRemember;
     internal string FixtureOfflinePath;
     internal Action FixtureAfterDispatch;
     internal DesktopLicenseGate(Guid id)
@@ -58,6 +59,9 @@ internal sealed class DesktopLicenseGate : IDisposable
 #endif
     }
     internal bool Busy {get{return busy;}}
+    // Denied is an authoritative rejection, not a network failure or a
+    // short-lived online proof reaching its refresh deadline.
+    internal bool RequiresReactivation {get{return !closed&&coordinator!=null&&coordinator.Phase==AuthorizationPhase.Denied;}}
     private bool OnlineAllowed {get{return !closed&&coordinator!=null&&coordinator.CanStartProtectedOperation;}}
     internal bool Allowed {get{return OnlineAllowed||OfflineAllowed();}}
 
@@ -307,6 +311,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal async Task<bool> VerifyAsync(IWin32Window owner,bool interactive,bool replace=false)
     {
         if(closed||busy)return false;
+        string promptReason=replace?Message:null;
         busy=true;localMessage=null;
         int epoch=generation;
         try
@@ -327,11 +332,12 @@ internal sealed class DesktopLicenseGate : IDisposable
                 bool offlineImported=false;
                 while(!closed&&epoch==generation)
                 {
-                using(var dialog=new ActivationDialog(false,offlineImported))
+                using(var dialog=new ActivationDialog(false,offlineImported,promptReason))
                 {
 #if CHEZHI_LICENSE_UI_TEST
                     dialog.Shown+=delegate{
                         FixtureDialogCount++;
+                        FixtureDefaultRemember=dialog.Remember;
                         dialog.FixtureConfirmEnrollment=delegate{FixtureConfirmationCount++;return FixtureConfirmFirst;};
                         dialog.BeginInvoke((Action)delegate{
                             if(FixtureOfflineAction>=0)dialog.FixtureChooseOffline();
@@ -533,7 +539,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 case AuthorizationPhase.Authorized:return localMessage??"当前授权验证通过。";
                 case AuthorizationPhase.NetworkUnavailable:return "授权服务暂时不可达。"+(localMessage??"当前没有可用的离线授权。");
                 case AuthorizationPhase.RetryLater:return "授权服务繁忙，请稍后重试。"+(localMessage??"");
-                case AuthorizationPhase.Denied:return localMessage??"授权请求被拒绝，请核对卡密与设备绑定。";
+                case AuthorizationPhase.Denied:return localMessage??"卡密授权已失效（可能已过期、吊销或设备不匹配）。如已过期，请购买新卡密。";
                 case AuthorizationPhase.SecurityError:return "授权响应未通过安全校验。";
                 case AuthorizationPhase.Expired:return "当前授权已到期，需要重新在线验证。";
                 default:return localMessage??"尚未取得有效在线授权，请重试。";
@@ -610,12 +616,12 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(DialogResult!=DialogResult.OK&&!IsDisposed)CancelButton.PerformClick();
         }
 #endif
-        internal ActivationDialog(bool identityOnly=false,bool offlineImported=false)
+        internal ActivationDialog(bool identityOnly=false,bool offlineImported=false,string reason=null)
         {
             Text="澈知科技 · 软件授权";
             StartPosition=FormStartPosition.CenterParent;
             AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Microsoft YaHei UI",10F);
-            ClientSize=new Size(490,365);MinimumSize=new Size(450,345);
+            ClientSize=new Size(490,415);MinimumSize=new Size(450,395);
             MaximizeBox=false;MinimizeBox=false;
             var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=8};
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -633,12 +639,12 @@ internal sealed class DesktopLicenseGate : IDisposable
             tpm.Text="要求 TPM 硬件保护（不可用时不降级）";tpm.AutoSize=true;tpm.Enabled=false;
             enroll.CheckedChanged+=delegate{tpm.Enabled=enroll.Checked;if(!enroll.Checked)tpm.Checked=false;};
             panel.Controls.Add(enroll,0,2);panel.Controls.Add(tpm,0,3);
-            remember.Text="在线验证成功后加密保存卡密";remember.AutoSize=true;
+            remember.Text="授权验证成功后加密保存卡密";remember.AutoSize=true;remember.Checked=!identityOnly;
             panel.Controls.Add(remember,0,4);
             if(identityOnly){enroll.Visible=false;tpm.Visible=false;remember.Visible=false;}
             panel.Controls.Add(new Label{Text=identityOnly?"仅在本机核对卡密与离线授权是否一致。不保存卡密，不进行联网验证或授予连接权限。":
                 offlineImported?"授权文件已导入。请填写购买的卡密继续验证，不要重复登记设备。联网不可用时按已签发授权规则处理。":
-                "电脑已联网可直接在线激活；未联网请使用下方离线激活。已有设备不要勾选首次登记。设备丢失需人工恢复。",Dock=DockStyle.Fill,AutoSize=false},0,5);
+                (String.IsNullOrEmpty(reason)?"":reason+"\n\n")+"电脑已联网可直接在线激活；未联网请使用下方离线激活。已有设备不要勾选首次登记。设备丢失需人工恢复。",Dock=DockStyle.Fill,AutoSize=false},0,5);
             var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
             var ok=new Button{Text=identityOnly?"核对卡密":offlineImported?"验证卡密并激活":"在线激活",AutoSize=true};var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true};
             ok.Click+=delegate{

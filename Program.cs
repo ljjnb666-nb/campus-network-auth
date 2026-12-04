@@ -1713,8 +1713,8 @@ internal static class Program
 #else
         private readonly DesktopLicenseGate licenseGate = new DesktopLicenseGate();
 #endif
-        private bool licenseManagementPending;
-        private ToolStripItem trayLicenseReplace, trayLicenseForget;
+        private bool licenseManagementPending, authorizationLocked;
+        private ToolStripItem trayLicenseReplace, trayLicenseForget, trayLicenseActivate;
 #endif
         private Icon appIcon;
         private bool resourcesDisposed;
@@ -1789,6 +1789,10 @@ internal static class Program
             licenseGate = new DesktopLicenseGate(licenseFixture.Value);
 #endif
             isSelfTest = selfTest;
+#if CHEZHI_LICENSED
+            authorizationLocked = !selfTest;
+            if (authorizationLocked) Opacity = 0;
+#endif
             Text = "澈知科技 - 校园网连接";
             try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             if (appIcon != null) Icon = appIcon;
@@ -2103,6 +2107,9 @@ internal static class Program
             offlineLicense.DropDownItems.Add("检查已保存的离线授权", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(2); });
             offlineLicense.DropDownItems.Add("核对离线授权与卡密", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(3); });
             trayMenu.Items.Add(offlineLicense);
+            trayLicenseActivate = trayMenu.Items.Add("激活软件", null, async delegate {
+                await RunAuthorizationEntryAsync(true);
+            });
             trayLicenseReplace = trayMenu.Items.Add("更换授权卡密", null, async delegate {
                 ShowFromTray(); await ManageLicenseAsync(false);
             });
@@ -2128,7 +2135,11 @@ internal static class Program
             trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); exitRequested = true; Close(); });
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += delegate { ShowFromTray(); };
+#if CHEZHI_LICENSED
+            tray.Visible = !authorizationLocked;
+#else
             tray.Visible = true;
+#endif
 
             tips.AutoPopDelay = 6000; tips.InitialDelay = 400; tips.ReshowDelay = 150;
             tips.SetToolTip(account, "校园网账号，通常是学号或手机号");
@@ -2173,14 +2184,21 @@ internal static class Program
             };
             about.LinkClicked += delegate { ShowAbout(); };
             exit.LinkClicked += delegate { exitRequested = true; Close(); };
-            Shown += delegate {
+            Shown += async delegate {
                 FitInitialWindow();
                 RefreshAdaptiveLayout();
                 // A11：WMI 检查（冷启动可达数秒）移出 UI 线程，先给即时提示
                 if (credentialLoadError != null) SetStatus(credentialLoadError, ToneWarn);
                 else if (loadedCredential) SetStatus("已载入保存的账号，正在检查天翼服务状态……", ToneOk);
                 else SetStatus("正在检查天翼服务状态……", ToneInfo);
-                if (!isSelfTest) { SubscribeNetworkChanges(); RunStartupChecksAsync(); }
+                if (!isSelfTest)
+                {
+#if CHEZHI_LICENSED
+                    await RunAuthorizationEntryAsync(true);
+                    if (IsDisposed || Disposing || resourcesDisposed || exitRequested) return;
+#endif
+                    SubscribeNetworkChanges(); RunStartupChecksAsync();
+                }
 #if CHEZHI_UPDATE_PREVIEW
                 if (!isSelfTest) CheckStartupUpdate();
 #endif
@@ -2202,10 +2220,16 @@ internal static class Program
                         !Object.ReferenceEquals(licenseProcess, completedProcess);
                     bool attempted = await licenseGate.RenewIfDueAsync(activeSession);
                     if (IsDisposed || Disposing || resourcesDisposed) return;
-                    if (attempted && licenseEpoch == taskGeneration && Object.ReferenceEquals(running, licenseProcess) &&
+                    if (licenseEpoch == taskGeneration && Object.ReferenceEquals(running, licenseProcess) &&
                         !licenseGate.Allowed && !stopping && (!activeSession || !userStopped) &&
                         !exitRequested && !serviceBusy && !connectCheckPending)
-                        SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), ToneWarn);
+                    {
+                        if (!authorizationLocked && licenseGate.RequiresReactivation)
+                            await RunAuthorizationEntryAsync(false);
+                        else if (attempted)
+                            SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), ToneWarn);
+                    }
+                    if (IsDisposed || Disposing || resourcesDisposed) return;
                 }
 #endif
                 if (pendingServiceChild != null) await PollTimedOutServiceAsync();
@@ -2335,6 +2359,9 @@ internal static class Program
         internal void ShowFromTray()
         {
             if (IsDisposed) return;
+#if CHEZHI_LICENSED
+            if (licenseManagementPending && authorizationLocked && !exitRequested) return;
+#endif
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             RefreshAdaptiveLayout();
@@ -3177,8 +3204,14 @@ internal static class Program
             RequireFixture(isSelfTest && !licenseGate.Allowed && running == null && corePath == null,
                 "main window initial state");
             licenseGate.FixtureCard = card;
-            RequireFixture(await licenseGate.VerifyAsync(this, true) && licenseGate.Allowed,
-                "main window real authorization");
+            licenseGate.FixtureRemember = true;
+            RequireFixture(await RunAuthorizationEntryAsync(true) && licenseGate.Allowed && !authorizationLocked &&
+                licenseGate.FixtureDialogCount == 1 && licenseGate.FixtureDefaultRemember,
+                "main window startup authorization and default remember");
+            int startupDialogs = licenseGate.FixtureDialogCount;
+            RequireFixture(await RunAuthorizationEntryAsync(true) && licenseGate.Allowed &&
+                licenseGate.FixtureDialogCount == startupDialogs && !authorizationLocked,
+                "startup silent recheck displayed a second activation dialog");
             activeTask = new AuthTask("dummy-user", "dummy-pass", 1, false);
             userStopped = false;
             bool offlineDenied = false;
@@ -3938,6 +3971,61 @@ internal static class Program
                 !licenseGate.Busy;
         }
 
+        // Own the presentation and management slot until the existing
+        // verifier completes. No parallel activation or fresh network start.
+        private async Task<bool> RunAuthorizationEntryAsync(bool checkSaved)
+        {
+            if (resourcesDisposed || IsDisposed || Disposing || exitRequested || powerSuspended ||
+                serviceBusy || connectCheckPending || stopping || licenseManagementPending || licenseGate.Busy) return false;
+            licenseManagementPending = true;
+            authorizationLocked = true;
+            retryTimer.Stop();
+            tray.Visible = false;
+            Hide();
+            RefreshOperationPermissions();
+            bool authorized = false;
+            try
+            {
+                if (checkSaved)
+                    authorized = await licenseGate.VerifyAsync(this, false);
+                if (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
+                    authorized = await licenseGate.VerifyAsync(this, true, true);
+                if (!authorized && !isSelfTest && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
+                {
+                    // Explicitly choose retry or the recovery-only interface.
+                    // Keep an existing session available while the user buys
+                    // a replacement; never launch/retry a new protected core.
+                    while (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
+                    {
+                        var choice = MessageBox.Show(this, licenseGate.Message +
+                            "\n\n是：重新核验已保存的卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
+                            "软件授权未完成", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+                        if (choice == DialogResult.Cancel) break;
+                        authorized = await licenseGate.VerifyAsync(this, choice == DialogResult.No, choice == DialogResult.No);
+                    }
+                }
+                return authorized && licenseGate.Allowed;
+            }
+            finally
+            {
+                licenseManagementPending = false;
+                if (!resourcesDisposed && !IsDisposed && !Disposing)
+                {
+                    authorizationLocked = !authorized || !licenseGate.Allowed;
+                    Opacity = 1;
+                    tray.Visible = true;
+                    RefreshOperationPermissions();
+                    if (!exitRequested)
+                    {
+                        Text = authorizationLocked ? "澈知科技 - 授权恢复" : "澈知科技 - 校园网连接";
+                        ShowFromTray();
+                        SetStatus(authorizationLocked ? licenseGate.Message + " 仅可激活软件、恢复天翼、停止或退出。" : licenseGate.Message,
+                            authorizationLocked ? ToneWarn : ToneOk);
+                    }
+                }
+            }
+        }
+
         private async Task ManageOfflineLicenseAsync(int action)
         {
             if (licenseManagementPending || !LicenseManagementContextValid()) return;
@@ -3984,10 +4072,21 @@ internal static class Program
             connect.Enabled = rights.CanConnect;
             prepare.Enabled = restore.Enabled = rights.CanSwitch;
 #if CHEZHI_LICENSED
+            if (authorizationLocked)
+            {
+                connect.Text = "激活软件";
+                connect.Enabled = !licenseManagementPending && !licenseGate.Busy && !exitRequested && !powerSuspended &&
+                    !serviceBusy && !connectCheckPending && !stopping;
+                prepare.Enabled = false;
+            }
+            else if (connect.Text == "激活软件")
+                connect.Text = running != null && !Object.ReferenceEquals(running, completedProcess) ? "运行中…" : "立即连接";
             if (licenseManagementPending || licenseGate.Busy)
             {
                 connect.Enabled = false; prepare.Enabled = false;
             }
+            if (trayLicenseActivate != null) trayLicenseActivate.Enabled = !licenseManagementPending && !licenseGate.Busy &&
+                !serviceBusy && !connectCheckPending && !stopping && !exitRequested && !powerSuspended;
             bool manage = !licenseManagementPending && LicenseManagementContextValid();
             if (trayLicenseReplace != null) trayLicenseReplace.Enabled = manage;
             if (trayLicenseForget != null) trayLicenseForget.Enabled = manage;
@@ -4030,13 +4129,8 @@ internal static class Program
             if (!HandoffCancelled(generation, false) && !connectCheckPending && !serviceBusy && activeTask == null)
                 await PromptPendingServiceRecovery();
 #if CHEZHI_LICENSED
-            if (!HandoffCancelled(generation, false) && !licenseManagementPending && LicenseManagementContextValid())
-            {
-                Task<bool> verify = licenseGate.VerifyAsync(this, false);
-                RefreshOperationPermissions();
-                await verify;
-                if (!IsDisposed && !Disposing && !resourcesDisposed) RefreshOperationPermissions();
-            }
+            // Startup authorization is owned by Shown before the main
+            // interface is revealed. Do not duplicate that request here.
 #endif
         }
         private async Task RunPreConnectCheckAsync(bool showMessage, bool quiet = false)
@@ -4127,6 +4221,9 @@ internal static class Program
 
         private async Task ConnectCommandAsync()
         {
+#if CHEZHI_LICENSED
+            if (authorizationLocked) { await RunAuthorizationEntryAsync(true); return; }
+#endif
             if (!CurrentPermissions().CanConnect) return;
 #if CHEZHI_LICENSED
             if (licenseManagementPending || licenseGate.Busy) { SetStatus("授权操作正在进行，请稍后。", ToneWarn); return; }
@@ -4298,7 +4395,7 @@ internal static class Program
         {
             if (activeTask == null || userStopped || serviceBusy || exitRequested || powerSuspended) return;
 #if CHEZHI_LICENSED
-            if (mode == "--ephemeral-auth" && !licenseGate.Allowed) throw new InvalidOperationException(LicenseRequiredMessage);
+            if (mode == "--ephemeral-auth" && (authorizationLocked || !licenseGate.Allowed)) throw new InvalidOperationException(LicenseRequiredMessage);
 #endif
             if (isSelfTest && mode == "--ephemeral-auth") throw new InvalidOperationException("Offline test cannot authenticate.");
             if (running != null && !Object.ReferenceEquals(running, completedProcess)) return;
@@ -4312,7 +4409,7 @@ internal static class Program
                 stop.Text = "停止认证"; StyleStopArmed(false); timer.Stop();
 #if CHEZHI_LICENSED
                 running = LaunchCore(mode, activeTask.Username, activeTask.Password, activeTask.Channel, OnCoreStatus,
-                    licenseAdmission: delegate { return licenseGate.Allowed && !userStopped && !exitRequested && !powerSuspended; });
+                    licenseAdmission: delegate { return !authorizationLocked && licenseGate.Allowed && !userStopped && !exitRequested && !powerSuspended; });
 #else
                 running = LaunchCore(mode, activeTask.Username, activeTask.Password, activeTask.Channel, OnCoreStatus);
 #endif
@@ -5057,7 +5154,7 @@ internal static class Program
             var rights = CurrentPermissions();
             if (exitRequested || (fromConnect ? !rights.CanPrepareForConnection : !rights.CanSwitch)) return false;
 #if CHEZHI_LICENSED
-            if (forPrepare && (licenseManagementPending || licenseGate.Busy)) return false;
+            if (forPrepare && (authorizationLocked || licenseManagementPending || licenseGate.Busy)) return false;
 #endif
             if (!fromConnect) { taskGeneration++; state.TrySetAuth(ConnectionStates.AuthState.Idle, "handoff request"); }
             if (!JournalAllowsNewAction()) return false;
