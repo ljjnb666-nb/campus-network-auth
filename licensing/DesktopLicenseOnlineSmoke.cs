@@ -374,8 +374,13 @@ internal static class DesktopLicenseOnlineSmoke
                 Check(LicenseCardInput.TryNormalize(FixtureCard,out card),"runtime card");
                 try{LicenseCardStore.Fixture(id).Save(card,key.Fingerprint,CandidateTrust.Scope);}
                 finally{Array.Clear(card,0,card.Length);}
-                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
-                    Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"runtime auto lease online admission");
+                File.WriteAllText(mode,"lease-expired");
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true,FixtureSignedDecision=true})
+                    Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed&&gate.RequiresReactivation&&
+                        gate.Message.Contains("卡密已过期"),"lease followup denial lost precise reason or allowed admission");
+                File.Delete(mode);
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true,FixtureSignedDecision=true})
+                    Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"runtime signed auto lease online admission");
                 Check(store.VerifyStored(sdk,key)!=null,"runtime did not persist automatic lease");
                 File.WriteAllText(mode,"unavailable");
                 using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})

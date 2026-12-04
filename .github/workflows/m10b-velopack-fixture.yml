@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: ljjnb666-nb/chezhi-license
-          ref: 4257747b253587c627d71056a761017d6d365c47
+          ref: 0ddc002026dc411f44924fa60a410fdfb2059240
           path: license-sdk-fixture
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

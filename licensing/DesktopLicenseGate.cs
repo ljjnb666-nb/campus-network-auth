@@ -237,9 +237,11 @@ internal sealed class DesktopLicenseGate : IDisposable
     // Runs in the coordinator's existing worker and native ticket.
     // Only a fresh verified ordinary decision may trigger lease issuance.
     private LicenseStatus RefreshAutomaticLease(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,
-        LicenseMetadata initial,OfflineCheck offline,Action markHandled,out LicenseMetadata result)
+        LicenseMetadata initial,OfflineCheck offline,Action markHandled,bool signedDecision,out LicenseMetadata result,
+        out NativeLicenseClient.DenialReason reason,out ulong denialRevision)
     {
-        result=initial;
+        result=initial;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;
+        if(signedDecision&&!sdk.SupportsLeaseDecision){result=null;return LicenseStatus.InternalFailure;}
         if(!sdk.SupportsAutomaticLease||!DesktopAuthorizationPolicy.ShouldRefreshLease(initial,
             offline==null?null:offline.Claims,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
             return LicenseStatus.Ok;
@@ -258,7 +260,11 @@ internal sealed class DesktopLicenseGate : IDisposable
         {
             var pending=offline.Store.BeginAutomaticRequest(sdk,key,hash);
             LicenseMetadata next;byte[] raw;
-            LicenseStatus status=sdk.AuthorizeWithLease(LicenseOperation.Renew,card,key,pending.Request,out next,out raw);
+            LicenseStatus status=signedDecision?
+                sdk.AuthorizeWithLeaseDecision(LicenseOperation.Renew,card,key,pending.Request,out next,out raw,out reason,out denialRevision):
+                sdk.AuthorizeWithLease(LicenseOperation.Renew,card,key,pending.Request,out next,out raw);
+            if(status==LicenseStatus.Denied&&denialRevision!=0&&denialRevision<initial.Revision)
+            {status=LicenseStatus.UntrustedResponse;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;}
             if(status==LicenseStatus.Ok)
             {
                 try
@@ -274,7 +280,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 }
             }
             if(!offline.Store.FinishAutomaticFailure(pending,status))
-            {result=null;return LicenseStatus.InternalFailure;}
+            {result=null;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;return LicenseStatus.InternalFailure;}
             // A disabled/older lease endpoint or transient outage is not a
             // denial. Keep only the original verified online receipt, not
             // an extended receipt or a newly invented offline grant.
@@ -310,9 +316,12 @@ internal sealed class DesktopLicenseGate : IDisposable
         bool paired=offline!=null&&offline.Checkpoint!=null;
         bool outcomeHandled=false;
         LicenseCoordinator.VerifiedOnlineFollowup followup=null;
+        bool signedDecision=SignedDecisionEnabled;
         if(AutomaticLeaseEnabled&&offline!=null&&clock.ElapsedMilliseconds>=automaticRetryAt)
-            followup=delegate(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,LicenseMetadata initial,out LicenseMetadata result){
-                return RefreshAutomaticLease(sdk,key,card,initial,offline,delegate{outcomeHandled=true;},out result);
+            followup=delegate(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,LicenseMetadata initial,
+                out LicenseMetadata result,out NativeLicenseClient.DenialReason reason,out ulong denialRevision){
+                return RefreshAutomaticLease(sdk,key,card,initial,offline,delegate{outcomeHandled=true;},
+                    signedDecision,out result,out reason,out denialRevision);
             };
         Task<bool> call=closed||epoch!=generation||current!=coordinator?null:
             current.VerifyAsync(op,paired?offline.Checkpoint.MinimumRevision:0,followup);
