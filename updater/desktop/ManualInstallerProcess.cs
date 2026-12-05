@@ -82,7 +82,7 @@ internal static class ManualInstallerProcess
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
 
-    internal static uint Run(string setup)
+    internal static uint Run(string setup, string installRoot = null)
     {
         using (var job = CreateJobObject(IntPtr.Zero, null))
         {
@@ -91,11 +91,11 @@ internal static class ManualInstallerProcess
             limits.Basic.Flags = KillOnJobClose;
             if (!SetInformationJobObject(job, JobExtendedLimits, ref limits, (uint)Marshal.SizeOf(typeof(JobExtendedLimitInfo))))
                 throw new Win32Exception();
-            return RunInJob(setup, job);
+            return RunInJob(setup, installRoot, job);
         }
     }
 
-    private static uint RunInJob(string setup, SafeFileHandle job)
+    private static uint RunInJob(string setup, string installRoot, SafeFileHandle job)
     {
         IntPtr bytes = IntPtr.Zero;
         InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref bytes);
@@ -115,6 +115,8 @@ internal static class ManualInstallerProcess
                 startup.Startup.Size = (uint)Marshal.SizeOf(typeof(ExtendedStartupInfo));
                 // Assign the job at creation so the child cannot start writing outside it.
                 var command = new StringBuilder("\"" + setup + "\" --silent");
+                if (installRoot != null)
+                    command.Append(" --installto \"").Append(installRoot).Append('"');
                 ProcessInformation child;
                 if (!CreateProcess(setup, command, IntPtr.Zero, IntPtr.Zero, false, ExtendedStartupInfoPresent,
                     IntPtr.Zero, Path.GetDirectoryName(setup), ref startup, out child)) throw new Win32Exception();
