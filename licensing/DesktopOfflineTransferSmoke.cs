@@ -1,6 +1,7 @@
 // Hosted fixture: actual CNG, Ed25519/Go DLL and CurrentUser DPAPI. No service or access changes.
 using System;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using Chezhi.Licensing;
 using Microsoft.Win32;
@@ -18,6 +19,11 @@ internal static class DesktopOfflineTransferSmoke
     {
         try{action();}catch(InvalidOperationException){return;}catch(InvalidDataException){return;}catch(IOException){return;}
         catch(CryptographicException){return;}throw new Exception(label);
+    }
+    private static byte[] SavedRecord(OfflineLicenseStore store)
+    {
+        using(var key=Registry.CurrentUser.OpenSubKey(store.FixturePath))
+            return (byte[])key.GetValue("State");
     }
     private static int Main(string[] args)
     {
@@ -77,6 +83,10 @@ internal static class DesktopOfflineTransferSmoke
                     try{reopened.VerifyStored(trusted,key);}
                     catch(InvalidDataException e){denied=e.Message=="Offline authorization was denied online.";}
                     Require(denied,"denial did not survive process restart");
+                    denied=false;
+                    try{bool repeat;reopened.ImportOrVerifySaved(trusted,key,grant,out repeat);}
+                    catch(InvalidDataException e){denied=e.Message=="Offline authorization was denied online.";}
+                    Require(denied,"repeat import bypassed durable denial");
                     byte[] cardHash=new byte[32];cardHash[0]=1;cardHash[31]=1;
                     denied=false;
                     try{reopened.VerifyStoredForRevalidation(trusted,key,cardHash);}
@@ -87,6 +97,20 @@ internal static class DesktopOfflineTransferSmoke
                 {
                     Require(mode=="reopen","unknown mode");
                     Require(reopened.VerifyStored(trusted,key).Revision==2,"DPAPI restart verification");
+                    bool alreadyImported;
+                    Require(reopened.ImportOrVerifySaved(trusted,key,grant,out alreadyImported).Revision==2&&alreadyImported,
+                        "repeat import did not verify the existing grant");
+                    reopened.FixtureUnixNow=(DateTime.UtcNow.Ticks-621355968000000000L)/TimeSpan.TicksPerSecond;
+                    string nextRequest=Path.Combine(dir,"next.czrequest");
+                    reopened.Export(trusted,key,nextRequest);
+                    byte[] saved=SavedRecord(reopened);
+                    Require(reopened.ImportOrVerifySaved(trusted,key,grant,out alreadyImported).Revision==2&&alreadyImported,
+                        "repeat import with a newer pending request failed");
+                    Require(saved.SequenceEqual(SavedRecord(reopened)),"repeat import rewrote the pending request or grant");
+                    string tampered=Path.Combine(dir,"tampered.czlicense");
+                    Reject(delegate{bool repeat;reopened.ImportOrVerifySaved(trusted,key,tampered,out repeat);},
+                        "a different grant bypassed verification");
+                    Require(saved.SequenceEqual(SavedRecord(reopened)),"rejected file rewrote the pending request or grant");
                     // The fixture grant carries a synthetic 12-byte ID, not a real card secret.
                     byte[] cardHash=new byte[32];cardHash[0]=1;cardHash[31]=1;
                     Require(reopened.VerifyStoredForRevalidation(trusted,key,cardHash).Revision==2,"stored same-license correlation");

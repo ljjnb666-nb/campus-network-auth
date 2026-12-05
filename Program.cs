@@ -145,6 +145,12 @@ internal static class Program
         try
         {
 #if CHEZHI_VELOPACK
+            if (DesktopUpdateLease.NeedsManualRecoveryDefault())
+            {
+                if (updateNonce == null)
+                    MessageBox.Show("手动安装尚未完成。请重新运行安装包以恢复原安装。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
             if (updateNonce == null && DesktopUpdateLease.NeedsRecoveryDefault())
             {
 #if CHEZHI_DESKTOP_HANDOFF

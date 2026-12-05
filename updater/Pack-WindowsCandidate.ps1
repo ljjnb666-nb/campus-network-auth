@@ -1,11 +1,14 @@
 # Package the reviewed licensed candidate. Signing and publication are separate steps.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Upgrade')]
 param(
     [Parameter(Mandatory)][string]$CandidateDirectory,
     [Parameter(Mandatory)][string]$VpkArchive,
     [Parameter(Mandatory)][string]$Dotnet,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$DotnetSha256,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [Parameter(Mandatory, ParameterSetName='Upgrade')][string]$PreviousPackageManifest,
+    [Parameter(Mandatory, ParameterSetName='Initial')][switch]$InitialInstall,
+    [switch]$IncludeManualInstaller
 )
 $ErrorActionPreference = 'Stop'
 $main = 'CheZhi-LicensedCandidate.exe'
@@ -27,8 +30,33 @@ $manifest = Get-Content -LiteralPath (Join-Path $source.FullName 'candidate-mani
 $version = $manifest.updateVersion
 if ($manifest.status -cne 'NON_RELEASE_CANDIDATE' -or $manifest.updateInstall -isnot [bool] -or
     !$manifest.updateInstall -or $manifest.velopackVersion -cne '1.2.161' -or
-    $version -notmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z') {
+    $version -notmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z' -or
+    $manifest.sourceCommit -cnotmatch '\A[0-9a-f]{40}\z') {
     throw 'Expected an installation-enabled licensed candidate built with Velopack 1.2.161.'
+}
+$previousRecord = $null
+if ($PSCmdlet.ParameterSetName -eq 'Upgrade') {
+    $previousFile = Get-Item -LiteralPath $PreviousPackageManifest
+    $previous = Get-Content -LiteralPath $previousFile.FullName -Raw | ConvertFrom-Json
+    if ($previous.product -cne $product -or $previous.mainExe -cne $main -or $previous.runtime -cne 'win-x64' -or
+        $previous.version -notmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z') {
+        throw 'Invalid previous Windows package identity.'
+    }
+    if ([version]$version -le [version]$previous.version) {
+        throw "Candidate version $version must be newer than previous version $($previous.version)."
+    }
+    $previousName = "$product-$($previous.version)-full.nupkg"
+    $previousPackage = @($previous.files | Where-Object name -CEQ $previousName)
+    if ($previousPackage.Count -ne 1) { throw 'Previous manifest must declare exactly one matching full package.' }
+    $previousPath = Get-VerifiedFile (Join-Path $previousFile.DirectoryName $previousName) $previousPackage[0].sha256
+    Push-Location -LiteralPath $PSScriptRoot
+    try {
+        go run ./cmd/audit-bundle --full-package $previousPath $previous.version
+        if ($LASTEXITCODE -ne 0) { throw 'Previous full package did not match its declared identity.' }
+    } finally { Pop-Location }
+    $previousRecord = [ordered]@{ version = $previous.version; sha256 = $previousPackage[0].sha256 }
+} elseif (!$InitialInstall) {
+    throw 'First-time packaging requires explicit -InitialInstall.'
 }
 $config = Join-Path $PSScriptRoot '../app.config'
 $files = [ordered]@{
@@ -87,14 +115,40 @@ try {
             if ($packagedFiles[$path] -ne $files[$name]) { throw "Package entry digest mismatch: $path" }
         }
     } finally { $zip.Dispose() }
+    $manual = $null
+    if ($IncludeManualInstaller) {
+        $manual = Join-Path $temp 'CheZhiCampus-Manual-Setup.exe'
+        $settings = Join-Path $temp 'ManualInstallerBuild.cs'
+        $expectedFiles = foreach ($entry in $files.GetEnumerator()) {
+            '        {{ "{0}", "{1}" }},' -f $entry.Key, $entry.Value.ToUpperInvariant()
+        }
+        @"
+using System.Collections.Generic;
+internal static class ManualInstallerBuild {
+    internal const string Version = "$version";
+    internal static readonly Dictionary<string,string> ExpectedFiles = new Dictionary<string,string> {
+$($expectedFiles -join [Environment]::NewLine)
+    };
+}
+"@ | Set-Content -LiteralPath $settings -Encoding utf8
+        $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        & $csc /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Xml.dll "/out:$manual" `
+            "/resource:$($setups[0].FullName),VelopackSetup" $settings `
+            (Join-Path $PSScriptRoot 'desktop/ManualInstaller.cs') (Join-Path $PSScriptRoot 'desktop/ManualInstallerProcess.cs') `
+            (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')
+        if ($LASTEXITCODE -ne 0) { throw 'Guarded manual installer build failed.' }
+    }
     $null = New-Item -ItemType Directory -Path $destination
     foreach ($file in @($setups[0], $packages[0])) {
         [IO.File]::Copy($file.FullName, (Join-Path $destination $file.Name))
     }
+    if ($manual) { [IO.File]::Copy($manual, (Join-Path $destination 'CheZhiCampus-Manual-Setup.exe')) }
     $record = [ordered]@{
         classification = 'UNSIGNED_CANDIDATE'
         product = $product
         version = $version
+        sourceCommit = $manifest.sourceCommit
+        previousPackage = $previousRecord
         runtime = 'win-x64'
         mainExe = $main
         inputs = [ordered]@{

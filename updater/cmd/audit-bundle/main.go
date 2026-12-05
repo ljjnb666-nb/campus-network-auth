@@ -58,7 +58,29 @@ func verify(setupPath, packagePath, version string) error {
 	return nil
 }
 
+func verifyFullPackage(packagePath, version string) error {
+	full, err := os.Open(packagePath)
+	if err != nil {
+		return err
+	}
+	defer full.Close()
+	info, err := full.Stat()
+	if err != nil {
+		return err
+	}
+	return velopackbundle.ValidateArchive(full, info.Size(), velopackbundle.Identity{
+		ID: "CheZhiCampus", Version: version, MainExe: "CheZhi-LicensedCandidate.exe",
+	})
+}
+
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--full-package" {
+		if err := verifyFullPackage(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 4 {
 		fmt.Fprintln(os.Stderr, "usage: audit-bundle SETUP FULL_PACKAGE VERSION")
 		os.Exit(2)

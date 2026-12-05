@@ -11,6 +11,8 @@ internal static class DesktopUpdateLease
 {
     private const string RootName = "CheZhi.Update.Transactions";
     private const string LockName = "desktop-install.lock";
+    internal const string ManualDirectory = "manual-install";
+    internal const string ManualPending = "pending";
     private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -74,6 +76,27 @@ internal static class DesktopUpdateLease
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (String.IsNullOrEmpty(local)) throw new IOException("Windows LocalAppData is unavailable.");
         return NeedsRecovery(Path.Combine(local, RootName));
+    }
+
+    internal static bool NeedsManualRecoveryDefault()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (String.IsNullOrEmpty(local)) throw new IOException("Windows LocalAppData is unavailable.");
+        var journal = Path.Combine(local, RootName, "worker", ManualDirectory);
+        return HasManualRecovery(journal);
+    }
+
+    internal static bool HasManualRecovery(string journal)
+    {
+        try
+        {
+            if ((File.GetAttributes(journal) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory ||
+                (File.GetAttributes(Path.Combine(journal, ManualPending)) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new SecurityException("Invalid manual installation recovery marker.");
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     internal static string PrepareWorkerDirectory()

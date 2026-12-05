@@ -562,6 +562,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         byte[] digest=null;
         OfflineOperationStage stage=OfflineOperationStage.Selection;
         bool enrolling=false;
+        bool alreadyImported=false;
         try
         {
             string path=null;
@@ -640,14 +641,14 @@ internal sealed class DesktopLicenseGate : IDisposable
                     stage=OfflineOperationStage.Transfer;
                     if(action==0){store.Export(sdk,key,path);return null;}
                     if(action==3)return store.VerifyStoredForRevalidation(sdk,key,digest);
-                    return action==1?store.Import(sdk,key,path):store.VerifyStored(sdk,key);
+                    return action==1?store.ImportOrVerifySaved(sdk,key,path,out alreadyImported):store.VerifyStored(sdk,key);
                 }
             });
             if(closed||epoch!=generation)return false;
-            if(action==1&&claims!=null)offlineAdmission=null;
+            if(action==1&&claims!=null&&!alreadyImported)offlineAdmission=null;
             string message=action==0?"申请已导出。把文件交给授权管理员；它不含你的卡密。新申请会替换旧的待处理申请。":
                 claims==null?"还没有已保存的离线授权。":
-                OfflineVerificationMessage(claims,action==3);
+                (alreadyImported?"这份授权文件已保存，现有授权已重新验签。\r\n\r\n":"")+OfflineVerificationMessage(claims,action==3);
 #if CHEZHI_LICENSE_UI_TEST
             if(FixtureOfflinePath==null)
 #endif
@@ -696,8 +697,12 @@ internal sealed class DesktopLicenseGate : IDisposable
              error.Message=="Offline authorization was denied online."||
              error.Message=="Offline authorization has an unresolved online verification."))
             return "本地授权存在历史限制或待确认记录。请联网复核或联系客服，不要清除授权记录。（L09）";
+        if(error is InvalidDataException&&error.Message=="Stored offline grant was not verified.")
+            return "已保存的离线授权未通过当前验证。请核对设备和 Windows 时间，或联网复核后重试。请保留原记录。（L10）";
         if(action==1&&error is InvalidDataException&&error.Message=="Offline grant was not verified.")
             return "授权文件未通过验证。请核对是否对应最新设备申请、当前设备、授权期限及签发服务。（L10）";
+        if(error is IOException&&error.Message=="Offline authorization store busy.")
+            return "另一个授权操作正在使用本地记录。请稍候重试，原记录未被替换。（L11）";
         if(error is IOException||error is UnauthorizedAccessException)
             return "无法读取或写入文件或本地授权记录。请检查文件权限、占用状态及可用空间后重试。（L11）";
         return "离线授权操作未完成。请保留原记录并联系客服，提供此错误编号。（L12）";

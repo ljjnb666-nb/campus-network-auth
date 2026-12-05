@@ -29,6 +29,8 @@ internal static class DesktopLicenseOnlineSmoke
         var stage=DesktopLicenseGate.OfflineOperationStage.Transfer;
         Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidOperationException("No pending offline request.")).Contains("L07"),"pending request diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidDataException("Offline grant was not verified.")).Contains("L10"),"grant verification diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new InvalidDataException("Stored offline grant was not verified.")).Contains("L10"),"stored grant verification diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new IOException("Offline authorization store busy.")).Contains("L11"),"offline store contention diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(0,stage,false,new IOException("secret path",unchecked((int)0x80070050))).Contains("L06"),"existing file diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(0,DesktopLicenseGate.OfflineOperationStage.Device,true,new Exception("secret")).Contains("L02"),"enrollment diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(1,DesktopLicenseGate.OfflineOperationStage.Sdk,false,new Exception("secret")).Contains("L01"),"SDK diagnostic");
