@@ -3283,6 +3283,17 @@ internal static class Program
             RequireFixture(authorizationLocked && !prepare.Enabled &&
                 restore.Enabled && connect.Text == "激活软件" && !licenseGate.Allowed,
                 "denied authorization did not enter recovery-only mode");
+            string recoveryStatus = status.Text;
+            var priorObserver = observeHandoff;
+            try
+            {
+                observeHandoff = delegate { return new HandoffObservation(ConnectionStates.ServiceState.Running, 1); };
+                await RunPreConnectCheckAsync(false);
+                await RunPreConnectCheckAsync(false, true);
+                RequireFixture(status.Text == recoveryStatus && connect.Text == "激活软件" && restore.Enabled,
+                    "campus network checks replaced the authorization recovery status");
+            }
+            finally { observeHandoff = priorObserver; }
             Console.WriteLine("PASS authoritative denial returned to activation, cancellation kept recovery-only access");
         }
         internal async Task CheckSavedStartupAuthorizationForTest()
@@ -4191,9 +4202,18 @@ internal static class Program
             // interface is revealed. Do not duplicate that request here.
 #endif
         }
+        private bool CanShowIdleEnvironmentStatus()
+        {
+#if CHEZHI_LICENSED
+            return !authorizationLocked && !licenseManagementPending;
+#else
+            return true;
+#endif
+        }
+
         private async Task RunPreConnectCheckAsync(bool showMessage, bool quiet = false)
         {
-            if (resourcesDisposed || checkingBlocked || powerSuspended || serviceBusy || connectCheckPending ||
+            if (!CanShowIdleEnvironmentStatus() || resourcesDisposed || checkingBlocked || powerSuspended || serviceBusy || connectCheckPending ||
                 retryTimer.Enabled || activeTask != null || (idleCheckWorker != null && !idleCheckWorker.IsCompleted)) return;
             var cancellation = idleCheckLifetime.Token;
             int generation = taskGeneration;
@@ -4209,7 +4229,7 @@ internal static class Program
                     var timeout = Task.Delay(5000, deadline.Token);
                     if (await Task.WhenAny(worker, timeout) != worker)
                     {
-                        if (!cancellation.IsCancellationRequested &&
+                        if (CanShowIdleEnvironmentStatus() && !cancellation.IsCancellationRequested &&
                             observationEpoch == System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) &&
                             !HandoffCancelled(generation, false) && !serviceBusy && !connectCheckPending && activeTask == null)
                             SetStatus("环境状态检查超时，请稍后重试。", ToneWarn);
@@ -4218,7 +4238,7 @@ internal static class Program
                     deadline.Cancel();
                 }
                 var observation = await worker;
-                if (cancellation.IsCancellationRequested ||
+                if (!CanShowIdleEnvironmentStatus() || cancellation.IsCancellationRequested ||
                     observationEpoch != System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) ||
                     HandoffCancelled(generation, false) || serviceBusy || connectCheckPending ||
                     (running != null && !Object.ReferenceEquals(running, completedProcess))) return;
@@ -4256,7 +4276,7 @@ internal static class Program
             }
             catch
             {
-                if (!cancellation.IsCancellationRequested &&
+                if (CanShowIdleEnvironmentStatus() && !cancellation.IsCancellationRequested &&
                     observationEpoch == System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) &&
                     !HandoffCancelled(generation, false) && !serviceBusy && !connectCheckPending && activeTask == null)
                     SetHandoff(ConnectionStates.HandoffState.Blocked, "环境状态检查失败，请稍后重试。", ToneWarn);
