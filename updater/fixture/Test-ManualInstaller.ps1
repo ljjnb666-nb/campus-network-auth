@@ -14,7 +14,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 internal static class ManualInstallerBuild {
     internal const string Version = "1.1.1";
@@ -22,6 +24,10 @@ internal static class ManualInstallerBuild {
 }
 
 internal static class ManualInstallerSmoke {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
     private static void Require(bool valid) {
         if (!valid) throw new Exception("Manual installer version policy failed.");
     }
@@ -91,15 +97,24 @@ internal static class ManualInstallerSmoke {
         Require(ManualInstaller.ReadInstalledVersion(root) == oldVersion);
         Require(File.ReadAllText(Path.Combine(current, "fixture-old-data")) == "preserve old payload");
 
-        using (var resource = new MemoryStream(new byte[] { 1, 2, 3 })) {
-            ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
-                Directory.CreateDirectory(current);
-                File.WriteAllText(receipt, oldManifest.Replace(oldVersion.ToString(), target.ToString()));
-            });
+        SafeFileHandle openJournal = null;
+        try {
+            using (var resource = new MemoryStream(new byte[] { 1, 2, 3 })) {
+                ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
+                    // Keep the directory itself open without FILE_SHARE_DELETE.
+                    openJournal = CreateFile(journal, 0x80000000, 3, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+                    Require(!openJournal.IsInvalid);
+                    Directory.CreateDirectory(current);
+                    File.WriteAllText(receipt, oldManifest.Replace(oldVersion.ToString(), target.ToString()));
+                });
+            }
+            Require(File.Exists(Path.Combine(journal, "finished")));
+        } finally {
+            if (openJournal != null) openJournal.Dispose();
         }
         Require(!DesktopUpdateLease.HasManualRecovery(journal));
         Require(ManualInstaller.ReadInstalledVersion(root) == target);
-        Console.WriteLine("PASS manual transaction failure rollback, interrupted recovery, busy-image refusal and success");
+        Console.WriteLine("PASS manual transaction rollback, interrupted recovery, busy-image refusal and commit with journal directory busy");
     }
     internal static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--silent") {

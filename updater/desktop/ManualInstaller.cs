@@ -211,9 +211,13 @@ internal static class ManualInstaller
 
     private static void RetireJournal(string worker, string work)
     {
-        // The atomic rename commits the verified installation or completed recovery.
+        // A shell or scanner can hold the Setup directory after the process exits.
+        // Commit by renaming the marker inside that directory before archiving it.
+        File.Move(Path.Combine(work, DesktopUpdateLease.ManualPending), Path.Combine(work, "finished"));
         var retired = Path.Combine(worker, "manual-history-" + Guid.NewGuid().ToString("N"));
-        Directory.Move(work, retired);
+        try { Directory.Move(work, retired); }
+        catch (IOException) { return; }
+        catch (UnauthorizedAccessException) { return; }
         // The archived files may be needed if Windows or the disk failed during
         // Setup. Keep the installations and only remove our temporary executable.
         try { File.Delete(Path.Combine(retired, "VelopackSetup.exe")); }
