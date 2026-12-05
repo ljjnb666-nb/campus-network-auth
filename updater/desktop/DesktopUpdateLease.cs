@@ -9,7 +9,7 @@ using Microsoft.Win32.SafeHandles;
 
 internal static class DesktopUpdateLease
 {
-    private const string RootName = "CheZhi.Update.Transactions";
+    internal const string RootName = "CheZhi.Update.Transactions";
     private const string LockName = "desktop-install.lock";
     internal const string ManualDirectory = "manual-install";
     internal const string ManualPending = "pending";
@@ -104,6 +104,26 @@ internal static class DesktopUpdateLease
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (String.IsNullOrEmpty(local)) throw new IOException("Windows LocalAppData is unavailable.");
         return PrepareWorkerDirectory(Path.Combine(local, RootName));
+    }
+
+    internal static void PreparePrivateBackupDirectory(string path, bool create)
+    {
+        using (var identity = WindowsIdentity.GetCurrent())
+        {
+            const InheritanceFlags flags = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            var directory = new DirectoryInfo(path);
+            if (create)
+            {
+                if (directory.Exists) throw new IOException("安装备份目录已存在。");
+                var acl = new DirectorySecurity();
+                Protect(acl, identity.User, flags);
+                directory.Create(acl);
+            }
+            directory.Refresh();
+            if ((directory.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new SecurityException("安装备份目录类型无效。");
+            Verify(directory.GetAccessControl(), identity.User, flags);
+        }
     }
 
     internal static string PrepareWorkerDirectory(string root)
