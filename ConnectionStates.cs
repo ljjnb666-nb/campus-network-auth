@@ -142,7 +142,12 @@ internal sealed class ConnectionState
                     case ConnectionStates.HandoffState.Checking: return "检查中";
                     case ConnectionStates.HandoffState.WaitingForClient: return "等待天翼退出";
                     case ConnectionStates.HandoffState.WaitingForService: return "等待服务";
-                    case ConnectionStates.HandoffState.PreparationRequired: return "待准备";
+                    case ConnectionStates.HandoffState.PreparationRequired:
+#if CHEZHI_LICENSED
+                        return "等待天翼服务";
+#else
+                        return "待准备";
+#endif
                     case ConnectionStates.HandoffState.Preparing: return "准备中";
                     case ConnectionStates.HandoffState.Ready: return "待连接";
                     case ConnectionStates.HandoffState.Restoring: return "恢复中";
