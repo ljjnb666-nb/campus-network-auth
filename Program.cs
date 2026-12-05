@@ -370,7 +370,12 @@ internal static class Program
         {
             case ConnectionStates.HandoffDecision.WaitForClient: return "仍检测到天翼或旧认证进程。请在客户端断开并退出；程序不会强制结束进程。";
             case ConnectionStates.HandoffDecision.WaitForService: return "天翼服务正在切换，请等待系统完成后重试。";
-            case ConnectionStates.HandoffDecision.NeedStopService: return "天翼客户端已退出，后台服务仍运行。请授权准备连接。";
+            case ConnectionStates.HandoffDecision.NeedStopService:
+#if CHEZHI_LICENSED
+                return "天翼窗口已关闭，后台服务仍在运行，可能需要几分钟才会停止。澈知会自动复查。状态显示「待连接」后，再点「立即连接」。";
+#else
+                return "天翼客户端已退出，后台服务仍运行。请授权准备连接。";
+#endif
             case ConnectionStates.HandoffDecision.NeedStartService: return "天翼服务已停止，需要授权恢复。";
             case ConnectionStates.HandoffDecision.ExistingClient: return "检测到现有天翼或同名认证进程；未重复启动，请检查天翼窗口或托盘。";
             default: return "暂时无法确认天翼服务或进程状态，未执行切换。";
@@ -5246,7 +5251,7 @@ internal static class Program
 #if CHEZHI_LICENSED
                 if (forPrepare)
                 {
-                    SetHandoff(ConnectionStates.HandoffState.Blocked, "授权候选版尚未验收管理员服务切换，暂不停止天翼后台服务。恢复天翼仍可用。", ToneWarn);
+                    SetHandoff(ConnectionStates.HandoffState.Blocked, HandoffMessage(decision), ToneWarn);
                     return false;
                 }
 #endif
