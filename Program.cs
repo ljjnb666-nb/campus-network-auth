@@ -3298,10 +3298,18 @@ internal static class Program
         }
         internal async Task CheckSavedStartupAuthorizationForTest()
         {
-            RequireFixture(await RunAuthorizationEntryAsync(true) && licenseGate.Allowed &&
-                licenseGate.FixtureDialogCount == 0 && !authorizationLocked,
-                "fresh MainWindow failed silent saved-card startup");
-            Console.WriteLine("PASS fresh MainWindow reused verified DPAPI card without activation dialog");
+            int attempts = 0;
+            licenseGate.FixtureUntrustedResponses = 1;
+            licenseGate.FixtureAfterDispatch = delegate { attempts++; };
+            try
+            {
+                RequireFixture(await RunAuthorizationEntryAsync(true) && licenseGate.Allowed &&
+                    licenseGate.FixtureDialogCount == 0 && !authorizationLocked && attempts == 2 &&
+                    licenseGate.FixtureUntrustedResponses == 0,
+                    "fresh MainWindow did not retry one untrusted response with the saved card");
+            }
+            finally { licenseGate.FixtureAfterDispatch = null; }
+            Console.WriteLine("PASS fresh MainWindow reused verified DPAPI card and retried once without activation dialog");
         }
 #endif
 
@@ -4056,7 +4064,12 @@ internal static class Program
             try
             {
                 if (checkSaved)
+                {
                     authorized = await licenseGate.VerifyAsync(this, false);
+                    if (!authorized && licenseGate.CanRetrySavedVerification &&
+                        !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
+                        authorized = await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false);
+                }
                 if (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     authorized = await licenseGate.VerifyAsync(this, true, true);
                 if (!authorized && !isSelfTest && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)

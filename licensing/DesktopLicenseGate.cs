@@ -34,6 +34,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal bool FixtureDefaultRemember;
     internal string FixtureOfflinePath;
     internal Action FixtureAfterDispatch;
+    internal int FixtureUntrustedResponses;
     internal bool FixtureAutomaticLease,FixtureSignedDecision;
     internal void FixtureLeaseRetryDue(){automaticRetryAt=0;}
     internal DesktopLicenseGate(Guid id)
@@ -68,6 +69,8 @@ internal sealed class DesktopLicenseGate : IDisposable
     // Denied is an authoritative rejection, not a network failure or a
     // short-lived online proof reaching its refresh deadline.
     internal bool RequiresReactivation {get{return Access==DesktopAuthorizationAccess.Rejected;}}
+    internal bool CanRetrySavedVerification
+    {get{return !closed&&!busy&&activated&&coordinator!=null&&coordinator.Phase==AuthorizationPhase.SecurityError;}}
     private bool OnlineAllowed {get{return !closed&&coordinator!=null&&coordinator.CanStartProtectedOperation;}}
     private DesktopAuthorizationAccess Access
     {
@@ -300,7 +303,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         finally{Array.Clear(hash,0,hash.Length);}
     }
 
-    private async Task<bool> CheckOnlineAsync(LicenseOperation op,int epoch)
+    private async Task<bool> CheckOnlineAsync(LicenseOperation op,int epoch,bool allowAutomaticLease=true)
     {
         LicenseCoordinator current=coordinator;
         if(current==null)return false;
@@ -323,12 +326,22 @@ internal sealed class DesktopLicenseGate : IDisposable
         bool outcomeHandled=false;
         LicenseMetadata display=null;
         bool signedDecision=SignedDecisionEnabled;
-        bool refreshLease=AutomaticLeaseEnabled&&offline!=null&&clock.ElapsedMilliseconds>=automaticRetryAt;
+        bool refreshLease=allowAutomaticLease&&AutomaticLeaseEnabled&&offline!=null&&clock.ElapsedMilliseconds>=automaticRetryAt;
+        bool leaseSecurityError=false;
         LicenseCoordinator.VerifiedOnlineFollowup followup=delegate(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,LicenseMetadata initial,
             out LicenseMetadata result,out NativeLicenseClient.DenialReason reason,out ulong denialRevision){
             result=initial;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;
+#if CHEZHI_LICENSE_UI_TEST
+            if(FixtureUntrustedResponses>0)
+            {
+                FixtureUntrustedResponses--;
+                result=null;
+                return LicenseStatus.UntrustedResponse;
+            }
+#endif
             LicenseStatus status=refreshLease?RefreshAutomaticLease(sdk,key,card,initial,offline,
                 delegate{outcomeHandled=true;},signedDecision,out result,out reason,out denialRevision):LicenseStatus.Ok;
+            leaseSecurityError=refreshLease&&status==LicenseStatus.UntrustedResponse;
             if(status==LicenseStatus.Ok)display=result;
             return status;
         };
@@ -345,6 +358,8 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(closed||epoch!=generation||current!=coordinator)return false;
         localMessage=null;
         AuthorizationPhase phase=current.Phase;
+        if(phase==AuthorizationPhase.SecurityError&&leaseSecurityError)
+            localMessage="自动签发的离线授权未通过安全校验。";
         renewal.Record(phase,clock.ElapsedMilliseconds);
         if(offline!=null&&(!paired||offline.Claims==null)&&(phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
             localMessage=OfflineStatusMessage(offline.State);
@@ -446,7 +461,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     // Explicit card replacement never inherits the previous grant. Existing
     // saved card is left intact until a newly supplied card verifies and
     // the user explicitly requests saving it.
-    internal async Task<bool> VerifyAsync(IWin32Window owner,bool interactive,bool replace=false)
+    internal async Task<bool> VerifyAsync(IWin32Window owner,bool interactive,bool replace=false,bool allowAutomaticLease=true)
     {
         if(closed||busy)return false;
         string promptReason=replace?Message:null;
@@ -542,7 +557,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 }
                 return false;
             }
-            return await CheckOnlineAsync(activated?LicenseOperation.Validate:LicenseOperation.Activate,epoch);
+            return await CheckOnlineAsync(activated?LicenseOperation.Validate:LicenseOperation.Activate,epoch,allowAutomaticLease);
         }
         catch(Exception){return false;}
         finally{busy=false;}
@@ -763,7 +778,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                         default:reason="服务端已拒绝卡密授权，具体原因未确认，请核对卡密或联系客服。";break;
                     }
                     return reason+(String.IsNullOrEmpty(localMessage)?"":" "+localMessage);
-                case AuthorizationPhase.SecurityError:return "授权响应未通过安全校验。";
+                case AuthorizationPhase.SecurityError:return localMessage??"授权响应未通过安全校验。";
                 case AuthorizationPhase.Expired:return "本次在线授权需刷新，请重新联网验证；不代表卡密已到期。";
                 default:return localMessage??"尚未取得有效在线授权，请重试。";
             }
