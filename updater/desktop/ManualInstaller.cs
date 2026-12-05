@@ -97,30 +97,128 @@ internal static class ManualInstaller
         }
     }
 
-    private static void RunSetup()
+    private static void RunSetup(string setup)
     {
-        var work = Path.Combine(DesktopUpdateLease.PrepareWorkerDirectory(), "setup-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(work);
-        var setup = Path.Combine(work, "VelopackSetup.exe");
+        using (var input = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var exitCode = ManualInstallerProcess.Run(setup);
+            if (exitCode != 0)
+                throw new IOException("Velopack 安装未完成，退出码：" + exitCode + "。");
+        }
+    }
+
+    private static FileStream LockDesktop()
+    {
+        var lease = DesktopUpdateLease.TryAcquireDefault();
+        if (lease == null)
+            throw new InvalidOperationException("已有安装操作，请先确认现有安装状态。");
         try
         {
-            using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("VelopackSetup"))
-            using (var output = new FileStream(setup, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                resource.CopyTo(output);
-            using (var input = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var process = Process.Start(new ProcessStartInfo(setup, "--silent") {
-                UseShellExecute = false, WorkingDirectory = work }))
+            if (DesktopUpdateLease.NeedsRecoveryDefault())
+                throw new InvalidOperationException("已有待恢复的自动更新，请先恢复现有安装。");
+            RequireStopped();
+            return lease;
+        }
+        catch { lease.Dispose(); throw; }
+    }
+
+    internal static void ApplySetup(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch)
+    {
+        var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
+        if (DesktopUpdateLease.HasManualRecovery(work))
+            throw new IOException("已有未完成的手动安装。");
+        if (Directory.Exists(work))
+            Directory.Move(work, Path.Combine(worker, "manual-preparation-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(work);
+        var setup = Path.Combine(work, "VelopackSetup.exe");
+        using (var output = new FileStream(setup, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            resource.CopyTo(output);
+            output.Flush(true);
+        }
+        var pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
+        var preparation = Path.Combine(work, "preparing");
+        using (var output = new FileStream(preparation, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            var data = System.Text.Encoding.ASCII.GetBytes(installed == null ? "fresh" : installed.ToString());
+            output.Write(data, 0, data.Length);
+            output.Flush(true);
+        }
+        File.Move(preparation, pending);
+        try
+        {
+            if (installed != null)
+                Directory.Move(root, Path.Combine(work, "previous"));
+            launch(setup);
+            if (ReadInstalledVersion(root) != target || !IsHealthy(root))
+                throw new IOException("安装结果未通过版本和文件校验。");
+        }
+        catch (Exception failure)
+        {
+            try { RestoreInterrupted(worker, root); }
+            catch (Exception recovery)
             {
-                process.WaitForExit();
-                if (process.ExitCode != 0)
-                    throw new IOException("Velopack 安装未完成，退出码：" + process.ExitCode + "。");
+                throw new IOException(failure.Message + " 恢复尚未完成：" + recovery.Message,
+                    new AggregateException(failure, recovery));
+            }
+            throw;
+        }
+        RetireJournal(worker, work);
+    }
+
+    internal static void RestoreInterrupted(string worker, string root)
+    {
+        var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
+        if (!DesktopUpdateLease.HasManualRecovery(work)) return;
+        var pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
+        var marker = new FileInfo(pending);
+        if (marker.Length == 0 || marker.Length > 17)
+            throw new SecurityException("手动安装恢复记录无效。");
+        string saved = File.ReadAllText(pending);
+        Version installed = null;
+        if (saved != "fresh" &&
+            (!Regex.IsMatch(saved, @"\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z") ||
+             !Version.TryParse(saved, out installed)))
+            throw new SecurityException("手动安装恢复版本无效。");
+
+        // Do not move any installation files until the previous Setup image is no longer in use.
+        var image = Path.Combine(work, "VelopackSetup.exe");
+        if ((File.GetAttributes(image) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new SecurityException("手动安装恢复文件类型无效。");
+        using (var setup = new FileStream(image, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var previous = Path.Combine(work, "previous");
+            if (installed != null && !Directory.Exists(previous))
+            {
+                if (ReadInstalledVersion(root) != installed)
+                    throw new IOException("无法确认需要恢复的旧版，保留现有文件。");
+            }
+            else
+            {
+                if (installed != null && ReadInstalledVersion(previous) != installed)
+                    throw new IOException("旧版备份未通过版本校验。");
+                if (Directory.Exists(root))
+                {
+                    if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                        throw new SecurityException("待恢复安装目录类型无效。");
+                    Directory.Move(root, Path.Combine(work, "interrupted-" + Guid.NewGuid().ToString("N")));
+                }
+                if (installed != null) Directory.Move(previous, root);
             }
         }
-        finally
-        {
-            File.Delete(setup);
-            Directory.Delete(work);
-        }
+        RetireJournal(worker, work);
+    }
+
+    private static void RetireJournal(string worker, string work)
+    {
+        // The atomic rename commits the verified installation or completed recovery.
+        var retired = Path.Combine(worker, "manual-history-" + Guid.NewGuid().ToString("N"));
+        Directory.Move(work, retired);
+        // The archived files may be needed if Windows or the disk failed during
+        // Setup. Keep the installations and only remove our temporary executable.
+        try { File.Delete(Path.Combine(retired, "VelopackSetup.exe")); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     [STAThread]
@@ -131,6 +229,13 @@ internal static class ManualInstaller
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (String.IsNullOrEmpty(local)) throw new IOException("无法定位当前用户的安装目录。");
             var root = Path.Combine(local, Product);
+            if (DesktopUpdateLease.NeedsManualRecoveryDefault())
+            {
+                using (LockDesktop())
+                    RestoreInterrupted(DesktopUpdateLease.PrepareWorkerDirectory(), root);
+                MessageBox.Show("已恢复中断前的安装状态。如需升级，请重新运行安装包。", Product);
+                return 1;
+            }
             var target = Version.Parse(ManualInstallerBuild.Version);
             var installed = ReadInstalledVersion(root);
             var repairing = installed == target;
@@ -150,16 +255,12 @@ internal static class ManualInstaller
                 using (var instance = new Mutex(false, @"Local\CheZhiCampus-" + identity.User.Value + "-instance", out created))
                 {
                     if (!created) throw new InvalidOperationException("客户端仍在运行，请正常退出后重试。");
-                    using (var lease = DesktopUpdateLease.TryAcquireDefault())
+                    using (LockDesktop())
                     {
-                        if (lease == null || DesktopUpdateLease.NeedsRecoveryDefault())
-                            throw new InvalidOperationException("已有安装操作或待恢复更新，请先确认现有安装状态。");
-                        RequireStopped();
                         if (!Object.Equals(installed, ReadInstalledVersion(root)))
                             throw new InvalidOperationException("安装状态已变化，请重新运行安装包。");
-                        RunSetup();
-                        if (ReadInstalledVersion(root) != target || !IsHealthy(root))
-                            throw new IOException("安装结果未通过版本和文件校验。");
+                        using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("VelopackSetup"))
+                            ApplySetup(DesktopUpdateLease.PrepareWorkerDirectory(), root, installed, target, resource, RunSetup);
                     }
                 }
             }

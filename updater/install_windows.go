@@ -51,10 +51,19 @@ func (t *desktopTransaction) lock() error {
 		return nil
 	}
 	lease, err := wintransaction.Acquire(t.state)
-	if err == nil {
-		t.lease = lease
+	if err != nil {
+		return err
 	}
-	return err
+	_, err = os.Lstat(filepath.Join(t.state, workerDir, "manual-install", "pending"))
+	if !os.IsNotExist(err) {
+		_ = lease.Close()
+		if err != nil {
+			return err
+		}
+		return errors.New("manual installation needs recovery")
+	}
+	t.lease = lease
+	return nil
 }
 
 func (t *desktopTransaction) unlock() {

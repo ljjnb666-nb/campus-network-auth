@@ -10,8 +10,11 @@ try {
     $test = Join-Path $temp 'ManualInstallerSmoke.cs'
     @'
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Threading;
 
 internal static class ManualInstallerBuild {
     internal const string Version = "1.1.1";
@@ -22,7 +25,96 @@ internal static class ManualInstallerSmoke {
     private static void Require(bool valid) {
         if (!valid) throw new Exception("Manual installer version policy failed.");
     }
+    private static void TestSetupProcess(string scratch) {
+        var executable = Assembly.GetExecutingAssembly().Location;
+        Require(ManualInstallerProcess.Run(executable) == 41);
+        var marker = Path.Combine(scratch, "setup-child.pid");
+        using (var wrapper = new Process()) {
+            wrapper.StartInfo = new ProcessStartInfo(executable, "--test-wrapper") { UseShellExecute = false };
+            wrapper.StartInfo.EnvironmentVariables["CHEZHI_TEST_CHILD_MARKER"] = marker;
+            wrapper.Start();
+            var deadline = Stopwatch.StartNew();
+            while (!File.Exists(marker) && !wrapper.HasExited && deadline.ElapsedMilliseconds < 10000)
+                Thread.Sleep(50);
+            Require(!wrapper.HasExited && File.Exists(marker));
+            using (var child = Process.GetProcessById(Int32.Parse(File.ReadAllText(marker)))) {
+                Require(!child.HasExited);
+                wrapper.Kill();
+                Require(wrapper.WaitForExit(5000));
+                Require(child.WaitForExit(5000));
+            }
+        }
+        Console.WriteLine("PASS setup exit-code propagation and child termination after wrapper exit");
+    }
+
+    private static void TestManualRecovery(string scratch, string oldManifest, Version oldVersion, Version target) {
+        var worker = Path.Combine(scratch, "recovery-worker");
+        var root = Path.Combine(scratch, "recovery-product");
+        var current = Path.Combine(root, "current");
+        var receipt = Path.Combine(current, "sq.version");
+        Directory.CreateDirectory(current);
+        File.WriteAllText(receipt, oldManifest);
+        File.WriteAllText(Path.Combine(current, "fixture-old-data"), "preserve old payload");
+
+        using (var resource = new MemoryStream(new byte[] { 1, 2, 3 })) {
+            try {
+                ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
+                    Require(!Directory.Exists(root));
+                    Directory.CreateDirectory(current);
+                    throw new InvalidOperationException("simulated setup failure");
+                });
+                throw new Exception("Installation failure was not reported.");
+            } catch (InvalidOperationException e) {
+                Require(e.Message == "simulated setup failure");
+            }
+        }
+        Require(ManualInstaller.ReadInstalledVersion(root) == oldVersion);
+        Require(File.ReadAllText(Path.Combine(current, "fixture-old-data")) == "preserve old payload");
+
+        // Recreate on-disk state left by a wrapper terminated during Setup.
+        var journal = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
+        Directory.CreateDirectory(journal);
+        File.WriteAllText(Path.Combine(journal, DesktopUpdateLease.ManualPending), oldVersion.ToString());
+        Directory.Move(root, Path.Combine(journal, "previous"));
+        Directory.CreateDirectory(current);
+        var image = Path.Combine(journal, "VelopackSetup.exe");
+        using (var busy = new FileStream(image, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) {
+            try {
+                ManualInstaller.RestoreInterrupted(worker, root);
+                throw new Exception("Recovery proceeded with a busy installer image.");
+            } catch (IOException) { }
+        }
+        Require(DesktopUpdateLease.HasManualRecovery(journal));
+        ManualInstaller.RestoreInterrupted(worker, root);
+        Require(!DesktopUpdateLease.HasManualRecovery(journal));
+        ManualInstaller.RestoreInterrupted(worker, root);
+        Require(ManualInstaller.ReadInstalledVersion(root) == oldVersion);
+        Require(File.ReadAllText(Path.Combine(current, "fixture-old-data")) == "preserve old payload");
+
+        using (var resource = new MemoryStream(new byte[] { 1, 2, 3 })) {
+            ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
+                Directory.CreateDirectory(current);
+                File.WriteAllText(receipt, oldManifest.Replace(oldVersion.ToString(), target.ToString()));
+            });
+        }
+        Require(!DesktopUpdateLease.HasManualRecovery(journal));
+        Require(ManualInstaller.ReadInstalledVersion(root) == target);
+        Console.WriteLine("PASS manual transaction failure rollback, interrupted recovery, busy-image refusal and success");
+    }
     internal static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "--silent") {
+            var marker = Environment.GetEnvironmentVariable("CHEZHI_TEST_CHILD_MARKER");
+            if (marker == null) return 41;
+            var temporary = marker + ".tmp";
+            using (var child = Process.GetCurrentProcess())
+                File.WriteAllText(temporary, child.Id.ToString());
+            File.Move(temporary, marker);
+            Thread.Sleep(30000);
+            return 42;
+        }
+        if (args.Length == 1 && args[0] == "--test-wrapper")
+            return (int)ManualInstallerProcess.Run(Assembly.GetExecutingAssembly().Location);
+        TestSetupProcess(args[0]);
         var root = Path.Combine(args[0], "isolated-install");
         var current = Path.Combine(root, "current");
         var previous = Version.Parse("1.0.0");
@@ -32,6 +124,7 @@ internal static class ManualInstallerSmoke {
         Directory.CreateDirectory(current);
         var manifest = Path.Combine(current, "sq.version");
         var good = "<package xmlns=\"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd\"><metadata><id>CheZhiCampus</id><version>1.0.0</version><mainExe>CheZhi-LicensedCandidate.exe</mainExe><os>win</os><machineArchitecture>x64</machineArchitecture></metadata></package>";
+        TestManualRecovery(args[0], good, previous, target);
         File.WriteAllText(manifest, good);
         Require(ManualInstaller.ReadInstalledVersion(root) == previous);
         Require(ManualInstaller.ShouldInstall(previous, target, false));
@@ -57,7 +150,8 @@ internal static class ManualInstallerSmoke {
     $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     $exe = Join-Path $temp 'ManualInstallerSmoke.exe'
     & $csc /nologo /platform:x64 /main:ManualInstallerSmoke /r:System.Windows.Forms.dll /r:System.Xml.dll "/out:$exe" $test `
-        (Join-Path $updater 'desktop/ManualInstaller.cs') (Join-Path $updater 'desktop/DesktopUpdateLease.cs')
+        (Join-Path $updater 'desktop/ManualInstaller.cs') (Join-Path $updater 'desktop/ManualInstallerProcess.cs') `
+        (Join-Path $updater 'desktop/DesktopUpdateLease.cs')
     if ($LASTEXITCODE) { throw 'Manual installer policy test compilation failed.' }
     & $exe $temp
     if ($LASTEXITCODE) { throw 'Manual installer policy test failed.' }

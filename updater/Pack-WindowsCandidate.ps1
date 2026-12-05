@@ -134,7 +134,8 @@ $($expectedFiles -join [Environment]::NewLine)
         $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         & $csc /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Xml.dll "/out:$manual" `
             "/resource:$($setups[0].FullName),VelopackSetup" $settings `
-            (Join-Path $PSScriptRoot 'desktop/ManualInstaller.cs') (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')
+            (Join-Path $PSScriptRoot 'desktop/ManualInstaller.cs') (Join-Path $PSScriptRoot 'desktop/ManualInstallerProcess.cs') `
+            (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')
         if ($LASTEXITCODE -ne 0) { throw 'Guarded manual installer build failed.' }
     }
     $null = New-Item -ItemType Directory -Path $destination
