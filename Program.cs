@@ -59,14 +59,16 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--admin-prepare")
         {
 #if CHEZHI_LICENSED
-            // A process-local online grant is not a cross-process proof.
-            // Until the privileged handoff is independently validated,
-            // the licensed candidate must not stop the official service.
+            // Licensed requests require the current user's pending journal operation.
             return 28;
 #else
             return ChangeService(true);
 #endif
         }
+#if CHEZHI_LICENSED && !CHEZHI_LICENSED_TEST && !CHEZHI_LICENSE_UI_TEST
+        if (args.Length == 3 && args[0] == "--admin-prepare")
+            return ChangeService(true, args[1], args[2]);
+#endif
 #if CHEZHI_LICENSED && CHEZHI_LICENSED_TEST
         // The isolated fixture has exactly one test entrypoint.
         // It cannot restore a service, run legacy probes, or open the
@@ -372,7 +374,7 @@ internal static class Program
             case ConnectionStates.HandoffDecision.WaitForService: return "天翼服务正在切换，请等待系统完成后重试。";
             case ConnectionStates.HandoffDecision.NeedStopService:
 #if CHEZHI_LICENSED
-                return "天翼窗口已关闭，后台服务仍在运行，可能需要几分钟才会停止。澈知会自动复查。状态显示「待连接」后，再点「立即连接」。";
+                return "天翼后台服务仍在运行。点「立即连接」可在管理员确认后停止服务并继续连接。";
 #else
                 return "天翼客户端已退出，后台服务仍运行。请授权准备连接。";
 #endif
@@ -515,27 +517,69 @@ internal static class Program
         return File.Exists(OfficialExe) ? OfficialExe : null;
     }
 
-    private static bool DirectAdaptersIdle()
+    private enum DirectAdapterState { Idle, Active, Unknown }
+
+    private static DirectAdapterState DirectAdaptersState()
     {
-        using (var query = new ManagementObjectSearcher("SELECT Name, NetConnectionStatus FROM Win32_NetworkAdapter WHERE Name LIKE '%Wi-Fi Direct%'"))
+        try
         {
-            query.Options.Timeout = TimeSpan.FromSeconds(5);
-            using (ManagementObjectCollection rows = query.Get())
+            NetworkInterface[] interfaces = null;
+            var overall = DirectAdapterState.Idle;
+            using (var query = new ManagementObjectSearcher("SELECT Name, InterfaceIndex, NetConnectionStatus FROM Win32_NetworkAdapter WHERE Name LIKE '%Wi-Fi Direct%'"))
             {
-                foreach (ManagementObject row in rows)
+                query.Options.Timeout = TimeSpan.FromSeconds(5);
+                using (ManagementObjectCollection rows = query.Get())
                 {
-                    object status = row["NetConnectionStatus"];
-                    // 保守处理（A09/P6）：适配器存在但状态未知(null)时视为"非空闲"，
-                    // 只有明确断开(0)/媒体断开(7)/硬件不存在(4/5/6)才允许服务切换。
-                    if (status == null) return false;
-                    int s = Convert.ToInt32(status);
-                    if (s == 0 || s == 7 || s == 4 || s == 5 || s == 6) continue;
-                    return false; // 1/2/3/8/9/10/11/12 一律视为可能在使用
+                    foreach (ManagementObject row in rows)
+                    using (row)
+                    {
+                        int? legacy = row["NetConnectionStatus"] == null ? (int?)null : Convert.ToInt32(row["NetConnectionStatus"]);
+                        OperationalStatus? current = null;
+                        if (!legacy.HasValue && row["InterfaceIndex"] != null)
+                        {
+                            if (interfaces == null) interfaces = NetworkInterface.GetAllNetworkInterfaces();
+                            current = MatchingDirectAdapterStatus(interfaces, Convert.ToInt32(row["InterfaceIndex"]), row["Name"] as string);
+                        }
+                        var state = ClassifyDirectAdapter(legacy, current);
+                        if (state == DirectAdapterState.Active) return state;
+                        if (state == DirectAdapterState.Unknown) overall = state;
+                    }
                 }
             }
+            return overall;
         }
-        // 没有任何 Wi-Fi Direct 适配器 (如纯有线台式机) = 不可能开着热点, 视为空闲
-        return true;
+        catch { return DirectAdapterState.Unknown; }
+    }
+
+    private static OperationalStatus? MatchingDirectAdapterStatus(NetworkInterface[] interfaces, int index, string description)
+    {
+        if (index <= 0 || String.IsNullOrEmpty(description)) return null;
+        OperationalStatus? result = null;
+        foreach (var adapter in interfaces)
+        {
+            if (!String.Equals(adapter.Description, description, StringComparison.OrdinalIgnoreCase)) continue;
+            var properties = adapter.GetIPProperties();
+            var ipv4 = properties.GetIPv4Properties();
+            var ipv6 = properties.GetIPv6Properties();
+            if ((ipv4 == null || ipv4.Index != index) && (ipv6 == null || ipv6.Index != index)) continue;
+            if (result.HasValue) return null;
+            result = adapter.OperationalStatus;
+        }
+        return result;
+    }
+
+    private static DirectAdapterState ClassifyDirectAdapter(int? legacy, OperationalStatus? current)
+    {
+        switch (legacy)
+        {
+            case 0: case 4: case 5: case 6: case 7: return DirectAdapterState.Idle;
+            case 1: case 2: case 3: case 8: case 9: case 10: case 11: case 12: return DirectAdapterState.Active;
+            case null:
+                if (current == OperationalStatus.Down || current == OperationalStatus.NotPresent) return DirectAdapterState.Idle;
+                if (current == OperationalStatus.Up) return DirectAdapterState.Active;
+                break;
+        }
+        return DirectAdapterState.Unknown;
     }
 
     private static int ServiceGuard(bool identityOk, int clients, bool directIdle, ServiceControllerStatus state, bool canStop, bool prepare)
@@ -633,16 +677,23 @@ internal static class Program
         catch { return 0; }
     }
 
-    private static int ChangeService(bool prepare)
+    private static int ChangeService(bool prepare, string operation = null, string userSid = null)
     {
 #if CHEZHI_LICENSED
-        if (prepare) return 28;
+        Guid request;
+        if (prepare && (operation == null || !Guid.TryParseExact(operation, "N", out request) || request == Guid.Empty ||
+            String.IsNullOrEmpty(userSid) || userSid.Length > 184)) return 28;
 #endif
         try
         {
-            var principal = new WindowsPrincipal(WindowsIdentity.GetCurrent());
-            if (!principal.IsInRole(WindowsBuiltInRole.Administrator)) return 20;
-            return WithServiceMutationGate(@"Global\CheZhiCampus-ServiceMutation-v1", delegate { return ChangeServiceUnderGate(prepare); });
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                if (!(new WindowsPrincipal(identity)).IsInRole(WindowsBuiltInRole.Administrator)) return 20;
+#if CHEZHI_LICENSED
+                if (prepare && (identity.User == null || userSid != identity.User.Value)) return 29;
+#endif
+            }
+            return WithServiceMutationGate(@"Global\CheZhiCampus-ServiceMutation-v1", () => ChangeServiceUnderGate(prepare, operation));
         }
         catch { return 25; }
     }
@@ -707,12 +758,10 @@ internal static class Program
         return ok;
     }
 
-    private static int ChangeServiceUnderGate(bool prepare)
+    private static int ChangeServiceUnderGate(bool prepare, string operation = null)
     {
 #if CHEZHI_LICENSED
-        // The mutation boundary itself must remain closed even if a future
-        // caller skips the CLI wrapper or the outer mutex entrypoint.
-        if (prepare) return 28;
+        if (prepare && !MatchesServiceStopRequest(operation)) return 28;
 #endif
         try
         {
@@ -722,27 +771,38 @@ internal static class Program
                 return prepare ? 0 : 26;
             }
             string verifiedPath = ServiceExePath();
-            bool identityOk = verifiedPath != null && ServiceIdentity.VerifyExpectedService(verifiedPath);
+            bool identityOk = verifiedPath != null && VerifyServiceMutationIdentity(verifiedPath, prepare);
             int clients = ClientCount();
-            bool directIdle = DirectAdaptersIdle();
+            DirectAdapterState direct = DirectAdaptersState();
             using (var service = new ServiceController(ServiceName))
             {
                 service.Refresh();
                 ServiceControllerStatus current = service.Status;
                 bool canStop = current == ServiceControllerStatus.Running && service.CanStop;
-                int guard = ServiceGuard(identityOk, clients, directIdle, current, canStop, prepare);
+                int guard = ServiceGuard(identityOk, clients, direct == DirectAdapterState.Idle, current, canStop, prepare);
+                if (guard == 23 && direct == DirectAdapterState.Unknown) return 33;
                 if (guard != 0) return guard;
+#if CHEZHI_LICENSED
+                if (prepare && !AuthorizeServiceStop()) return 28;
+#endif
                 // Narrow the external race window without claiming atomic SCM identity binding.
                 if (!String.Equals(verifiedPath, ServiceExePath(), StringComparison.OrdinalIgnoreCase) ||
-                    !ServiceIdentity.VerifyExpectedService(verifiedPath)) return 21;
+                    !VerifyServiceMutationIdentity(verifiedPath, prepare)) return 21;
                 if (ClientCount() != 0) return 22;
-                if (!DirectAdaptersIdle()) return 23;
+                direct = DirectAdaptersState();
+                if (direct != DirectAdapterState.Idle) return direct == DirectAdapterState.Active ? 23 : 33;
                 service.Refresh();
                 if (service.Status != current) return 24;
                 if (prepare)
                 {
                     if (current == ServiceControllerStatus.Stopped) return 0;
+#if CHEZHI_LICENSED
+                    if (!MatchesServiceStopRequest(operation)) return 28;
+                    int stopResult = RequestServiceStop();
+                    if (stopResult != 0) return stopResult;
+#else
                     service.Stop();
+#endif
                     service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
                 }
                 else
@@ -754,8 +814,94 @@ internal static class Program
             }
             return 10; // confirmed change, distinct from idempotent no-op
         }
+        catch (System.ServiceProcess.TimeoutException) { return 31; }
+        catch (Win32Exception error) { return error.NativeErrorCode == 5 ? 32 : 25; }
         catch { return 25; }
     }
+
+    private static bool VerifyServiceMutationIdentity(string servicePath, bool prepare)
+    {
+#if CHEZHI_LICENSED
+        if (prepare) return ServiceIdentity.VerifyExpectedServiceForStop(servicePath);
+#endif
+        return ServiceIdentity.VerifyExpectedService(servicePath);
+    }
+
+#if CHEZHI_LICENSED
+    private static bool MatchesServiceStopRequest(string operation)
+    {
+#if CHEZHI_LICENSE_UI_TEST || CHEZHI_LICENSED_TEST
+        return false;
+#else
+        if (operation == null) return false;
+        var journal = ServiceJournal.Load(ServiceJournal.DefaultPath());
+        return journal.MatchesPendingPrepare(operation, ReadBootSequence(), DateTime.UtcNow);
+#endif
+    }
+
+    private static bool AuthorizeServiceStop()
+    {
+#if CHEZHI_LICENSE_UI_TEST || CHEZHI_LICENSED_TEST
+        return false;
+#else
+        using (var gate = new DesktopLicenseGate()) return gate.HasSavedServiceAuthorization();
+#endif
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeServiceStatus
+    {
+        internal uint Type, State, ControlsAccepted, Win32ExitCode, ServiceExitCode, Checkpoint, WaitHint;
+    }
+
+    private sealed class NativeServiceHandle : Microsoft.Win32.SafeHandles.SafeHandleZeroOrMinusOneIsInvalid
+    {
+        public NativeServiceHandle() : base(true) { }
+        protected override bool ReleaseHandle() { return CloseServiceHandle(handle); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern NativeServiceHandle OpenSCManager(string machine, string database, uint access);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern NativeServiceHandle OpenService(NativeServiceHandle manager, string service, uint access);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CloseServiceHandle(IntPtr handle);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool ControlService(NativeServiceHandle service, uint control, out NativeServiceStatus status);
+
+    private static int RequestServiceStop()
+    {
+        const uint ConnectToScm = 0x0001, StopAccess = 0x0020, ServiceControlStop = 1;
+        using (var manager = OpenSCManager(null, null, ConnectToScm))
+        {
+            if (manager.IsInvalid) return ServiceStopError(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            using (var service = OpenService(manager, ServiceName, StopAccess))
+            {
+                if (service.IsInvalid) return ServiceStopError(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+                NativeServiceStatus status;
+                return ControlService(service, ServiceControlStop, out status) ? 0 :
+                    ServiceStopError(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            }
+        }
+    }
+
+    private static int ServiceStopError(int error)
+    {
+        switch (error)
+        {
+            case 5: return 32;
+            case 1051: return 30;
+            case 1053: return 31;
+            case 1061: return 24;
+            default: return 25;
+        }
+    }
+#endif
 
         private static string ServiceError(int code)
         {
@@ -765,9 +911,14 @@ internal static class Program
                 case 21: return "天翼服务文件路径或数字签名身份未通过验证；未执行切换。请核对官方客户端。";
                 case 26: return "未安装天翼后台服务，请检查官方客户端安装。";
                 case 27: return "另一个服务切换正在执行，或无法确认切换互斥状态；未执行新的服务修改。";
-                case 28: return "管理员准备连接尚未通过授权验收；未执行服务修改。恢复天翼功能不受此限制。";
+                case 28: return "服务切换请求或本机离线授权未通过复验。请联网核验已保存的卡密和离线授权后重试。";
+                case 29: return "管理员确认使用了不同的 Windows 账号。切换需要当前持有离线授权的账号完成提权。";
+                case 30: return "有其他正在运行的服务依赖天翼服务，Windows 拒绝停止。";
+                case 31: return "Windows 未在规定时间内确认服务切换，请核对服务状态后重试。";
+                case 32: return "Windows 拒绝访问天翼服务。请核对该账号的服务控制权限（错误 5）。";
                 case 22: return "仍有天翼客户端或认证进程在运行，请先断开并完全退出。";
-                case 23: return "移动热点或 Wi-Fi Direct 仍在使用（或状态未知），请先关闭热点。";
+                case 23: return "Windows 检测到移动热点或 Wi-Fi Direct 连接仍在使用，请先关闭热点或断开无线投屏。";
+                case 33: return "Windows 未能确认 Wi-Fi Direct 网卡已断开，已暂停天翼服务切换。";
                 case 24: return "天翼服务正在切换中，请稍后再试。";
                 default: return "操作未完成，请检查服务状态后重试。";
             }
@@ -1084,9 +1235,30 @@ internal static class Program
             && ValidateAuthInput("a", "b", 0) != null
             && ValidateAuthInput("a", "b\0", 1) != null
             && OperationPermissionInvariants() && ServiceGateInvariants() && CleanupScopeInvariants() && ServicePathInvariants() && HandoffInvariants() && StateMachineInvariants() && CoreEventInvariants() && ServiceJournal.SelfTest() && BootSequenceInvariants() && ServiceIdentity.NativeLayoutIsValid() && ServiceIdentity.IsKnownPublisher("中数通信息有限公司", "")
+            && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x800B0101)) == "signature_certificate_time_invalid"
+            && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x800B010A)) == "signature_chain_untrusted"
+            && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x80096010)) == "signature_digest_mismatch"
+            && ServiceIdentity.DescribeTrustFailure(null) == "signature_unavailable"
+            && ReviewedServiceStopInvariants()
+            && ClassifyDirectAdapter(null, OperationalStatus.Down) == DirectAdapterState.Idle
+            && ClassifyDirectAdapter(null, OperationalStatus.Up) == DirectAdapterState.Active
+            && ClassifyDirectAdapter(null, null) == DirectAdapterState.Unknown
+            && ClassifyDirectAdapter(null, OperationalStatus.Dormant) == DirectAdapterState.Unknown
+            && ClassifyDirectAdapter(2, OperationalStatus.Down) == DirectAdapterState.Active
             && !ServiceIdentity.IsKnownPublisher("fake telecom", "CN=fake telecom");
         Console.WriteLine(ok ? "LOGIC_PASS" : "LOGIC_FAIL");
         return ok ? 0 : 1;
+    }
+
+    private static bool ReviewedServiceStopInvariants()
+    {
+        const string reviewed = "23B08C4C0CF6BEC198A6DF5C6CF86754BD64260207685F9595B42415B843F97F";
+        const int certificateTime = unchecked((int)0x800B0101);
+        return ServiceIdentity.IsReviewedLegacyStopDigest(certificateTime, reviewed) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(certificateTime, new string('0', 64)) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(unchecked((int)0x80096010), reviewed) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(unchecked((int)0x800B0109), reviewed) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(null, reviewed);
     }
 
     // 状态机不变量（7.2）：合法迁移被接受、非法迁移被拒绝；操作结果不改变连接状态；
@@ -1254,7 +1426,9 @@ internal static class Program
             Console.WriteLine("ServiceInstalled=" + ServiceInstalled());
             Console.WriteLine("ServiceIdentity=" + IsExpectedService());
             Console.WriteLine("OtherClients=" + ClientCount());
-            Console.WriteLine("DirectIdle=" + DirectAdaptersIdle());
+            var direct = DirectAdaptersState();
+            Console.WriteLine("DirectIdle=" + (direct == DirectAdapterState.Idle));
+            Console.WriteLine("DirectState=" + direct);
             Console.WriteLine("ConnectAllowed=" + (CheckBeforeConnect() == null));
             return 0;
         }
@@ -5298,6 +5472,9 @@ internal static class Program
                 case "unquoted_service_path": return "服务路径含空格但未加引号，存在启动歧义；请使用官方安装程序修复";
                 case "file_missing": return "文件不存在";
                 case "signature_untrusted": return "签名信任验证失败";
+                case "signature_certificate_time_invalid": return "天翼签名证书或时间戳不在有效期内（0x800B0101），请核对系统时间并向校园网运营方获取有效签名版本";
+                case "signature_chain_untrusted": return "Windows 无法建立受信任的天翼签名证书链";
+                case "signature_digest_mismatch": return "天翼文件内容与数字签名不匹配";
                 case "publisher_not_allowlisted": return "发布者尚未确认";
                 case "signature_unavailable": return "无法读取数字签名";
                 default: return "身份检查异常";
@@ -5390,13 +5567,6 @@ internal static class Program
                 }
                 if (decision != ConnectionStates.HandoffDecision.NeedStopService && decision != ConnectionStates.HandoffDecision.NeedStartService)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, HandoffMessage(decision), ToneWarn); return false; }
-#if CHEZHI_LICENSED
-                if (forPrepare)
-                {
-                    SetHandoff(ConnectionStates.HandoffState.Blocked, HandoffMessage(decision), ToneWarn);
-                    return false;
-                }
-#endif
                 string instructions = forPrepare
                     ? "天翼客户端已退出，但后台服务仍运行。请确认已断开天翼并关闭移动热点。继续将请求管理员权限停止后台服务。" +
                         (fromConnect ? " 准备成功后将自动继续本次认证。" : "")
@@ -5426,6 +5596,14 @@ internal static class Program
                 // Re-observe after the asynchronous license exchange.
                 if (forPrepare)
                 {
+                    bool validated = await licenseGate.VerifyServiceAuthorizationAsync();
+                    if (HandoffCancelled(generation, fromConnect)) return false;
+                    if (!validated)
+                    {
+                        SetHandoff(ConnectionStates.HandoffState.Blocked,
+                            "切换天翼服务需要当前卡密的有效离线授权。请联网核验并保存当前卡密后重试。", ToneWarn);
+                        return false;
+                    }
                     observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
                     if (HandoffCancelled(generation, fromConnect) || observation.Decide(intent) != decision || !licenseGate.Allowed)
                         return false;
@@ -5434,7 +5612,15 @@ internal static class Program
                 journal.Begin(forPrepare ? "prepare" : "restore", before, boot.Ticks, boot.Sequence);
                 state.SetService(ConnectionStates.ServiceState.Transitioning);
                 SetHandoff(forPrepare ? ConnectionStates.HandoffState.Preparing : ConnectionStates.HandoffState.Restoring, "请在弹出的管理员确认窗口中操作……", ToneBusy, true);
-                var info = new ProcessStartInfo { FileName = Application.ExecutablePath, Arguments = forPrepare ? "--admin-prepare" : "--admin-restore", UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+                string arguments = forPrepare ? "--admin-prepare" : "--admin-restore";
+#if CHEZHI_LICENSED
+                if (forPrepare)
+                {
+                    using (var identity = WindowsIdentity.GetCurrent())
+                        arguments += " " + journal.OperationId + " " + identity.User.Value;
+                }
+#endif
+                var info = new ProcessStartInfo { FileName = Application.ExecutablePath, Arguments = arguments, UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
                 Process child = Process.Start(info);
                 if (child == null) throw new InvalidOperationException();
                 started = true;

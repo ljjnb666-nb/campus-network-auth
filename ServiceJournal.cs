@@ -26,6 +26,17 @@ internal sealed class ServiceJournal
     internal bool HasPending { get { return Result == "pending"; } }
     internal bool HasConfirmedOutcome { get { return !Invalid && Result == "ok" && !Uncertain; } }
 
+    internal bool MatchesPendingPrepare(string operation, long bootSequence, DateTime nowUtc)
+    {
+        DateTime started;
+        if (Invalid || !HasPending || Action != "prepare" || StateBefore != "Running" ||
+            operation == null || operation != OperationId || bootSequence <= 0 || bootSequence != BootSequence ||
+            !DateTime.TryParseExact(TimeUtc, "o", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind, out started)) return false;
+        TimeSpan age = nowUtc - started.ToUniversalTime();
+        return age >= TimeSpan.Zero && age <= TimeSpan.FromMinutes(2);
+    }
+
     internal static string DefaultPath()
     {
         return Path.Combine(CredentialStore.DefaultDirectory(), "service-journal.v1.json");
@@ -286,6 +297,16 @@ internal sealed class ServiceJournal
         // A separate file for each case prevents earlier recovery flags from
         // masking a false-positive result.
         int cases = 0;
+        var prepare = Load(Path.Combine(dir, "prepare-binding.json"));
+        prepare.Begin("prepare", "Running", 1000, 10);
+        var pending = Load(Path.Combine(dir, "prepare-binding.json"));
+        var now = DateTime.UtcNow;
+        if (!pending.MatchesPendingPrepare(prepare.OperationId, 10, now) ||
+            pending.MatchesPendingPrepare(Guid.NewGuid().ToString("N"), 10, now) ||
+            pending.MatchesPendingPrepare(prepare.OperationId, 11, now) ||
+            pending.MatchesPendingPrepare(prepare.OperationId, 10, now.AddMinutes(3))) return false;
+        prepare.Complete(10, "Stopped", false);
+        if (prepare.MatchesPendingPrepare(pending.OperationId, 10, now)) return false;
         foreach (string action in new[] { "prepare", "restore" })
         foreach (string before in new[] { "Running", "Stopped" })
         foreach (int code in new[] { 0, 10 })
