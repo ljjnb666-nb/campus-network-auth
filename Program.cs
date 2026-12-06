@@ -4728,7 +4728,7 @@ internal static class Program
                     if (IsDisposed || Disposing || resourcesDisposed) return;
                     lastIdleObservation = null;
 #if CHEZHI_LICENSED
-                    licenseGate.Invalidate(recheckWhenIdle: true);
+                    licenseGate.Invalidate(recheckWhenIdle: true, networkChange: true);
 #endif
                     InvalidateNetworkEvidence("检测到网络接口变化，当前可达性待重新确认。");
                     // Do not start/restart a core, change a service or revoke an authorized handoff.

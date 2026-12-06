@@ -486,6 +486,23 @@ internal static class DesktopLicenseOnlineSmoke
                         "activation dialog signed import and matching card admission");
                 }
                 Console.WriteLine("PASS activation dialog offline entry, cancel, signed export/import and matching card admission");
+                using(var interrupted=new DesktopLicenseGate(id))
+                {
+                    interrupted.FixtureAfterDispatch=delegate{
+                        interrupted.Invalidate(recheckWhenIdle:true,networkChange:true);
+                        Check(!interrupted.Allowed,"network change left stale admission open");
+                    };
+                    Check(!await interrupted.VerifyAsync(owner,false)&&!interrupted.Allowed,
+                        "an invalidated request granted authorization");
+                    Check(store.VerifyStored(sdk,key)!=null,
+                        "network change stranded a valid signed lease after a transport-only failure");
+                    interrupted.FixtureAfterDispatch=null;
+                    // The SDK still enforces its five-second transport retry delay.
+                    await Task.Delay(5100);
+                    Check(await interrupted.VerifyAsync(owner,false)&&interrupted.Allowed,
+                        "offline retry after transport backoff did not admit the verified signed lease");
+                }
+                Console.WriteLine("PASS transport-only completion during network change settles its fresh offline checkpoint");
                 using(var gate=new DesktopLicenseGate(id))
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"offline software admission failed");
                 using(var gate=new DesktopLicenseGate(id))
