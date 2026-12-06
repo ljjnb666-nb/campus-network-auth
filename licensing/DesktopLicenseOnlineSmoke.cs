@@ -497,8 +497,10 @@ internal static class DesktopLicenseOnlineSmoke
                     Check(store.VerifyStored(sdk,key)!=null,
                         "network change stranded a valid signed lease after a transport-only failure");
                     interrupted.FixtureAfterDispatch=null;
+                    // The SDK still enforces its five-second transport retry delay.
+                    await Task.Delay(5100);
                     Check(await interrupted.VerifyAsync(owner,false)&&interrupted.Allowed,
-                        "next offline attempt did not admit the verified signed lease");
+                        "offline retry after transport backoff did not admit the verified signed lease");
                 }
                 Console.WriteLine("PASS transport-only completion during network change settles its fresh offline checkpoint");
                 using(var gate=new DesktopLicenseGate(id))
