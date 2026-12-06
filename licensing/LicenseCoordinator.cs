@@ -44,7 +44,7 @@ namespace Chezhi.Licensing
             out NativeLicenseClient.DenialReason reason,out ulong denialRevision);
 
         internal Task<bool> VerifyAsync(LicenseOperation operation,ulong minimumRevision=0,
-            VerifiedOnlineFollowup followup=null)
+            VerifiedOnlineFollowup followup=null,Action<LicenseStatus> captureOutcome=null)
         {
             lock(gate)
             {
@@ -76,7 +76,11 @@ namespace Chezhi.Licensing
                         catch(Exception) {status=LicenseStatus.InternalFailure;result=null;reason=NativeLicenseClient.DenialReason.Unspecified;negativeRevision=0;}
                         lock(gate)
                         {
-                            try {return state.Complete(ticket,status,result,(AuthorizationDenialReason)reason,negativeRevision);}
+                            try
+                            {
+                                if(captureOutcome!=null)captureOutcome(status);
+                                return state.Complete(ticket,status,result,(AuthorizationDenialReason)reason,negativeRevision);
+                            }
                             finally
                             {
                                 pending=null;

@@ -370,8 +370,10 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(status==LicenseStatus.Ok)display=result;
             return status;
         };
+        LicenseStatus nativeOutcome=LicenseStatus.InternalFailure;
         Task<bool> call=closed||epoch!=generation||current!=coordinator?null:
-            current.VerifyAsync(op,offline==null?0:Math.Max(offline.MinimumRevision,paired?offline.Checkpoint.MinimumRevision:0),followup);
+            current.VerifyAsync(op,offline==null?0:Math.Max(offline.MinimumRevision,paired?offline.Checkpoint.MinimumRevision:0),
+                followup,delegate(LicenseStatus status){nativeOutcome=status;});
         if(call==null&&paired)
             await Task.Run(delegate{offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Cancelled);});
 #if CHEZHI_LICENSE_UI_TEST
@@ -380,7 +382,18 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(call!=null&&FixtureAfterDispatch!=null)FixtureAfterDispatch();
 #endif
         bool ok=call!=null&&await call;
-        if(closed||epoch!=generation||current!=coordinator)return false;
+        if(closed||epoch!=generation||current!=coordinator)
+        {
+            // The network change invalidates admission, but a finished
+            // transport-only failure can still settle its own fresh fence.
+            // The store rejects inherited or superseded checkpoints.
+            if(paired&&!outcomeHandled&&(nativeOutcome==LicenseStatus.Unavailable||nativeOutcome==LicenseStatus.RetryLater))
+            {
+                try{await Task.Run(delegate{return offline.Store.RecordOnlineOutcome(offline.Checkpoint,nativeOutcome);});}
+                catch(Exception){} // A failed write leaves the restriction in place.
+            }
+            return false;
+        }
         localMessage=null;
         AuthorizationPhase phase=current.Phase;
         if(phase==AuthorizationPhase.SecurityError&&leaseSecurityError)
