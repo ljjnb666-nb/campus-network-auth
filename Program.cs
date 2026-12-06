@@ -1434,7 +1434,7 @@ internal static class Program
     }
 #endif
 
-    internal static async Task CheckOnlineMainWindowFixture(Guid id, string card)
+    internal static async Task CheckOnlineMainWindowFixture(Guid id, string card, string offlineMode)
     {
         string dir = Path.Combine(Path.GetTempPath(), "ChezhiOnlineMainWindow-" + Guid.NewGuid().ToString("N"));
         try
@@ -1450,6 +1450,11 @@ internal static class Program
             using (var reopened = new MainWindow(dir, true, id))
             {
                 reopened.Show();
+                File.WriteAllText(offlineMode, "unavailable");
+                try { await reopened.CheckSavedStartupWithoutNetworkForTest(); }
+                finally { File.Delete(offlineMode); }
+                // Preserve the same window and its native transport backoff.
+                await Task.Delay(5100);
                 await reopened.CheckSavedStartupAuthorizationForTest();
             }
         }
@@ -3356,12 +3361,32 @@ internal static class Program
             try
             {
                 RequireFixture(await RunAuthorizationEntryAsync(true) && licenseGate.Allowed &&
-                    licenseGate.FixtureDialogCount == 0 && !authorizationLocked && attempts == 2 &&
+                    licenseGate.FixtureDialogCount == 0 && !authorizationLocked && connect.Text == "立即连接" && attempts == 2 &&
                     licenseGate.FixtureUntrustedResponses == 0,
                     "fresh MainWindow did not retry one untrusted response with the saved card");
             }
             finally { licenseGate.FixtureAfterDispatch = null; }
             Console.WriteLine("PASS fresh MainWindow reused verified DPAPI card and retried once without activation dialog");
+            licenseGate.FixtureAutomaticLease = true;
+            licenseGate.FixtureUntrustedResponses = 1;
+            RequireFixture(!await licenseGate.VerifyAsync(this, false) && !licenseGate.Allowed &&
+                licenseGate.Message.Contains("L13"), "failed lease response granted access or lost its diagnostic");
+            RequireFixture(licenseGate.DeferFailedAutomaticLease() &&
+                await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false) &&
+                licenseGate.Allowed && licenseGate.Message.Contains("暂未取得离线授权") &&
+                licenseGate.FixtureDialogCount == 0,
+                "explicit retry did not obtain a new independent online result or overstated offline status");
+            Console.WriteLine("PASS failed automatic lease stayed blocked until explicit independent online verification");
+        }
+
+        internal async Task CheckSavedStartupWithoutNetworkForTest()
+        {
+            licenseGate.FixtureCancel = true;
+            RequireFixture(!await RunAuthorizationEntryAsync(true) && !licenseGate.Allowed && authorizationLocked &&
+                licenseGate.FixtureDialogCount == 0 && !prepare.Enabled && restore.Enabled &&
+                connect.Text == "重新核验授权" && status.Text.Contains("当前卡密"),
+                "saved card was replaced or protected operations were exposed during a transport outage");
+            Console.WriteLine("PASS saved card survived startup outage without activation dialog or offline admission");
         }
 #endif
 
@@ -4120,8 +4145,12 @@ internal static class Program
                     authorized = await licenseGate.VerifyAsync(this, false);
                     if (!authorized && licenseGate.CanRetrySavedVerification &&
                         !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
+                    {
+                        licenseGate.DeferFailedAutomaticLease();
                         authorized = await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false);
+                    }
                 }
+                if (!authorized && checkSaved && licenseGate.CanRecheckExistingCard) return false;
                 if (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     authorized = await licenseGate.VerifyAsync(this, true, true);
                 if (!authorized && !isSelfTest && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
@@ -4132,10 +4161,12 @@ internal static class Program
                     while (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     {
                         var choice = MessageBox.Show(this, licenseGate.Message +
-                            "\n\n是：重新核验当前卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
+                            "\n\n是：重新在线核验当前卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
                             "软件授权未完成", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
                         if (choice == DialogResult.Cancel) break;
-                        authorized = await licenseGate.VerifyAsync(this, choice == DialogResult.No, choice == DialogResult.No);
+                        bool replace = choice == DialogResult.No;
+                        bool requestLease = replace || !licenseGate.DeferFailedAutomaticLease();
+                        authorized = await licenseGate.VerifyAsync(this, replace, replace, requestLease);
                     }
                 }
                 return authorized && licenseGate.Allowed;
@@ -4153,7 +4184,9 @@ internal static class Program
                     {
                         Text = authorizationLocked ? "澈知科技 - 授权恢复" : "澈知科技 - 校园网连接";
                         ShowFromTray();
-                        SetStatus(authorizationLocked ? licenseGate.Message + " 仅可激活软件、恢复天翼、停止或退出。" : licenseGate.Message,
+                        SetStatus(authorizationLocked ? licenseGate.Message + (licenseGate.CanRecheckExistingCard ?
+                            " 恢复互联网连接后，可沿用当前卡密重新核验。" :
+                            " 仅可激活软件、恢复天翼、停止或退出。") : licenseGate.Message,
                             authorizationLocked ? ToneWarn : ToneOk);
                     }
                 }
@@ -4208,19 +4241,23 @@ internal static class Program
 #if CHEZHI_LICENSED
             if (authorizationLocked)
             {
-                connect.Text = "激活软件";
+                connect.Text = licenseGate.CanRecheckExistingCard ? "重新核验授权" : "激活软件";
                 connect.Enabled = !licenseManagementPending && !licenseGate.Busy && !exitRequested && !powerSuspended &&
                     !serviceBusy && !connectCheckPending && !stopping;
                 prepare.Enabled = false;
             }
-            else if (connect.Text == "激活软件")
+            else if (connect.Text == "激活软件" || connect.Text == "重新核验授权")
                 connect.Text = running != null && !Object.ReferenceEquals(running, completedProcess) ? "运行中…" : "立即连接";
             if (licenseManagementPending || licenseGate.Busy)
             {
                 connect.Enabled = false; prepare.Enabled = false;
             }
-            if (trayLicenseActivate != null) trayLicenseActivate.Enabled = !licenseManagementPending && !licenseGate.Busy &&
-                !serviceBusy && !connectCheckPending && !stopping && !exitRequested && !powerSuspended;
+            if (trayLicenseActivate != null)
+            {
+                trayLicenseActivate.Text = licenseGate.CanRecheckExistingCard ? "重新核验授权" : "激活软件";
+                trayLicenseActivate.Enabled = !licenseManagementPending && !licenseGate.Busy &&
+                    !serviceBusy && !connectCheckPending && !stopping && !exitRequested && !powerSuspended;
+            }
             bool manage = !licenseManagementPending && LicenseManagementContextValid();
             if (trayLicenseReplace != null) trayLicenseReplace.Enabled = manage;
             if (trayLicenseForget != null) trayLicenseForget.Enabled = manage;

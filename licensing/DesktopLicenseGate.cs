@@ -12,7 +12,7 @@ using Chezhi.Licensing;
 internal sealed class DesktopLicenseGate : IDisposable
 {
     private LicenseCoordinator coordinator;
-    private bool closed,busy,activated;
+    private bool closed,busy,activated,automaticLeaseVerificationFailed;
     private int generation;
     private long automaticRetryAt;
     private string localMessage;
@@ -71,6 +71,27 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal bool RequiresReactivation {get{return Access==DesktopAuthorizationAccess.Rejected;}}
     internal bool CanRetrySavedVerification
     {get{return !closed&&!busy&&activated&&coordinator!=null&&coordinator.Phase==AuthorizationPhase.SecurityError;}}
+    internal bool DeferFailedAutomaticLease()
+    {
+        if(closed||busy||!automaticLeaseVerificationFailed)return false;
+        automaticRetryAt=clock.ElapsedMilliseconds+600000;
+        return true;
+    }
+    internal bool CanRecheckExistingCard
+    {
+        get
+        {
+            if(closed||!activated||coordinator==null)return false;
+            switch(coordinator.Phase)
+            {
+                case AuthorizationPhase.NetworkUnavailable:
+                case AuthorizationPhase.RetryLater:
+                case AuthorizationPhase.NeedsVerification:
+                case AuthorizationPhase.Expired:return true;
+                default:return false;
+            }
+        }
+    }
     private bool OnlineAllowed {get{return !closed&&coordinator!=null&&coordinator.CanStartProtectedOperation;}}
     private DesktopAuthorizationAccess Access
     {
@@ -133,7 +154,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private void Reset()
     {
         if(coordinator!=null){coordinator.Dispose();coordinator=null;}
-        activated=false;offlineAdmission=null;verifiedOnlineDisplay=null;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
+        activated=false;automaticLeaseVerificationFailed=false;offlineAdmission=null;verifiedOnlineDisplay=null;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
     }
     private void ClearPendingSave()
     {
@@ -247,9 +268,10 @@ internal sealed class DesktopLicenseGate : IDisposable
     // Only a fresh verified ordinary decision may trigger lease issuance.
     private LicenseStatus RefreshAutomaticLease(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,
         LicenseMetadata initial,OfflineCheck offline,Action markHandled,bool signedDecision,out LicenseMetadata result,
-        out NativeLicenseClient.DenialReason reason,out ulong denialRevision)
+        out NativeLicenseClient.DenialReason reason,out ulong denialRevision,out bool localCommitFailed)
     {
         result=initial;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;
+        localCommitFailed=false;
         if(signedDecision&&!sdk.SupportsLeaseDecision){result=null;return LicenseStatus.InternalFailure;}
         if(!sdk.SupportsAutomaticLease||!DesktopAuthorizationPolicy.ShouldRefreshLease(initial,
             offline==null?null:offline.Claims,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
@@ -284,6 +306,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 }
                 catch(Exception)
                 {
+                    localCommitFailed=true;
                     offline.Store.FinishAutomaticFailure(pending,LicenseStatus.UntrustedResponse);
                     result=null;return LicenseStatus.UntrustedResponse;
                 }
@@ -307,6 +330,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     {
         LicenseCoordinator current=coordinator;
         if(current==null)return false;
+        automaticLeaseVerificationFailed=false;
         offlineAdmission=null;verifiedOnlineDisplay=null;
         OfflineCheck offline;
         try{offline=await CaptureOfflineCheckAsync();}
@@ -327,7 +351,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         LicenseMetadata display=null;
         bool signedDecision=SignedDecisionEnabled;
         bool refreshLease=allowAutomaticLease&&AutomaticLeaseEnabled&&offline!=null&&clock.ElapsedMilliseconds>=automaticRetryAt;
-        bool leaseSecurityError=false;
+        bool leaseSecurityError=false,leaseLocalCommitFailed=false;
         LicenseCoordinator.VerifiedOnlineFollowup followup=delegate(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,LicenseMetadata initial,
             out LicenseMetadata result,out NativeLicenseClient.DenialReason reason,out ulong denialRevision){
             result=initial;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;
@@ -335,12 +359,13 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(FixtureUntrustedResponses>0)
             {
                 FixtureUntrustedResponses--;
+                leaseSecurityError=refreshLease;
                 result=null;
                 return LicenseStatus.UntrustedResponse;
             }
 #endif
             LicenseStatus status=refreshLease?RefreshAutomaticLease(sdk,key,card,initial,offline,
-                delegate{outcomeHandled=true;},signedDecision,out result,out reason,out denialRevision):LicenseStatus.Ok;
+                delegate{outcomeHandled=true;},signedDecision,out result,out reason,out denialRevision,out leaseLocalCommitFailed):LicenseStatus.Ok;
             leaseSecurityError=refreshLease&&status==LicenseStatus.UntrustedResponse;
             if(status==LicenseStatus.Ok)display=result;
             return status;
@@ -359,7 +384,12 @@ internal sealed class DesktopLicenseGate : IDisposable
         localMessage=null;
         AuthorizationPhase phase=current.Phase;
         if(phase==AuthorizationPhase.SecurityError&&leaseSecurityError)
-            localMessage="自动签发的离线授权未通过安全校验。";
+        {
+            automaticLeaseVerificationFailed=true;
+            localMessage=leaseLocalCommitFailed?
+                "离线授权已收到，本地复验或保存未完成。请保留原授权记录。（L14）":
+                "自动签发的离线授权响应未通过安全校验。（L13）";
+        }
         renewal.Record(phase,clock.ElapsedMilliseconds);
         if(offline!=null&&(!paired||offline.Claims==null)&&(phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
             localMessage=OfflineStatusMessage(offline.State);
@@ -410,6 +440,9 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(ok&&OnlineAllowed)verifiedOnlineDisplay=display;
         activated=true;localMessage=null;
         await SaveAfterSuccessAsync(epoch);
+        if(!closed&&epoch==generation&&ok&&localMessage==null&&offline!=null&&offline.Claims==null&&
+            clock.ElapsedMilliseconds<automaticRetryAt)
+            localMessage="在线授权已验证，暂未取得离线授权。断开当前互联网连接前，请先检查已保存的离线授权。";
         return !closed&&epoch==generation&&Allowed;
     }
     // The evidence timer calls this for active sessions or scheduled rechecks.
@@ -705,12 +738,14 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(action==1&&error is InvalidDataException&&
             (error.Message=="Wrong offline grant length."||error.Message=="Unexpected trailing data."))
             return "授权文件格式或长度不正确，请确认是管理员签发的原始 .czlicense 文件。（L08）";
+        if(error is InvalidDataException&&error.Message=="Offline authorization has an unresolved online verification.")
+            return "上次在线复核尚未确认，已暂停使用这份离线授权。请保持联网并重新核验当前卡密。（L09）";
+        if(error is InvalidDataException&&error.Message=="Offline authorization was denied online.")
+            return "这份离线授权有服务端拒绝记录。请联网核验当前卡密或联系客服，保留原授权记录。（L09）";
         if(error is InvalidDataException&&
             (error.Message=="Grant must advance beyond signed denial floor."||
              error.Message=="Restricted offline revision requires newer signed grant."||
-             error.Message=="Offline grant does not match the last verified checkpoint for this card."||
-             error.Message=="Offline authorization was denied online."||
-             error.Message=="Offline authorization has an unresolved online verification."))
+             error.Message=="Offline grant does not match the last verified checkpoint for this card."))
             return "本地授权存在历史限制或待确认记录。请联网复核或联系客服，不要清除授权记录。（L09）";
         if(error is InvalidDataException&&error.Message=="Stored offline grant was not verified.")
             return "已保存的离线授权未通过当前验证。请核对设备和 Windows 时间，或联网复核后重试。请保留原记录。（L10）";
