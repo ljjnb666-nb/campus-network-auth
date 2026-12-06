@@ -71,6 +71,21 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal bool RequiresReactivation {get{return Access==DesktopAuthorizationAccess.Rejected;}}
     internal bool CanRetrySavedVerification
     {get{return !closed&&!busy&&activated&&coordinator!=null&&coordinator.Phase==AuthorizationPhase.SecurityError;}}
+    internal bool CanRecheckExistingCard
+    {
+        get
+        {
+            if(closed||!activated||coordinator==null)return false;
+            switch(coordinator.Phase)
+            {
+                case AuthorizationPhase.NetworkUnavailable:
+                case AuthorizationPhase.RetryLater:
+                case AuthorizationPhase.NeedsVerification:
+                case AuthorizationPhase.Expired:return true;
+                default:return false;
+            }
+        }
+    }
     private bool OnlineAllowed {get{return !closed&&coordinator!=null&&coordinator.CanStartProtectedOperation;}}
     private DesktopAuthorizationAccess Access
     {
@@ -410,6 +425,9 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(ok&&OnlineAllowed)verifiedOnlineDisplay=display;
         activated=true;localMessage=null;
         await SaveAfterSuccessAsync(epoch);
+        if(!closed&&epoch==generation&&ok&&localMessage==null&&offline!=null&&offline.Claims==null&&
+            clock.ElapsedMilliseconds<automaticRetryAt)
+            localMessage="在线授权已验证，暂未取得离线授权。断开当前互联网连接前，请先检查已保存的离线授权。";
         return !closed&&epoch==generation&&Allowed;
     }
     // The evidence timer calls this for active sessions or scheduled rechecks.
@@ -705,12 +723,14 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(action==1&&error is InvalidDataException&&
             (error.Message=="Wrong offline grant length."||error.Message=="Unexpected trailing data."))
             return "授权文件格式或长度不正确，请确认是管理员签发的原始 .czlicense 文件。（L08）";
+        if(error is InvalidDataException&&error.Message=="Offline authorization has an unresolved online verification.")
+            return "上次在线复核尚未确认，已暂停使用这份离线授权。请保持联网并重新核验当前卡密。（L09）";
+        if(error is InvalidDataException&&error.Message=="Offline authorization was denied online.")
+            return "这份离线授权有服务端拒绝记录。请联网核验当前卡密或联系客服，保留原授权记录。（L09）";
         if(error is InvalidDataException&&
             (error.Message=="Grant must advance beyond signed denial floor."||
              error.Message=="Restricted offline revision requires newer signed grant."||
-             error.Message=="Offline grant does not match the last verified checkpoint for this card."||
-             error.Message=="Offline authorization was denied online."||
-             error.Message=="Offline authorization has an unresolved online verification."))
+             error.Message=="Offline grant does not match the last verified checkpoint for this card."))
             return "本地授权存在历史限制或待确认记录。请联网复核或联系客服，不要清除授权记录。（L09）";
         if(error is InvalidDataException&&error.Message=="Stored offline grant was not verified.")
             return "已保存的离线授权未通过当前验证。请核对设备和 Windows 时间，或联网复核后重试。请保留原记录。（L10）";

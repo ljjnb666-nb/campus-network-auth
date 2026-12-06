@@ -30,6 +30,8 @@ internal static class DesktopLicenseOnlineSmoke
         Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidOperationException("No pending offline request.")).Contains("L07"),"pending request diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidDataException("Offline grant was not verified.")).Contains("L10"),"grant verification diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new InvalidDataException("Stored offline grant was not verified.")).Contains("L10"),"stored grant verification diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new InvalidDataException("Offline authorization has an unresolved online verification.")).Contains("尚未确认"),"unconfirmed verification diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new InvalidDataException("Offline authorization was denied online.")).Contains("拒绝记录"),"denied grant diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new IOException("Offline authorization store busy.")).Contains("L11"),"offline store contention diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(0,stage,false,new IOException("secret path",unchecked((int)0x80070050))).Contains("L06"),"existing file diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(0,DesktopLicenseGate.OfflineOperationStage.Device,true,new Exception("secret")).Contains("L02"),"enrollment diagnostic");
@@ -713,7 +715,8 @@ internal static class DesktopLicenseOnlineSmoke
                         await Run(owner,id);
                         await RunLifecycle(owner,id);
                         await RunEnrollmentFaults(owner);
-                        await Program.CheckOnlineMainWindowFixture(id,FixtureCard);
+                        await Program.CheckOnlineMainWindowFixture(id,FixtureCard,
+                            Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[0])),"offline-mode"));
                         await CheckOfflineRecovery(owner,id,Path.GetDirectoryName(Path.GetFullPath(args[0])));
                         CheckAutomaticLeaseStore(id);
                         await CheckAutomaticLeaseRuntime(owner,id,Path.GetDirectoryName(Path.GetFullPath(args[0])));
