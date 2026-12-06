@@ -517,27 +517,69 @@ internal static class Program
         return File.Exists(OfficialExe) ? OfficialExe : null;
     }
 
-    private static bool DirectAdaptersIdle()
+    private enum DirectAdapterState { Idle, Active, Unknown }
+
+    private static DirectAdapterState DirectAdaptersState()
     {
-        using (var query = new ManagementObjectSearcher("SELECT Name, NetConnectionStatus FROM Win32_NetworkAdapter WHERE Name LIKE '%Wi-Fi Direct%'"))
+        try
         {
-            query.Options.Timeout = TimeSpan.FromSeconds(5);
-            using (ManagementObjectCollection rows = query.Get())
+            NetworkInterface[] interfaces = null;
+            var overall = DirectAdapterState.Idle;
+            using (var query = new ManagementObjectSearcher("SELECT Name, InterfaceIndex, NetConnectionStatus FROM Win32_NetworkAdapter WHERE Name LIKE '%Wi-Fi Direct%'"))
             {
-                foreach (ManagementObject row in rows)
+                query.Options.Timeout = TimeSpan.FromSeconds(5);
+                using (ManagementObjectCollection rows = query.Get())
                 {
-                    object status = row["NetConnectionStatus"];
-                    // 保守处理（A09/P6）：适配器存在但状态未知(null)时视为"非空闲"，
-                    // 只有明确断开(0)/媒体断开(7)/硬件不存在(4/5/6)才允许服务切换。
-                    if (status == null) return false;
-                    int s = Convert.ToInt32(status);
-                    if (s == 0 || s == 7 || s == 4 || s == 5 || s == 6) continue;
-                    return false; // 1/2/3/8/9/10/11/12 一律视为可能在使用
+                    foreach (ManagementObject row in rows)
+                    using (row)
+                    {
+                        int? legacy = row["NetConnectionStatus"] == null ? (int?)null : Convert.ToInt32(row["NetConnectionStatus"]);
+                        OperationalStatus? current = null;
+                        if (!legacy.HasValue && row["InterfaceIndex"] != null)
+                        {
+                            if (interfaces == null) interfaces = NetworkInterface.GetAllNetworkInterfaces();
+                            current = MatchingDirectAdapterStatus(interfaces, Convert.ToInt32(row["InterfaceIndex"]), row["Name"] as string);
+                        }
+                        var state = ClassifyDirectAdapter(legacy, current);
+                        if (state == DirectAdapterState.Active) return state;
+                        if (state == DirectAdapterState.Unknown) overall = state;
+                    }
                 }
             }
+            return overall;
         }
-        // 没有任何 Wi-Fi Direct 适配器 (如纯有线台式机) = 不可能开着热点, 视为空闲
-        return true;
+        catch { return DirectAdapterState.Unknown; }
+    }
+
+    private static OperationalStatus? MatchingDirectAdapterStatus(NetworkInterface[] interfaces, int index, string description)
+    {
+        if (index <= 0 || String.IsNullOrEmpty(description)) return null;
+        OperationalStatus? result = null;
+        foreach (var adapter in interfaces)
+        {
+            if (!String.Equals(adapter.Description, description, StringComparison.OrdinalIgnoreCase)) continue;
+            var properties = adapter.GetIPProperties();
+            var ipv4 = properties.GetIPv4Properties();
+            var ipv6 = properties.GetIPv6Properties();
+            if ((ipv4 == null || ipv4.Index != index) && (ipv6 == null || ipv6.Index != index)) continue;
+            if (result.HasValue) return null;
+            result = adapter.OperationalStatus;
+        }
+        return result;
+    }
+
+    private static DirectAdapterState ClassifyDirectAdapter(int? legacy, OperationalStatus? current)
+    {
+        switch (legacy)
+        {
+            case 0: case 4: case 5: case 6: case 7: return DirectAdapterState.Idle;
+            case 1: case 2: case 3: case 8: case 9: case 10: case 11: case 12: return DirectAdapterState.Active;
+            case null:
+                if (current == OperationalStatus.Down || current == OperationalStatus.NotPresent) return DirectAdapterState.Idle;
+                if (current == OperationalStatus.Up) return DirectAdapterState.Active;
+                break;
+        }
+        return DirectAdapterState.Unknown;
     }
 
     private static int ServiceGuard(bool identityOk, int clients, bool directIdle, ServiceControllerStatus state, bool canStop, bool prepare)
@@ -731,13 +773,14 @@ internal static class Program
             string verifiedPath = ServiceExePath();
             bool identityOk = verifiedPath != null && VerifyServiceMutationIdentity(verifiedPath, prepare);
             int clients = ClientCount();
-            bool directIdle = DirectAdaptersIdle();
+            DirectAdapterState direct = DirectAdaptersState();
             using (var service = new ServiceController(ServiceName))
             {
                 service.Refresh();
                 ServiceControllerStatus current = service.Status;
                 bool canStop = current == ServiceControllerStatus.Running && service.CanStop;
-                int guard = ServiceGuard(identityOk, clients, directIdle, current, canStop, prepare);
+                int guard = ServiceGuard(identityOk, clients, direct == DirectAdapterState.Idle, current, canStop, prepare);
+                if (guard == 23 && direct == DirectAdapterState.Unknown) return 33;
                 if (guard != 0) return guard;
 #if CHEZHI_LICENSED
                 if (prepare && !AuthorizeServiceStop()) return 28;
@@ -746,7 +789,8 @@ internal static class Program
                 if (!String.Equals(verifiedPath, ServiceExePath(), StringComparison.OrdinalIgnoreCase) ||
                     !VerifyServiceMutationIdentity(verifiedPath, prepare)) return 21;
                 if (ClientCount() != 0) return 22;
-                if (!DirectAdaptersIdle()) return 23;
+                direct = DirectAdaptersState();
+                if (direct != DirectAdapterState.Idle) return direct == DirectAdapterState.Active ? 23 : 33;
                 service.Refresh();
                 if (service.Status != current) return 24;
                 if (prepare)
@@ -873,7 +917,8 @@ internal static class Program
                 case 31: return "Windows 未在规定时间内确认服务切换，请核对服务状态后重试。";
                 case 32: return "Windows 拒绝访问天翼服务。请核对该账号的服务控制权限（错误 5）。";
                 case 22: return "仍有天翼客户端或认证进程在运行，请先断开并完全退出。";
-                case 23: return "移动热点或 Wi-Fi Direct 仍在使用（或状态未知），请先关闭热点。";
+                case 23: return "Windows 检测到移动热点或 Wi-Fi Direct 连接仍在使用，请先关闭热点或断开无线投屏。";
+                case 33: return "Windows 未能确认 Wi-Fi Direct 网卡已断开，已暂停天翼服务切换。";
                 case 24: return "天翼服务正在切换中，请稍后再试。";
                 default: return "操作未完成，请检查服务状态后重试。";
             }
@@ -1195,6 +1240,11 @@ internal static class Program
             && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x80096010)) == "signature_digest_mismatch"
             && ServiceIdentity.DescribeTrustFailure(null) == "signature_unavailable"
             && ReviewedServiceStopInvariants()
+            && ClassifyDirectAdapter(null, OperationalStatus.Down) == DirectAdapterState.Idle
+            && ClassifyDirectAdapter(null, OperationalStatus.Up) == DirectAdapterState.Active
+            && ClassifyDirectAdapter(null, null) == DirectAdapterState.Unknown
+            && ClassifyDirectAdapter(null, OperationalStatus.Dormant) == DirectAdapterState.Unknown
+            && ClassifyDirectAdapter(2, OperationalStatus.Down) == DirectAdapterState.Active
             && !ServiceIdentity.IsKnownPublisher("fake telecom", "CN=fake telecom");
         Console.WriteLine(ok ? "LOGIC_PASS" : "LOGIC_FAIL");
         return ok ? 0 : 1;
@@ -1376,7 +1426,9 @@ internal static class Program
             Console.WriteLine("ServiceInstalled=" + ServiceInstalled());
             Console.WriteLine("ServiceIdentity=" + IsExpectedService());
             Console.WriteLine("OtherClients=" + ClientCount());
-            Console.WriteLine("DirectIdle=" + DirectAdaptersIdle());
+            var direct = DirectAdaptersState();
+            Console.WriteLine("DirectIdle=" + (direct == DirectAdapterState.Idle));
+            Console.WriteLine("DirectState=" + direct);
             Console.WriteLine("ConnectAllowed=" + (CheckBeforeConnect() == null));
             return 0;
         }
