@@ -488,7 +488,10 @@ internal static class DesktopLicenseOnlineSmoke
                 Console.WriteLine("PASS activation dialog offline entry, cancel, signed export/import and matching card admission");
                 using(var interrupted=new DesktopLicenseGate(id))
                 {
-                    interrupted.FixtureAfterDispatch=delegate{interrupted.Invalidate(true);};
+                    interrupted.FixtureAfterDispatch=delegate{
+                        interrupted.Invalidate(recheckWhenIdle:true,networkChange:true);
+                        Check(!interrupted.Allowed,"network change left stale admission open");
+                    };
                     Check(!await interrupted.VerifyAsync(owner,false)&&!interrupted.Allowed,
                         "an invalidated request granted authorization");
                     Check(store.VerifyStored(sdk,key)!=null,

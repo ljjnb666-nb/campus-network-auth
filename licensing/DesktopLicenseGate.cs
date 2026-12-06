@@ -14,6 +14,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private LicenseCoordinator coordinator;
     private bool closed,busy,activated,automaticLeaseVerificationFailed;
     private int generation;
+    private bool onlineDispatched, networkInvalidationPending;
     private long automaticRetryAt;
     private string localMessage;
     private byte[] pendingCard,pendingFingerprint;
@@ -98,7 +99,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         get
         {
             if(closed)return DesktopAuthorizationAccess.Stopped;
-            if(coordinator==null)return DesktopAuthorizationAccess.RecoveryOnly;
+            if(coordinator==null||networkInvalidationPending)return DesktopAuthorizationAccess.RecoveryOnly;
             var phase=coordinator.Phase;
             // Do not consult the local grant on denial, security failure,
             // or while an online decision is unresolved.
@@ -131,13 +132,18 @@ internal sealed class DesktopLicenseGate : IDisposable
         offlineAdmission=null;
         return false;
     }
-    internal void Invalidate(bool recheckWhenIdle=false)
+    internal void Invalidate(bool recheckWhenIdle=false,bool networkChange=false)
     {
-        generation++;
+        System.Threading.Interlocked.Increment(ref generation);
         offlineAdmission=null;verifiedOnlineDisplay=null;
         // Status messages from a previous verified context are no longer current.
         localMessage=null;
         renewal.Invalidate(clock.ElapsedMilliseconds,recheckWhenIdle);
+        // Block admission now, but let the SDK classify a dispatched result
+        // before resetting it so a transport failure can settle its own fence.
+        if(!networkChange)onlineDispatched=false;
+        networkInvalidationPending=onlineDispatched;
+        if(networkInvalidationPending)return;
         if(coordinator!=null){coordinator.NetworkChanged(false);coordinator.NetworkChanged(true);}
     }
     private static NativeLicenseClient CreateClient()
@@ -355,6 +361,8 @@ internal sealed class DesktopLicenseGate : IDisposable
         LicenseCoordinator.VerifiedOnlineFollowup followup=delegate(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,LicenseMetadata initial,
             out LicenseMetadata result,out NativeLicenseClient.DenialReason reason,out ulong denialRevision){
             result=initial;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;
+            if(epoch!=System.Threading.Volatile.Read(ref generation))
+            {result=null;return LicenseStatus.Cancelled;}
 #if CHEZHI_LICENSE_UI_TEST
             if(FixtureUntrustedResponses>0)
             {
@@ -370,32 +378,49 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(status==LicenseStatus.Ok)display=result;
             return status;
         };
-        LicenseStatus nativeOutcome=LicenseStatus.InternalFailure;
         Task<bool> call=closed||epoch!=generation||current!=coordinator?null:
             current.VerifyAsync(op,offline==null?0:Math.Max(offline.MinimumRevision,paired?offline.Checkpoint.MinimumRevision:0),
-                followup,delegate(LicenseStatus status){nativeOutcome=status;});
+                followup);
         if(call==null&&paired)
             await Task.Run(delegate{offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Cancelled);});
+        bool ok=false;
+        bool networkInterrupted=false;
+        AuthorizationPhase phase;
+        onlineDispatched=call!=null;
+        try
+        {
 #if CHEZHI_LICENSE_UI_TEST
-        // Test-only UI-thread boundary after native dispatch and before
-        // consuming the result. The native task may already have completed.
-        if(call!=null&&FixtureAfterDispatch!=null)FixtureAfterDispatch();
+            // Test-only UI-thread boundary after native dispatch and before consuming the result.
+            if(call!=null&&FixtureAfterDispatch!=null)FixtureAfterDispatch();
 #endif
-        bool ok=call!=null&&await call;
+            ok=call!=null&&await call;
+            phase=current.Phase;
+            networkInterrupted=networkInvalidationPending;
+        }
+        finally
+        {
+            onlineDispatched=false;
+            if(networkInvalidationPending)
+            {
+                if(!closed&&current==coordinator){current.NetworkChanged(false);current.NetworkChanged(true);}
+                networkInvalidationPending=false;
+            }
+        }
         if(closed||epoch!=generation||current!=coordinator)
         {
             // The network change invalidates admission, but a finished
             // transport-only failure can still settle its own fresh fence.
             // The store rejects inherited or superseded checkpoints.
-            if(paired&&!outcomeHandled&&(nativeOutcome==LicenseStatus.Unavailable||nativeOutcome==LicenseStatus.RetryLater))
+            if(networkInterrupted&&paired&&!outcomeHandled&&
+                (phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
             {
-                try{await Task.Run(delegate{return offline.Store.RecordOnlineOutcome(offline.Checkpoint,nativeOutcome);});}
+                var transient=phase==AuthorizationPhase.NetworkUnavailable?LicenseStatus.Unavailable:LicenseStatus.RetryLater;
+                try{await Task.Run(delegate{return offline.Store.RecordOnlineOutcome(offline.Checkpoint,transient);});}
                 catch(Exception){} // A failed write leaves the restriction in place.
             }
             return false;
         }
         localMessage=null;
-        AuthorizationPhase phase=current.Phase;
         if(phase==AuthorizationPhase.SecurityError&&leaseSecurityError)
         {
             automaticLeaseVerificationFailed=true;
