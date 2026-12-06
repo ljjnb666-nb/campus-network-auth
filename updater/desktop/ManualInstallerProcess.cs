@@ -1,14 +1,32 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 internal static class ManualInstallerProcess
 {
     private const uint KillOnJobClose = 0x2000;
     private const uint JobExtendedLimits = 9;
+    private const uint JobBasicAccounting = 1;
+    private const uint WaitTimeout = 258;
+    private const uint SetupTimeoutMilliseconds = 10 * 60 * 1000;
+
+    // Do not run rollback while any installer process could still be writing.
+    internal sealed class SetupStopUnconfirmedException : IOException
+    {
+        internal SetupStopUnconfirmedException() : base("安装程序未能确认已停止。已保留恢复记录；请重启 Windows 后再运行同一安装包。") {}
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobAccountingInfo
+    {
+        internal long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime;
+        internal uint PageFaults, ProcessCount, ActiveProcesses, TerminatedProcesses;
+    }
     private const uint ExtendedStartupInfoPresent = 0x00080000;
     private static readonly IntPtr JobListAttribute = new IntPtr(0x0002000d);
 
@@ -62,6 +80,13 @@ internal static class ManualInstallerProcess
     private static extern bool SetInformationJobObject(SafeFileHandle job, uint kind, ref JobExtendedLimitInfo info, uint length);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateJobObject(SafeFileHandle job, uint code);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool QueryInformationJobObject(SafeFileHandle job, uint kind, out JobAccountingInfo info,
+        uint length, IntPtr returnedLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -84,6 +109,12 @@ internal static class ManualInstallerProcess
 
     internal static uint Run(string setup, string installRoot = null)
     {
+        return RunBounded(setup, installRoot, SetupTimeoutMilliseconds);
+    }
+
+    internal static uint RunBounded(string setup, string installRoot, uint timeout)
+    {
+        if (timeout == 0 || timeout > SetupTimeoutMilliseconds) throw new ArgumentOutOfRangeException("timeout");
         using (var job = CreateJobObject(IntPtr.Zero, null))
         {
             if (job.IsInvalid) throw new Win32Exception();
@@ -91,11 +122,27 @@ internal static class ManualInstallerProcess
             limits.Basic.Flags = KillOnJobClose;
             if (!SetInformationJobObject(job, JobExtendedLimits, ref limits, (uint)Marshal.SizeOf(typeof(JobExtendedLimitInfo))))
                 throw new Win32Exception();
-            return RunInJob(setup, installRoot, job);
+            return RunInJob(setup, installRoot, job, timeout);
         }
     }
 
-    private static uint RunInJob(string setup, string installRoot, SafeFileHandle job)
+    private static void StopAndConfirm(SafeFileHandle job)
+    {
+        if (!TerminateJobObject(job, WaitTimeout)) throw new SetupStopUnconfirmedException();
+        var clock = Stopwatch.StartNew();
+        do
+        {
+            JobAccountingInfo info;
+            if (!QueryInformationJobObject(job, JobBasicAccounting, out info,
+                (uint)Marshal.SizeOf(typeof(JobAccountingInfo)), IntPtr.Zero))
+                throw new SetupStopUnconfirmedException();
+            if (info.ActiveProcesses == 0) return;
+            Thread.Sleep(50);
+        } while (clock.ElapsedMilliseconds < 5000);
+        throw new SetupStopUnconfirmedException();
+    }
+
+    private static uint RunInJob(string setup, string installRoot, SafeFileHandle job, uint timeout)
     {
         IntPtr bytes = IntPtr.Zero;
         InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref bytes);
@@ -123,9 +170,23 @@ internal static class ManualInstallerProcess
                 using (var thread = new SafeFileHandle(child.Thread, true))
                 using (var process = new SafeFileHandle(child.Process, true))
                 {
+                    uint wait = WaitForSingleObject(process, timeout);
+                    if (wait == WaitTimeout)
+                    {
+                        StopAndConfirm(job);
+                        throw new TimeoutException("安装等待超时，安装程序已停止。原安装状态将尝试恢复。");
+                    }
                     uint code;
-                    if (WaitForSingleObject(process, uint.MaxValue) != 0 || !GetExitCodeProcess(process, out code))
-                        throw new Win32Exception();
+                    if (wait != 0 || !GetExitCodeProcess(process, out code))
+                    {
+                        int error = Marshal.GetLastWin32Error();
+                        StopAndConfirm(job);
+                        throw new Win32Exception(error);
+                    }
+                    // WaitForSingleObject only confirms the primary process.
+                    // Keep the existing policy of not letting job children
+                    // survive; confirm the whole tree is quiescent first.
+                    StopAndConfirm(job);
                     return code;
                 }
             }

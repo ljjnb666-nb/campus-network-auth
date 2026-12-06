@@ -16,10 +16,33 @@ param(
     [string]$VelopackAssemblyPath = '',
     [string]$NewtonsoftAssemblyPath = '',
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$SourceCommit,
+    [switch]$HostedSourceFixture,
     [switch]$EnableUpdateInstall,
     [switch]$EnableSignedDecision
 )
 $ErrorActionPreference='Stop'
+function Resolve-CleanCandidateSource {
+    $root = & git -C $PSScriptRoot rev-parse --show-toplevel
+    if ($LASTEXITCODE -ne 0 -or !$root -or (Resolve-Path -LiteralPath $root).Path -ne $PSScriptRoot) {
+        throw 'Use a dedicated Git checkout of the candidate source.'
+    }
+    $sha = & git -C $PSScriptRoot rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $sha -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Cannot resolve candidate HEAD.' }
+    $changes = & git --no-optional-locks -C $PSScriptRoot status --porcelain=v1 --untracked-files=no
+    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Candidate checkout contains tracked changes.' }
+    return $sha
+}
+if ($HostedSourceFixture) {
+    if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or -not $SourceCommit -or $Origin -cne 'https://127.0.0.1:1') {
+        throw 'Archive fixtures are restricted to the disposable hosted fixture.'
+    }
+    $actualSource=$SourceCommit
+    $sourceKind='HOSTED_MUTABLE_FIXTURE'
+} else {
+    $actualSource=Resolve-CleanCandidateSource
+    if ($SourceCommit -and $actualSource -cne $SourceCommit) { throw 'Requested SourceCommit differs from checkout HEAD.' }
+    $sourceKind='TRACKED_CHECKOUT'
+}
 $uri=$null
 if (-not [Uri]::TryCreate($Origin,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -cne 'https' -or
     $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/' -or
@@ -145,9 +168,9 @@ internal static class CandidateTrust {
     if ($updateStamp) { Remove-Item -LiteralPath $updateStamp -Force }
     Remove-Item -LiteralPath $trust,$coreCopy -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($exe+'.config')
-    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='0ddc002026dc411f44924fa60a410fdfb2059240';sdkSha256=$SdkSha256;coreSha256=$coreHash;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
+    if (!$HostedSourceFixture -and (Resolve-CleanCandidateSource) -cne $actualSource) { throw 'Candidate checkout changed during the build.' }
+    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sourceCommit=$actualSource;sourceKind=$sourceKind;sdkSourceVerified=$false;sdkExpectedSource='0ddc002026dc411f44924fa60a410fdfb2059240';sdkSha256=$SdkSha256;coreSha256=$coreHash;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
-    if ($SourceCommit) { $manifest.sourceCommit=$SourceCommit }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }

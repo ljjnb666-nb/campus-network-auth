@@ -21,6 +21,11 @@ namespace Chezhi.Licensing
         internal OfflineClockException():base("Windows time moved backwards."){}
     }
 
+    internal sealed class OfflineStoreBusyException : IOException
+    {
+        internal OfflineStoreBusyException():base("Offline authorization store busy."){}
+    }
+
     // A single DPAPI value and a cross-process lease keep nonce consumption and grant storage
     // together. Restoring an entire old Windows user profile is outside this local boundary.
     internal sealed class OfflineLicenseStore
@@ -43,6 +48,7 @@ namespace Chezhi.Licensing
         }
         internal string FixturePath {get{return path;}}
         internal long? FixtureUnixNow;
+        internal void FixtureWhileLeaseHeld(Action action) {Lease(delegate{action();return true;});}
 #endif
         private OfflineLicenseStore(string storagePath,byte[] fingerprint,byte[] scope)
         {
@@ -81,7 +87,7 @@ namespace Chezhi.Licensing
                 {
                     try{held=m.WaitOne(milliseconds);}
                     catch(AbandonedMutexException){held=true;}
-                    if(!held)throw new IOException("Offline authorization store busy.");
+                    if(!held)throw new OfflineStoreBusyException();
                     return action();
                 }
                 finally{if(held)m.ReleaseMutex();}
@@ -538,7 +544,20 @@ namespace Chezhi.Licensing
                     RejectDenied(state);
                     if(!forDispatch&&!Zero(state.UnresolvedAttempt))
                         throw new InvalidDataException("Offline authorization has an unresolved online verification.");
-                    ObserveTime(state);
+                    try{ObserveTime(state);}
+                    catch(OfflineClockException)
+                    {
+                        if(!forDispatch)throw;
+                        // A corrected Windows clock still cannot admit the old
+                        // grant. Fence it before requesting fresh online proof.
+                        // Neither transport failure nor cancellation may clear
+                        // this checkpoint or lower the persisted time/revision.
+                        byte[] attempt=Guid.NewGuid().ToByteArray();
+                        state.UnresolvedAttempt=attempt;Write(state);
+                        verified=new RevalidationCheckpoint(Digest(entropy),Digest(state.Grant),attempt,true,state.Revision);
+                        observed=OfflineGrantState.ClockError;
+                        return null;
+                    }
                     byte[] id;LicenseMetadata claim;
                     LicenseStatus status=sdk.CheckOfflineGrantForRevalidation(
                         state.Grant,state.License,state.Consumed,state.Revision,key,digest,out id,out claim);

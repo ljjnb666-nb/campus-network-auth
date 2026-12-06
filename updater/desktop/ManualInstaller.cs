@@ -2,12 +2,14 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Security;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Xml;
 using Microsoft.Win32;
@@ -46,9 +48,10 @@ internal static class ManualInstaller
         string registered = ReadRegisteredRoot();
         if (String.IsNullOrWhiteSpace(registered)) return defaultRoot;
         registered = ValidateInstallRoot(registered, transactionRoot);
-        if (String.Equals(registered, defaultRoot, StringComparison.OrdinalIgnoreCase) || ReadInstalledVersion(registered) == null)
+        bool manifestDamaged;
+        if (String.Equals(registered, defaultRoot, StringComparison.OrdinalIgnoreCase) || ReadRepairableVersion(registered, out manifestDamaged) == null)
             return defaultRoot;
-        if (ReadInstalledVersion(defaultRoot) != null)
+        if (ReadRepairableVersion(defaultRoot, out manifestDamaged) != null)
             throw new IOException("发现两处澈知安装，请先确认要保留的安装位置。");
         return registered;
     }
@@ -85,6 +88,28 @@ internal static class ManualInstaller
         if (!Regex.IsMatch(version, @"\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z"))
             throw new InvalidDataException("当前安装的版本号无效。");
         return Version.Parse(version);
+    }
+
+    // Missing/malformed XML is recoverable only when the existing main
+    // executable already matches this package's exact version-stamped payload.
+    // A wrong product, a valid newer version, or a linked path never falls back.
+    internal static Version ReadRepairableVersion(string root, out bool damaged)
+    {
+        damaged = false;
+        try { return ReadInstalledVersion(root); }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (XmlException) { }
+
+        var current = Path.Combine(root, "current");
+        string expected;
+        if (Directory.Exists(current) && ManualInstallerBuild.ExpectedFiles.TryGetValue(MainExe, out expected) &&
+            MatchesInstalledFile(current, MainExe, expected))
+        {
+            damaged = true;
+            return Version.Parse(ManualInstallerBuild.Version);
+        }
+        throw new InvalidDataException("当前版本清单无法读取，且不能确认这是此安装包的同一版本。为防止降级或覆盖，已保留原文件；请联系售后确认原版本。");
     }
 
     private static string Value(XmlNode metadata, XmlNamespaceManager ns, string field)
@@ -167,8 +192,28 @@ internal static class ManualInstaller
         catch { lease.Dispose(); throw; }
     }
 
-    internal static void ApplySetup(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch)
+    // This conservative minimum is not a reservation: Setup may consume
+    // additional space and other processes can allocate after the check.
+    internal static bool HasMinimumSetupSpace(long setupBytes, long workerAvailable, long targetAvailable, bool sharedVolume)
     {
+        const long WorkingReserve = 128L * 1024L * 1024L;
+        if (setupBytes <= 0 || setupBytes > (Int64.MaxValue - WorkingReserve) / 3) return false;
+        return sharedVolume ? workerAvailable >= 3 * setupBytes + WorkingReserve :
+            workerAvailable >= setupBytes && targetAvailable >= 2 * setupBytes + WorkingReserve;
+    }
+
+    private static void RequireMinimumSetupSpace(string worker, string root, Stream resource)
+    {
+        long bytes = resource.CanSeek ? resource.Length - resource.Position : 0;
+        var workVolume = new DriveInfo(Path.GetPathRoot(worker));
+        var installVolume = new DriveInfo(Path.GetPathRoot(root));
+        if (!HasMinimumSetupSpace(bytes, workVolume.AvailableFreeSpace, installVolume.AvailableFreeSpace, SameVolume(worker, root)))
+            throw new IOException("安装磁盘或系统事务盘剩余空间不足，未移动原安装。请释放空间或选择空间更充足的本地磁盘。");
+    }
+
+    internal static void ApplySetup(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch, bool damagedManifest = false)
+    {
+        RequireMinimumSetupSpace(worker, root, resource);
         var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
         if (DesktopUpdateLease.HasManualRecovery(work))
             throw new IOException("已有未完成的手动安装。");
@@ -185,7 +230,8 @@ internal static class ManualInstaller
         WriteJournalFile(Path.Combine(work, DestinationFile), root + "\n" + backupId);
         var pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
         var preparation = Path.Combine(work, "preparing");
-        WriteJournalFile(preparation, installed == null ? "fresh" : installed.ToString());
+        WriteJournalFile(preparation, installed == null ? "fresh" :
+            (damagedManifest ? "damaged:" : "") + installed.ToString());
         File.Move(preparation, pending);
         try
         {
@@ -196,6 +242,12 @@ internal static class ManualInstaller
             launch(setup);
             if (ReadInstalledVersion(root) != target || !IsHealthy(root))
                 throw new IOException("安装结果未通过版本和文件校验。");
+        }
+        catch (ManualInstallerProcess.SetupStopUnconfirmedException)
+        {
+            // Preserve the journal for a subsequent recovery run; do not race
+            // late installer writes with rollback.
+            throw;
         }
         catch (Exception failure)
         {
@@ -261,14 +313,19 @@ internal static class ManualInstaller
             throw new SecurityException("恢复目标与原安装记录不一致。");
         var pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
         var marker = new FileInfo(pending);
-        if (marker.Length == 0 || marker.Length > 17)
+        if (marker.Length == 0 || marker.Length > 25)
             throw new SecurityException("手动安装恢复记录无效。");
         string saved = File.ReadAllText(pending);
+        bool damaged = saved.StartsWith("damaged:", StringComparison.Ordinal);
+        if (damaged) saved = saved.Substring("damaged:".Length);
         Version installed = null;
         if (saved != "fresh" &&
             (!Regex.IsMatch(saved, @"\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z") ||
              !Version.TryParse(saved, out installed)))
             throw new SecurityException("手动安装恢复版本无效。");
+
+        if (damaged && installed == null)
+            throw new SecurityException("手动修复记录缺少原版本。");
 
         // Do not move any installation files until the previous Setup image is no longer in use.
         var image = Path.Combine(work, "VelopackSetup.exe");
@@ -281,12 +338,12 @@ internal static class ManualInstaller
             var previous = Path.Combine(backup, "previous");
             if (installed != null && !Directory.Exists(previous))
             {
-                if (ReadInstalledVersion(root) != installed)
+                if (ReadRecoveryVersion(root, damaged) != installed)
                     throw new IOException("无法确认需要恢复的旧版，保留现有文件。");
             }
             else
             {
-                if (installed != null && ReadInstalledVersion(previous) != installed)
+                if (installed != null && ReadRecoveryVersion(previous, damaged) != installed)
                     throw new IOException("旧版备份未通过版本校验。");
                 if (Directory.Exists(root))
                 {
@@ -298,6 +355,13 @@ internal static class ManualInstaller
             }
         }
         RetireJournal(worker, work);
+    }
+
+    private static Version ReadRecoveryVersion(string root, bool damaged)
+    {
+        if (!damaged) return ReadInstalledVersion(root);
+        bool ignored;
+        return ReadRepairableVersion(root, out ignored);
     }
 
     private static void RetireJournal(string worker, string work)
@@ -314,6 +378,40 @@ internal static class ManualInstaller
         try { File.Delete(Path.Combine(retired, "VelopackSetup.exe")); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+    }
+
+    private static void ShowInstallProgress(Action install)
+    {
+        Exception error = null;
+        bool finished = false;
+        using (var window = new Form
+        {
+            Text = Product, Width = 436, Height = 170, StartPosition = FormStartPosition.CenterScreen,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ControlBox = false
+        })
+        using (var tick = new System.Windows.Forms.Timer { Interval = 1000 })
+        {
+            var detail = new Label { AutoSize = false, Left = 18, Top = 18, Width = 380, Height = 46 };
+            var bar = new ProgressBar { Left = 18, Top = 83, Width = 380, Height = 18, Style = ProgressBarStyle.Marquee };
+            window.Controls.Add(detail);
+            window.Controls.Add(bar);
+            var clock = Stopwatch.StartNew();
+            Action refresh = () => detail.Text = "正在安装并校验文件，请勿关闭电脑。\r\n已用时 " +
+                clock.Elapsed.ToString(@"mm\:ss") + "；安装程序超时后会尝试恢复。";
+            tick.Tick += delegate { refresh(); };
+            window.FormClosing += delegate(object sender, FormClosingEventArgs e) {
+                if (!finished) e.Cancel = true;
+            };
+            window.Shown += async delegate {
+                refresh();
+                tick.Start();
+                try { await Task.Run(install); }
+                catch (Exception ex) { error = ex; }
+                finally { finished = true; tick.Stop(); window.Close(); }
+            };
+            Application.Run(window);
+        }
+        if (error != null) ExceptionDispatchInfo.Capture(error).Throw();
     }
 
     [STAThread]
@@ -340,9 +438,10 @@ internal static class ManualInstaller
             var registeredRoot = FindInstalledRoot(defaultRoot, transactionRoot);
             var root = registeredRoot;
             var target = Version.Parse(ManualInstallerBuild.Version);
-            var installed = ReadInstalledVersion(root);
+            bool damaged;
+            var installed = ReadRepairableVersion(root, out damaged);
             var repairing = installed == target;
-            if (!ShouldInstall(installed, target, repairing && IsHealthy(root)))
+            if (!ShouldInstall(installed, target, repairing && !damaged && IsHealthy(root)))
             {
                 MessageBox.Show("已安装 " + target + "，无需重复安装。", Product);
                 return 0;
@@ -364,6 +463,8 @@ internal static class ManualInstaller
                 repairing ? "检测到安装文件缺失或损坏。修复 " + target + "？" :
                 "从 " + installed + " 升级到 " + target + "？";
             prompt += "\n\n安装位置：" + root;
+            if (installed != null)
+                prompt += "\n旧安装副本将保留以供恢复；安装不会自动删除历史备份。";
             if (MessageBox.Show(prompt, Product, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK)
                 return 0;
             using (var identity = WindowsIdentity.GetCurrent())
@@ -375,12 +476,15 @@ internal static class ManualInstaller
                     using (LockDesktop())
                     {
                         root = ValidateInstallRoot(root, transactionRoot);
+                        bool currentDamaged;
                         if (!String.Equals(registeredRoot, FindInstalledRoot(defaultRoot, transactionRoot), StringComparison.OrdinalIgnoreCase) ||
-                            !Object.Equals(installed, ReadInstalledVersion(root)))
+                            !Object.Equals(installed, ReadRepairableVersion(root, out currentDamaged)) || currentDamaged != damaged)
                             throw new InvalidOperationException("安装状态已变化，请重新运行安装包。");
                         using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("VelopackSetup"))
-                            ApplySetup(DesktopUpdateLease.PrepareWorkerDirectory(), root, installed, target, resource,
-                                setup => RunSetup(setup, String.Equals(root, defaultRoot, StringComparison.OrdinalIgnoreCase) ? null : root));
+                            ShowInstallProgress(() =>
+                                ApplySetup(DesktopUpdateLease.PrepareWorkerDirectory(), root, installed, target, resource,
+                                    setup => RunSetup(setup, String.Equals(root, defaultRoot, StringComparison.OrdinalIgnoreCase) ? null : root),
+                                    damaged));
                     }
                 }
             }

@@ -1629,6 +1629,7 @@ internal static class Program
                 finally { File.Delete(offlineMode); }
                 // Preserve the same window and its native transport backoff.
                 await Task.Delay(5100);
+                await reopened.CheckSavedStartupAutomaticRecoveryForTest();
                 await reopened.CheckSavedStartupAuthorizationForTest();
             }
         }
@@ -2403,28 +2404,8 @@ internal static class Program
                 // Expiry must not wait behind a slow WMI/SCM observation.
                 ExpireNetworkEvidence(evidenceClock.ElapsedMilliseconds);
 #if CHEZHI_LICENSED
-                // An authoritative denial uses the existing graceful core
-                // stop flow. Transport failure alone never stops a session.
-                if (!isSelfTest && !licenseManagementPending && !serviceBusy && !connectCheckPending &&
-                    !stopping && !exitRequested && !powerSuspended)
-                {
-                    int licenseEpoch = taskGeneration;
-                    Process licenseProcess = running;
-                    bool activeSession = activeTask != null && licenseProcess != null &&
-                        !Object.ReferenceEquals(licenseProcess, completedProcess);
-                    bool attempted = await licenseGate.RenewIfDueAsync(activeSession || !authorizationLocked);
-                    if (IsDisposed || Disposing || resourcesDisposed) return;
-                    if (licenseEpoch == taskGeneration && Object.ReferenceEquals(running, licenseProcess) &&
-                        !licenseGate.Allowed && !stopping && (!activeSession || !userStopped) &&
-                        !exitRequested && !serviceBusy && !connectCheckPending)
-                    {
-                        if (!authorizationLocked && licenseGate.RequiresReactivation)
-                            await HandleAuthorizationRejectionAsync();
-                        else if (attempted)
-                            SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), ToneWarn);
-                    }
-                    if (IsDisposed || Disposing || resourcesDisposed) return;
-                }
+                if (!isSelfTest) await RecheckLicenseEvidenceAsync();
+                if (IsDisposed || Disposing || resourcesDisposed) return;
 #endif
                 if (pendingServiceChild != null) await PollTimedOutServiceAsync();
                 else if (!isSelfTest && !serviceBusy && !connectCheckPending && !retryTimer.Enabled && activeTask == null)
@@ -3553,6 +3534,16 @@ internal static class Program
             Console.WriteLine("PASS failed automatic lease stayed blocked until explicit independent online verification");
         }
 
+        internal async Task CheckSavedStartupAutomaticRecoveryForTest()
+        {
+            licenseGate.FixtureSavedRecoveryDue();
+            await RecheckLicenseEvidenceAsync();
+            RequireFixture(!authorizationLocked && licenseGate.Allowed && running == null && corePath == null &&
+                connect.Text == "立即连接" && licenseGate.FixtureDialogCount == 0,
+                "timer did not restore the verified window without dialog or automatic connection");
+            Console.WriteLine("PASS saved-card startup window recovered when the endpoint returned without an interface change");
+        }
+
         internal async Task CheckSavedStartupWithoutNetworkForTest()
         {
             licenseGate.FixtureCancel = true;
@@ -4281,6 +4272,43 @@ internal static class Program
                 !licenseGate.Busy;
         }
 
+        private async Task RecheckLicenseEvidenceAsync()
+        {
+            if (licenseManagementPending || serviceBusy || connectCheckPending || stopping ||
+                exitRequested || powerSuspended) return;
+            int licenseEpoch = taskGeneration;
+            Process licenseProcess = running;
+            bool activeSession = activeTask != null && licenseProcess != null &&
+                !Object.ReferenceEquals(licenseProcess, completedProcess);
+            bool attempted = await licenseGate.RenewIfDueAsync(activeSession || !authorizationLocked);
+            if (IsDisposed || Disposing || resourcesDisposed || licenseEpoch != taskGeneration ||
+                !Object.ReferenceEquals(running, licenseProcess) || licenseManagementPending || stopping ||
+                (activeSession && userStopped) || exitRequested || powerSuspended || serviceBusy || connectCheckPending) return;
+
+            if (licenseGate.Allowed)
+            {
+                if (attempted && authorizationLocked)
+                {
+                    // Unlock only after the gate has published fresh verified proof;
+                    // do not reconnect automatically or restore a hidden window.
+                    authorizationLocked = false;
+                    Text = "澈知科技 - 校园网连接";
+                    RefreshOperationPermissions();
+                    SetStatus(licenseGate.Message, ToneOk);
+                }
+                return;
+            }
+            // An authoritative denial uses the graceful core stop flow.
+            // Transport failure alone never stops a session.
+            if (!authorizationLocked && licenseGate.RequiresReactivation)
+                await HandleAuthorizationRejectionAsync();
+            else if (attempted)
+            {
+                RefreshOperationPermissions();
+                SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), ToneWarn);
+            }
+        }
+
         // Own the presentation and management slot until the existing
         // verifier completes. No parallel activation or fresh network start.
         private async Task HandleAuthorizationRejectionAsync()
@@ -4324,7 +4352,11 @@ internal static class Program
                         authorized = await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false);
                     }
                 }
-                if (!authorized && checkSaved && licenseGate.CanRecheckExistingCard) return false;
+                if (!authorized && checkSaved && licenseGate.CanRecheckExistingCard)
+                {
+                    licenseGate.ArmSavedCardStartupRecovery();
+                    return false;
+                }
                 if (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     authorized = await licenseGate.VerifyAsync(this, true, true);
                 if (!authorized && !isSelfTest && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
@@ -5008,6 +5040,9 @@ internal static class Program
                 Version v = Assembly.GetExecutingAssembly().GetName().Version;
                 sb.AppendLine("程序版本: " + (v == null ? "?" : v.ToString()));
                 sb.AppendLine("认证状态: " + state.Auth + "  核心进程: " + state.Core + "  网络: " + state.Network + "  服务: " + state.Service + "  切换: " + state.Handoff);
+#if CHEZHI_LICENSED
+                sb.AppendLine(licenseGate.DiagnosticSummary);
+#endif
                 sb.AppendLine("自动恢复: 重试 " + autoRetryCount + "/2, 用户已停止=" + userStopped + ", 本轮曾见网络=" + runSawProgress);
                 sb.AppendLine();
                 sb.AppendLine("== 非法状态迁移记录（应恒为空） ==");
