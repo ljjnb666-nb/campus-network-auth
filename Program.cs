@@ -729,7 +729,7 @@ internal static class Program
                 return prepare ? 0 : 26;
             }
             string verifiedPath = ServiceExePath();
-            bool identityOk = verifiedPath != null && ServiceIdentity.VerifyExpectedService(verifiedPath);
+            bool identityOk = verifiedPath != null && VerifyServiceMutationIdentity(verifiedPath, prepare);
             int clients = ClientCount();
             bool directIdle = DirectAdaptersIdle();
             using (var service = new ServiceController(ServiceName))
@@ -744,7 +744,7 @@ internal static class Program
 #endif
                 // Narrow the external race window without claiming atomic SCM identity binding.
                 if (!String.Equals(verifiedPath, ServiceExePath(), StringComparison.OrdinalIgnoreCase) ||
-                    !ServiceIdentity.VerifyExpectedService(verifiedPath)) return 21;
+                    !VerifyServiceMutationIdentity(verifiedPath, prepare)) return 21;
                 if (ClientCount() != 0) return 22;
                 if (!DirectAdaptersIdle()) return 23;
                 service.Refresh();
@@ -773,6 +773,14 @@ internal static class Program
         catch (System.ServiceProcess.TimeoutException) { return 31; }
         catch (Win32Exception error) { return error.NativeErrorCode == 5 ? 32 : 25; }
         catch { return 25; }
+    }
+
+    private static bool VerifyServiceMutationIdentity(string servicePath, bool prepare)
+    {
+#if CHEZHI_LICENSED
+        if (prepare) return ServiceIdentity.VerifyExpectedServiceForStop(servicePath);
+#endif
+        return ServiceIdentity.VerifyExpectedService(servicePath);
     }
 
 #if CHEZHI_LICENSED
@@ -1186,9 +1194,21 @@ internal static class Program
             && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x800B010A)) == "signature_chain_untrusted"
             && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x80096010)) == "signature_digest_mismatch"
             && ServiceIdentity.DescribeTrustFailure(null) == "signature_unavailable"
+            && ReviewedServiceStopInvariants()
             && !ServiceIdentity.IsKnownPublisher("fake telecom", "CN=fake telecom");
         Console.WriteLine(ok ? "LOGIC_PASS" : "LOGIC_FAIL");
         return ok ? 0 : 1;
+    }
+
+    private static bool ReviewedServiceStopInvariants()
+    {
+        const string reviewed = "23B08C4C0CF6BEC198A6DF5C6CF86754BD64260207685F9595B42415B843F97F";
+        const int certificateTime = unchecked((int)0x800B0101);
+        return ServiceIdentity.IsReviewedLegacyStopDigest(certificateTime, reviewed) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(certificateTime, new string('0', 64)) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(unchecked((int)0x80096010), reviewed) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(unchecked((int)0x800B0109), reviewed) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(null, reviewed);
     }
 
     // 状态机不变量（7.2）：合法迁移被接受、非法迁移被拒绝；操作结果不改变连接状态；
