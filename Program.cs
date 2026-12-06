@@ -4145,7 +4145,10 @@ internal static class Program
                     authorized = await licenseGate.VerifyAsync(this, false);
                     if (!authorized && licenseGate.CanRetrySavedVerification &&
                         !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
+                    {
+                        licenseGate.DeferFailedAutomaticLease();
                         authorized = await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false);
+                    }
                 }
                 if (!authorized && checkSaved && licenseGate.CanRecheckExistingCard) return false;
                 if (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
