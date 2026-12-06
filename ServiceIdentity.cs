@@ -72,7 +72,12 @@ internal static class ServiceIdentity
     /// <summary>验证文件具有有效的 Authenticode 签名（不吊销检查：离线/内网环境可用）。</summary>
     internal static bool HasValidSignature(string filePath)
     {
-        if (!NativeLayoutIsValid() || String.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return false;
+        return VerifyAuthenticode(filePath) == 0;
+    }
+
+    private static int? VerifyAuthenticode(string filePath)
+    {
+        if (!NativeLayoutIsValid() || String.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return null;
         var fileInfo = new WINTRUST_FILE_INFO
         {
             cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_FILE_INFO)),
@@ -94,9 +99,9 @@ internal static class ServiceIdentity
         {
             Marshal.StructureToPtr(fileInfo, data.pFile, false);
             marshalled = true;
-            return WinVerifyTrust(new IntPtr(-1), ref action, ref data) == 0;
+            return WinVerifyTrust(new IntPtr(-1), ref action, ref data);
         }
-        catch { return false; }
+        catch { return null; }
         finally
         {
             if (marshalled)
@@ -148,11 +153,25 @@ internal static class ServiceIdentity
             using (var cert = new System.Security.Cryptography.X509Certificates.X509Certificate2(raw))
             {
                 string name = cert.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, false);
-                if (!HasValidSignature(exePath)) return "signature_untrusted";
+                int? result = VerifyAuthenticode(exePath);
+                if (result != 0) return DescribeTrustFailure(result);
                 return IsKnownPublisher(name, cert.Subject) ? "verified" : "publisher_not_allowlisted";
             }
         }
         catch { return "signature_unavailable"; }
+    }
+
+    internal static string DescribeTrustFailure(int? result)
+    {
+        switch (result)
+        {
+            case unchecked((int)0x800B0101): return "signature_certificate_time_invalid";
+            case unchecked((int)0x800B0109):
+            case unchecked((int)0x800B010A): return "signature_chain_untrusted";
+            case unchecked((int)0x80096010): return "signature_digest_mismatch";
+            case null: return "signature_unavailable";
+            default: return "signature_untrusted";
+        }
     }
 
     internal static string Describe(string exePath)

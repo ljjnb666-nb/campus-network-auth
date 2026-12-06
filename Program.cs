@@ -1182,6 +1182,10 @@ internal static class Program
             && ValidateAuthInput("a", "b", 0) != null
             && ValidateAuthInput("a", "b\0", 1) != null
             && OperationPermissionInvariants() && ServiceGateInvariants() && CleanupScopeInvariants() && ServicePathInvariants() && HandoffInvariants() && StateMachineInvariants() && CoreEventInvariants() && ServiceJournal.SelfTest() && BootSequenceInvariants() && ServiceIdentity.NativeLayoutIsValid() && ServiceIdentity.IsKnownPublisher("中数通信息有限公司", "")
+            && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x800B0101)) == "signature_certificate_time_invalid"
+            && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x800B010A)) == "signature_chain_untrusted"
+            && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x80096010)) == "signature_digest_mismatch"
+            && ServiceIdentity.DescribeTrustFailure(null) == "signature_unavailable"
             && !ServiceIdentity.IsKnownPublisher("fake telecom", "CN=fake telecom");
         Console.WriteLine(ok ? "LOGIC_PASS" : "LOGIC_FAIL");
         return ok ? 0 : 1;
@@ -5396,6 +5400,9 @@ internal static class Program
                 case "unquoted_service_path": return "服务路径含空格但未加引号，存在启动歧义；请使用官方安装程序修复";
                 case "file_missing": return "文件不存在";
                 case "signature_untrusted": return "签名信任验证失败";
+                case "signature_certificate_time_invalid": return "天翼签名证书或时间戳不在有效期内（0x800B0101），请核对系统时间并向校园网运营方获取有效签名版本";
+                case "signature_chain_untrusted": return "Windows 无法建立受信任的天翼签名证书链";
+                case "signature_digest_mismatch": return "天翼文件内容与数字签名不匹配";
                 case "publisher_not_allowlisted": return "发布者尚未确认";
                 case "signature_unavailable": return "无法读取数字签名";
                 default: return "身份检查异常";
