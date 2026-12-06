@@ -505,9 +505,53 @@ internal static class DesktopLicenseOnlineSmoke
                 Console.WriteLine("PASS transport-only completion during network change settles its fresh offline checkpoint");
                 using(var gate=new DesktopLicenseGate(id))
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"offline software admission failed");
+                using(var fixtureRecord=Registry.CurrentUser.OpenSubKey(store.FixturePath,true))
+                {
+                    // Restore the unmodified disposable fixture for the
+                    // later denial, TLS and higher-revision scenarios.
+                    var original=(byte[])fixtureRecord.GetValue("State");
+                    try
+                    {
+                        store.FixtureUnixNow=DateTimeOffset.UtcNow.ToUnixTimeSeconds()+600;
+                        Check(store.VerifyStored(sdk,key).Revision==7,"could not persist fixture high-water mark");
+                        store.FixtureUnixNow=null;
+                        using(var gate=new DesktopLicenseGate(id))
+                            Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed,
+                                "corrected clock admitted offline without trusted online proof");
+                        File.Delete(mode);
+                        using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
+                            Check(await gate.VerifyAsync(owner,false)&&gate.Allowed&&gate.Message.Contains("L04"),
+                                "corrected clock could not obtain online-only authorization");
+                        bool offlineBlocked=false;
+                        try{store.VerifyStored(sdk,key);}
+                        catch(OfflineClockException){offlineBlocked=true;}
+                        Check(offlineBlocked,"online-only authorization lowered the offline clock floor");
+                    }
+                    finally
+                    {
+                        store.FixtureUnixNow=null;
+                        fixtureRecord.SetValue("State",original,RegistryValueKind.Binary);
+                        File.WriteAllText(mode,"unavailable");
+                    }
+                }
+                Console.WriteLine("PASS corrected system time admits only fresh online proof without resetting the offline clock floor");
                 using(var gate=new DesktopLicenseGate(id))
                 {
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"reopened offline admission failed");
+                    using(var held=new System.Threading.ManualResetEventSlim())
+                    using(var release=new System.Threading.ManualResetEventSlim())
+                    {
+                        var holder=Task.Run(delegate{store.FixtureWhileLeaseHeld(delegate{
+                            held.Set();release.Wait(TimeSpan.FromSeconds(10));
+                        });});
+                        try
+                        {
+                            Check(held.Wait(TimeSpan.FromSeconds(5))&&!gate.Allowed,
+                                "busy offline store granted admission without rechecking the state");
+                        }
+                        finally{release.Set();holder.GetAwaiter().GetResult();}
+                        Check(gate.Allowed,"transient lock ownership discarded a valid offline candidate");
+                    }
                     byte[] trustedCA=CandidateTrust.CA;
                     try
                     {
@@ -567,6 +611,7 @@ internal static class DesktopLicenseOnlineSmoke
                 File.WriteAllText(mode,"unavailable");
                 using(var gate=new DesktopLicenseGate(id))
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"newer grant did not recover offline admission");
+
             }
             finally
             {

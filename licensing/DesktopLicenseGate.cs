@@ -37,6 +37,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal Action FixtureAfterDispatch;
     internal int FixtureUntrustedResponses;
     internal bool FixtureAutomaticLease,FixtureSignedDecision;
+    internal void FixtureSavedRecoveryDue(){renewal.FixtureMakeDue(clock.ElapsedMilliseconds);}
     internal void FixtureLeaseRetryDue(){automaticRetryAt=0;}
     internal DesktopLicenseGate(Guid id)
     {
@@ -93,6 +94,11 @@ internal sealed class DesktopLicenseGate : IDisposable
             }
         }
     }
+    internal void ArmSavedCardStartupRecovery()
+    {
+        if(!closed&&!busy&&activated&&coordinator!=null)
+            renewal.ArmStartupRecovery(coordinator.Phase);
+    }
     private bool OnlineAllowed {get{return !closed&&coordinator!=null&&coordinator.CanStartProtectedOperation;}}
     private DesktopAuthorizationAccess Access
     {
@@ -127,6 +133,12 @@ internal sealed class DesktopLicenseGate : IDisposable
                 admission.LastUtc=now;
                 return true;
             }
+        }
+        catch(OfflineStoreBusyException)
+        {
+            // Fail closed for this operation without throwing away a
+            // candidate just because another process briefly holds the lock.
+            return false;
         }
         catch(Exception) { }
         offlineAdmission=null;
@@ -356,7 +368,11 @@ internal sealed class DesktopLicenseGate : IDisposable
         bool outcomeHandled=false;
         LicenseMetadata display=null;
         bool signedDecision=SignedDecisionEnabled;
-        bool refreshLease=allowAutomaticLease&&AutomaticLeaseEnabled&&offline!=null&&clock.ElapsedMilliseconds>=automaticRetryAt;
+        bool clockRecovery=offline!=null&&offline.State==OfflineGrantState.ClockError;
+        // Obtain fresh online authorization, but never attempt to replace the
+        // old offline grant while its persisted clock protection blocks it.
+        bool refreshLease=allowAutomaticLease&&AutomaticLeaseEnabled&&offline!=null&&!clockRecovery&&
+            clock.ElapsedMilliseconds>=automaticRetryAt;
         bool leaseSecurityError=false,leaseLocalCommitFailed=false;
         LicenseCoordinator.VerifiedOnlineFollowup followup=delegate(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,LicenseMetadata initial,
             out LicenseMetadata result,out NativeLicenseClient.DenialReason reason,out ulong denialRevision){
@@ -478,7 +494,9 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(ok&&OnlineAllowed)verifiedOnlineDisplay=display;
         activated=true;localMessage=null;
         await SaveAfterSuccessAsync(epoch);
-        if(!closed&&epoch==generation&&ok&&localMessage==null&&offline!=null&&offline.Claims==null&&
+        if(!closed&&epoch==generation&&ok&&localMessage==null&&clockRecovery)
+            localMessage="在线授权已验证。Windows 时间与本机记录不一致，目前仅可在线使用；请同步系统时间，若仍无法离线使用请联系售后。（L04）";
+        else if(!closed&&epoch==generation&&ok&&localMessage==null&&offline!=null&&offline.Claims==null&&
             clock.ElapsedMilliseconds<automaticRetryAt)
             localMessage="在线授权已验证，暂未取得离线授权。断开当前互联网连接前，请先检查已保存的离线授权。";
         return !closed&&epoch==generation&&Allowed;
@@ -672,6 +690,9 @@ internal sealed class DesktopLicenseGate : IDisposable
                     MessageBox.Show(owner,"申请文件已存在，请使用新的文件名。原文件未覆盖。","导出离线授权申请",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return false;
                 }
+                if(MessageBox.Show(owner,"新申请会替换之前尚未完成的申请，旧申请对应的授权文件可能无法再导入。若正在等待客服回复，请取消并继续等待。要导出新申请吗？",
+                    "导出离线授权申请",MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.Yes||
+                    closed||epoch!=generation)return false;
                 var select=MessageBox.Show(owner,"已有设备身份（曾成功激活或导出申请）请选择「否」。仅从未登记过此设备才选择「是」。",
                     "导出离线授权申请",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2);
                 if(select==DialogResult.Cancel||closed||epoch!=generation)return false;
@@ -857,6 +878,21 @@ internal sealed class DesktopLicenseGate : IDisposable
             }
         }
     }
+    internal string DiagnosticSummary
+    {
+        get
+        {
+            // Explicit allowlist: no receipt, path, identifier, card digest,
+            // dynamic error text or configuration enters the export.
+            var phase=coordinator==null?"NoCardContext":coordinator.Phase.ToString();
+            string code="无";
+            var details=localMessage??"";
+            foreach(string candidate in new[]{"L04","L13","L14"})
+                if(details.Contains("（"+candidate+"）")){code=candidate;break;}
+            return "软件授权: "+phase+"；核验中="+busy+"；当前提示码="+code;
+        }
+    }
+
     private static string OfflineStatusMessage(OfflineGrantState state)
     {
         switch(state)

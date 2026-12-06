@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory, ParameterSetName='Upgrade')][string]$PreviousPackageManifest,
     [Parameter(Mandatory, ParameterSetName='Initial')][switch]$InitialInstall,
+    [switch]$HostedSourceFixture,
     [switch]$IncludeManualInstaller
 )
 $ErrorActionPreference = 'Stop'
@@ -34,10 +35,27 @@ if ($manifest.status -cne 'NON_RELEASE_CANDIDATE' -or $manifest.updateInstall -i
     $manifest.sourceCommit -cnotmatch '\A[0-9a-f]{40}\z') {
     throw 'Expected an installation-enabled licensed candidate built with Velopack 1.2.161.'
 }
+if ($HostedSourceFixture) {
+    if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $manifest.sourceKind -cne 'HOSTED_MUTABLE_FIXTURE' -or $manifest.origin -cne 'https://127.0.0.1:1') {
+        throw 'Expected a hosted archive fixture.'
+    }
+} else {
+    $checkout = & git -C $PSScriptRoot rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $manifest.sourceKind -cne 'TRACKED_CHECKOUT' -or $manifest.sourceCommit -cne $checkout) {
+        throw 'Use the same tracked checkout used to build the candidate.'
+    }
+    $changes = & git --no-optional-locks -C $PSScriptRoot status --porcelain=v1 --untracked-files=no
+    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Packaging checkout contains tracked changes.' }
+}
 $previousRecord = $null
 if ($PSCmdlet.ParameterSetName -eq 'Upgrade') {
     $previousFile = Get-Item -LiteralPath $PreviousPackageManifest
     $previous = Get-Content -LiteralPath $previousFile.FullName -Raw | ConvertFrom-Json
+    if ((!$HostedSourceFixture -and $previous.classification -ceq 'UNSIGNED_TEST_FIXTURE') -or
+        ($HostedSourceFixture -and $previous.classification -cne 'UNSIGNED_TEST_FIXTURE')) {
+        throw 'Hosted fixture baselines must not be mixed with ordinary candidates.'
+    }
     if ($previous.product -cne $product -or $previous.mainExe -cne $main -or $previous.runtime -cne 'win-x64' -or
         $previous.version -notmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z') {
         throw 'Invalid previous Windows package identity.'
@@ -72,6 +90,9 @@ $vpkDigest = '2b56ce117f803fc70c103cb423bd040e395e40370f6ff6e10818e9ff9c26a323'
 $vpk = Get-VerifiedFile $VpkArchive $vpkDigest
 $destination = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $destination) { throw 'Output directory must not already exist.' }
+$parent = Split-Path -Parent $destination
+$targetStage = $null
+$null = [IO.Directory]::CreateDirectory($parent)
 $temp = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('chezhi-pack-' + [Guid]::NewGuid().ToString('N')))).FullName
 try {
     $stage = (New-Item -ItemType Directory -Path (Join-Path $temp 'app')).FullName
@@ -138,16 +159,23 @@ $($expectedFiles -join [Environment]::NewLine)
             (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')
         if ($LASTEXITCODE -ne 0) { throw 'Guarded manual installer build failed.' }
     }
-    $null = New-Item -ItemType Directory -Path $destination
-    foreach ($file in @($setups[0], $packages[0])) {
-        [IO.File]::Copy($file.FullName, (Join-Path $destination $file.Name))
+    # Build the complete output beside the destination. Directory.Move is
+    # same-volume and refuses to replace an existing destination.
+    $targetStage = (New-Item -ItemType Directory -Path (Join-Path $parent ('.chezhi-pack-' + [Guid]::NewGuid().ToString('N')))).FullName
+    $publishFiles = @($setups[0].FullName, $packages[0].FullName)
+    if ($manual) { $publishFiles += $manual }
+    foreach ($file in $publishFiles) {
+        $copy = Join-Path $targetStage ([IO.Path]::GetFileName($file))
+        [IO.File]::Copy($file, $copy)
+        $null = Get-VerifiedFile $copy (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
     }
-    if ($manual) { [IO.File]::Copy($manual, (Join-Path $destination 'CheZhiCampus-Manual-Setup.exe')) }
     $record = [ordered]@{
-        classification = 'UNSIGNED_CANDIDATE'
+        classification = $(if ($HostedSourceFixture) { 'UNSIGNED_TEST_FIXTURE' } else { 'UNSIGNED_CANDIDATE' })
         product = $product
         version = $version
         sourceCommit = $manifest.sourceCommit
+        sourceKind = $manifest.sourceKind
+        sdkSourceVerified = $false
         previousPackage = $previousRecord
         runtime = 'win-x64'
         mainExe = $main
@@ -157,13 +185,16 @@ $($expectedFiles -join [Environment]::NewLine)
             packagedFileSha256 = $files
         }
         installedFileSha256 = $packagedFiles
-        files = @(Get-ChildItem -LiteralPath $destination -File | ForEach-Object {
+        files = @(Get-ChildItem -LiteralPath $targetStage -File | ForEach-Object {
             [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
         })
     }
-    $record | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $destination 'package-manifest.json') -Encoding utf8
+    $record | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $targetStage 'package-manifest.json') -Encoding utf8
+    [IO.Directory]::Move($targetStage, $destination)
+    $targetStage = $null
     Write-Output $destination
 } finally {
+    if ($targetStage -and (Test-Path -LiteralPath $targetStage)) { Remove-Item -LiteralPath $targetStage -Recurse -ErrorAction Continue }
     $resolved = (Resolve-Path -LiteralPath $temp).Path
     if ((Split-Path -Parent $resolved).TrimEnd('\') -eq ([IO.Path]::GetTempPath()).TrimEnd('\')) {
         Remove-Item -LiteralPath $resolved -Recurse

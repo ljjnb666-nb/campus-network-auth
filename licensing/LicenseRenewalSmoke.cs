@@ -140,6 +140,7 @@ internal static class LicenseRenewalSmoke
         schedule.Record(AuthorizationPhase.Authorized,1000);schedule.Reset();
         Check(!schedule.Due(Int64.MaxValue),"reset");
         CheckIdleRevalidation();
+        CheckSavedCardStartupRecovery();
         CheckDesktopAuthorizationPolicy();
         Console.WriteLine("PASS renewal schedule: bounded intervals, backoff, terminal states and reset");
         return 0;
@@ -179,6 +180,32 @@ internal static class LicenseRenewalSmoke
         Check(DesktopAuthorizationPolicy.ShouldRefreshLease(online,new LicenseMetadata(7,now-604800,now,0),now),
             "expired lease not refreshed");
         Console.WriteLine("PASS desktop lifecycle policy and independent seven-day lease refresh policy");
+    }
+
+    private static void CheckSavedCardStartupRecovery()
+    {
+        var schedule=new LicenseRenewalSchedule();
+        schedule.Record(AuthorizationPhase.NetworkUnavailable,0);
+        schedule.ArmStartupRecovery(AuthorizationPhase.NetworkUnavailable);
+        Check(!schedule.Due(59999,false),"startup recovery ignored backoff");
+        for(long now=60000;now<=180000;now+=60000)
+        {
+            Check(schedule.Due(now,false),"startup outage did not receive its bounded recheck");
+            schedule.Record(AuthorizationPhase.RetryLater,now);
+        }
+        Check(!schedule.Due(240000,false),"startup recovery rechecked indefinitely");
+        foreach(var terminal in new[]{AuthorizationPhase.Denied,AuthorizationPhase.SecurityError,AuthorizationPhase.LocalError})
+        {
+            schedule.Record(terminal,250000);
+            schedule.ArmStartupRecovery(terminal);
+            Check(!schedule.Due(Int64.MaxValue,false),"terminal result received a startup recheck");
+        }
+        schedule.Record(AuthorizationPhase.RetryLater,300000);
+        schedule.ArmStartupRecovery(AuthorizationPhase.RetryLater);
+        Check(schedule.Due(360000,false),"rate-limited saved card did not receive a recheck");
+        schedule.Record(AuthorizationPhase.Authorized,360000);
+        Check(!schedule.Due(480000,false),"successful startup recovery retained idle retry budget");
+        Console.WriteLine("PASS saved-card startup recovery without network change, with backoff and terminal safety");
     }
 
     private static void CheckIdleRevalidation()

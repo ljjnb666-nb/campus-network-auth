@@ -58,7 +58,21 @@ internal static class ManualInstallerSmoke {
                 Require(child.WaitForExit(5000));
             }
         }
-        Console.WriteLine("PASS setup exit-code propagation and child termination after wrapper exit");
+        File.Delete(marker);
+        var elapsed = Stopwatch.StartNew();
+        Environment.SetEnvironmentVariable("CHEZHI_TEST_CHILD_MARKER", marker);
+        try {
+            bool timedOut = false;
+            try { ManualInstallerProcess.RunBounded(executable, null, 3000); }
+            catch (TimeoutException) { timedOut = true; }
+            Require(timedOut && elapsed.ElapsedMilliseconds < 10000 && File.Exists(marker));
+            try {
+                using (var child = Process.GetProcessById(Int32.Parse(File.ReadAllText(marker)))) Require(child.HasExited);
+            }
+            catch (ArgumentException) { } // The child exited and its process ID was retired.
+        }
+        finally { Environment.SetEnvironmentVariable("CHEZHI_TEST_CHILD_MARKER", null); }
+        Console.WriteLine("PASS setup exit-code propagation, bounded timeout and child termination");
     }
 
     private static void TestManualRecovery(string scratch, string oldManifest, Version oldVersion, Version target) {
@@ -165,6 +179,13 @@ internal static class ManualInstallerSmoke {
         if (args.Length == 1 && args[0] == "--test-wrapper")
             return (int)ManualInstallerProcess.Run(Assembly.GetExecutingAssembly().Location);
         TestSetupProcess(args[0]);
+        const long reserve = 128L * 1024L * 1024L;
+        Require(ManualInstaller.HasMinimumSetupSpace(10, reserve + 30, 0, true));
+        Require(!ManualInstaller.HasMinimumSetupSpace(10, reserve + 29, 0, true));
+        Require(ManualInstaller.HasMinimumSetupSpace(10, 10, reserve + 20, false));
+        Require(!ManualInstaller.HasMinimumSetupSpace(10, 9, reserve + 20, false));
+        Require(!ManualInstaller.HasMinimumSetupSpace(10, 10, reserve + 19, false));
+        Require(!ManualInstaller.HasMinimumSetupSpace(Int64.MaxValue, Int64.MaxValue, Int64.MaxValue, true));
         var root = Path.Combine(args[0], "isolated-install");
         var current = Path.Combine(root, "current");
         var previous = Version.Parse("1.0.0");
@@ -198,6 +219,21 @@ internal static class ManualInstallerSmoke {
         catch (InvalidOperationException) { }
         File.WriteAllText(manifest, good.Replace("<id>CheZhiCampus</id>", "<id>DifferentProduct</id>"));
         try { ManualInstaller.ReadInstalledVersion(root); return 4; }
+        catch (InvalidDataException) { }
+        bool damaged;
+        var main = "CheZhi-LicensedCandidate.exe";
+        ManualInstallerBuild.ExpectedFiles[main] = digest;
+        var exe = Path.Combine(current, main);
+        File.WriteAllBytes(exe, new byte[] { 97, 98, 99 });
+        File.Delete(manifest);
+        Require(ManualInstaller.ReadRepairableVersion(root, out damaged) == target && damaged);
+        File.WriteAllText(manifest, "<package>");
+        Require(ManualInstaller.ReadRepairableVersion(root, out damaged) == target && damaged);
+        File.WriteAllText(manifest, good.Replace("1.0.0", "9.0.0"));
+        Require(ManualInstaller.ReadRepairableVersion(root, out damaged) == Version.Parse("9.0.0") && !damaged);
+        File.Delete(manifest);
+        File.Delete(exe);
+        try { ManualInstaller.ReadRepairableVersion(root, out damaged); return 6; }
         catch (InvalidDataException) { }
         Console.WriteLine("PASS first install, forward upgrade, healthy repeat, same-version repair, downgrade and wrong product");
         return 0;
