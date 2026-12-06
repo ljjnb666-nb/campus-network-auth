@@ -486,6 +486,11 @@ internal static class DesktopLicenseOnlineSmoke
                         "activation dialog signed import and matching card admission");
                 }
                 Console.WriteLine("PASS activation dialog offline entry, cancel, signed export/import and matching card admission");
+                using(var serviceGate=new DesktopLicenseGate(id))
+                {
+                    Check(serviceGate.HasSavedServiceAuthorization(),"signed saved lease did not authorize service preparation");
+                    Check(!serviceGate.HasSavedServiceAuthorization(new byte[32]),"service preparation accepted a mismatched current card");
+                }
                 using(var interrupted=new DesktopLicenseGate(id))
                 {
                     interrupted.FixtureAfterDispatch=delegate{
@@ -519,8 +524,11 @@ internal static class DesktopLicenseOnlineSmoke
                     }
                     finally{CandidateTrust.CA=trustedCA;}
                     using(var pending=new DesktopLicenseGate(id))
+                    {
                         Check(!await pending.VerifyAsync(owner,false)&&!pending.Allowed&&pending.Message.Contains("L09"),
                             "transport failure hid or admitted an unresolved offline lease");
+                        Check(!pending.HasSavedServiceAuthorization(),"unresolved lease admitted service preparation");
+                    }
                     File.Delete(mode);
                     await Task.Delay(5100);
                     gate.FixtureRenewDue();
@@ -535,7 +543,10 @@ internal static class DesktopLicenseOnlineSmoke
                 }
                 File.WriteAllText(mode,"unavailable");
                 using(var gate=new DesktopLicenseGate(id))
+                {
                     Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed,"reopened gate ignored online denial");
+                    Check(!gate.HasSavedServiceAuthorization(),"denied lease admitted service preparation");
+                }
                 foreach(string rejected in new[]{firstGrant,grant})
                 {
                     bool denied=false;

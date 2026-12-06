@@ -151,6 +151,48 @@ internal sealed class DesktopLicenseGate : IDisposable
         return new NativeLicenseClient(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"chezhi_license_sdk.dll"),
             CandidateTrust.DllHash,CandidateTrust.Origin,CandidateTrust.Scope,CandidateTrust.SigningKey,CandidateTrust.CA);
     }
+
+    // The elevated process has no access to the UI authorization state. It
+    // independently checks a signed lease for this Windows user's saved card.
+    internal bool HasSavedServiceAuthorization(byte[] expectedDigest=null)
+    {
+        byte[] card=null,digest=null;
+        try
+        {
+            using(var key=Enrollment().OpenExisting())
+            {
+                byte[] fingerprint=key.Fingerprint;
+                card=CardStore().Load(fingerprint,CandidateTrust.Scope);
+                if(card==null||!LicenseCardInput.TryDigest(Encoding.ASCII.GetString(card),out digest)||
+                    (expectedDigest!=null&&!System.Linq.Enumerable.SequenceEqual(expectedDigest,digest)))return false;
+#if CHEZHI_LICENSE_UI_TEST
+                var store=OfflineLicenseStore.Fixture(fixture,fingerprint,CandidateTrust.Scope);
+#else
+                var store=new OfflineLicenseStore(fingerprint,CandidateTrust.Scope);
+#endif
+                return store.VerifyStoredForRevalidation(CreateClient(),key,digest)!=null;
+            }
+        }
+        catch(Exception){return false;}
+        finally
+        {
+            if(card!=null)Array.Clear(card,0,card.Length);
+            if(digest!=null)Array.Clear(digest,0,digest.Length);
+        }
+    }
+
+    internal async Task<bool> VerifyServiceAuthorizationAsync()
+    {
+        if(closed||!Allowed||revalidationDigest==null)return false;
+        byte[] digest=(byte[])revalidationDigest.Clone();
+        int epoch=generation;
+        try
+        {
+            bool verified=await Task.Run(()=>HasSavedServiceAuthorization(digest));
+            return verified&&!closed&&epoch==generation&&Allowed;
+        }
+        finally{Array.Clear(digest,0,digest.Length);}
+    }
     internal static void CheckStartupSdk()
     {
         // Verify the candidate SDK and ABI before granting the update receipt.
