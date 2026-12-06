@@ -261,7 +261,7 @@ internal static class ManualInstallerSmoke {
         try {
             & (Join-Path $updater 'Pack-WindowsCandidate.ps1') -CandidateDirectory $candidate -VpkArchive 'unused' `
                 -Dotnet 'unused' -DotnetSha256 ('a' * 64) -OutputDirectory (Join-Path $temp 'must-not-exist') `
-                -PreviousPackageManifest $PackagedBaseline
+                -PreviousPackageManifest $PackagedBaseline -HostedSourceFixture:($manifest.sourceKind -ceq 'HOSTED_MUTABLE_FIXTURE')
             throw 'Stale version reached packaging.'
         } catch {
             if ($_.Exception.Message -notlike '*must be newer than previous version*') { throw }
