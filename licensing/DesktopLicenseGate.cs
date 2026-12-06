@@ -12,7 +12,7 @@ using Chezhi.Licensing;
 internal sealed class DesktopLicenseGate : IDisposable
 {
     private LicenseCoordinator coordinator;
-    private bool closed,busy,activated;
+    private bool closed,busy,activated,automaticLeaseVerificationFailed;
     private int generation;
     private long automaticRetryAt;
     private string localMessage;
@@ -71,6 +71,12 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal bool RequiresReactivation {get{return Access==DesktopAuthorizationAccess.Rejected;}}
     internal bool CanRetrySavedVerification
     {get{return !closed&&!busy&&activated&&coordinator!=null&&coordinator.Phase==AuthorizationPhase.SecurityError;}}
+    internal bool DeferFailedAutomaticLease()
+    {
+        if(closed||busy||!automaticLeaseVerificationFailed)return false;
+        automaticRetryAt=clock.ElapsedMilliseconds+600000;
+        return true;
+    }
     internal bool CanRecheckExistingCard
     {
         get
@@ -148,7 +154,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private void Reset()
     {
         if(coordinator!=null){coordinator.Dispose();coordinator=null;}
-        activated=false;offlineAdmission=null;verifiedOnlineDisplay=null;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
+        activated=false;automaticLeaseVerificationFailed=false;offlineAdmission=null;verifiedOnlineDisplay=null;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
     }
     private void ClearPendingSave()
     {
@@ -262,9 +268,10 @@ internal sealed class DesktopLicenseGate : IDisposable
     // Only a fresh verified ordinary decision may trigger lease issuance.
     private LicenseStatus RefreshAutomaticLease(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,
         LicenseMetadata initial,OfflineCheck offline,Action markHandled,bool signedDecision,out LicenseMetadata result,
-        out NativeLicenseClient.DenialReason reason,out ulong denialRevision)
+        out NativeLicenseClient.DenialReason reason,out ulong denialRevision,out bool localCommitFailed)
     {
         result=initial;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;
+        localCommitFailed=false;
         if(signedDecision&&!sdk.SupportsLeaseDecision){result=null;return LicenseStatus.InternalFailure;}
         if(!sdk.SupportsAutomaticLease||!DesktopAuthorizationPolicy.ShouldRefreshLease(initial,
             offline==null?null:offline.Claims,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
@@ -299,6 +306,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 }
                 catch(Exception)
                 {
+                    localCommitFailed=true;
                     offline.Store.FinishAutomaticFailure(pending,LicenseStatus.UntrustedResponse);
                     result=null;return LicenseStatus.UntrustedResponse;
                 }
@@ -322,6 +330,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     {
         LicenseCoordinator current=coordinator;
         if(current==null)return false;
+        automaticLeaseVerificationFailed=false;
         offlineAdmission=null;verifiedOnlineDisplay=null;
         OfflineCheck offline;
         try{offline=await CaptureOfflineCheckAsync();}
@@ -342,7 +351,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         LicenseMetadata display=null;
         bool signedDecision=SignedDecisionEnabled;
         bool refreshLease=allowAutomaticLease&&AutomaticLeaseEnabled&&offline!=null&&clock.ElapsedMilliseconds>=automaticRetryAt;
-        bool leaseSecurityError=false;
+        bool leaseSecurityError=false,leaseLocalCommitFailed=false;
         LicenseCoordinator.VerifiedOnlineFollowup followup=delegate(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,LicenseMetadata initial,
             out LicenseMetadata result,out NativeLicenseClient.DenialReason reason,out ulong denialRevision){
             result=initial;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;
@@ -350,12 +359,13 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(FixtureUntrustedResponses>0)
             {
                 FixtureUntrustedResponses--;
+                leaseSecurityError=refreshLease;
                 result=null;
                 return LicenseStatus.UntrustedResponse;
             }
 #endif
             LicenseStatus status=refreshLease?RefreshAutomaticLease(sdk,key,card,initial,offline,
-                delegate{outcomeHandled=true;},signedDecision,out result,out reason,out denialRevision):LicenseStatus.Ok;
+                delegate{outcomeHandled=true;},signedDecision,out result,out reason,out denialRevision,out leaseLocalCommitFailed):LicenseStatus.Ok;
             leaseSecurityError=refreshLease&&status==LicenseStatus.UntrustedResponse;
             if(status==LicenseStatus.Ok)display=result;
             return status;
@@ -374,7 +384,12 @@ internal sealed class DesktopLicenseGate : IDisposable
         localMessage=null;
         AuthorizationPhase phase=current.Phase;
         if(phase==AuthorizationPhase.SecurityError&&leaseSecurityError)
-            localMessage="自动签发的离线授权未通过安全校验。";
+        {
+            automaticLeaseVerificationFailed=true;
+            localMessage=leaseLocalCommitFailed?
+                "离线授权已收到，本地复验或保存未完成。请保留原授权记录。（L14）":
+                "自动签发的离线授权响应未通过安全校验。（L13）";
+        }
         renewal.Record(phase,clock.ElapsedMilliseconds);
         if(offline!=null&&(!paired||offline.Claims==null)&&(phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
             localMessage=OfflineStatusMessage(offline.State);

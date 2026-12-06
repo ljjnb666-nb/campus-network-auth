@@ -3367,6 +3367,16 @@ internal static class Program
             }
             finally { licenseGate.FixtureAfterDispatch = null; }
             Console.WriteLine("PASS fresh MainWindow reused verified DPAPI card and retried once without activation dialog");
+            licenseGate.FixtureAutomaticLease = true;
+            licenseGate.FixtureUntrustedResponses = 1;
+            RequireFixture(!await licenseGate.VerifyAsync(this, false) && !licenseGate.Allowed &&
+                licenseGate.Message.Contains("L13"), "failed lease response granted access or lost its diagnostic");
+            RequireFixture(licenseGate.DeferFailedAutomaticLease() &&
+                await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false) &&
+                licenseGate.Allowed && licenseGate.Message.Contains("暂未取得离线授权") &&
+                licenseGate.FixtureDialogCount == 0,
+                "explicit retry did not obtain a new independent online result or overstated offline status");
+            Console.WriteLine("PASS failed automatic lease stayed blocked until explicit independent online verification");
         }
 
         internal async Task CheckSavedStartupWithoutNetworkForTest()
@@ -4148,10 +4158,12 @@ internal static class Program
                     while (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     {
                         var choice = MessageBox.Show(this, licenseGate.Message +
-                            "\n\n是：重新核验当前卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
+                            "\n\n是：重新在线核验当前卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
                             "软件授权未完成", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
                         if (choice == DialogResult.Cancel) break;
-                        authorized = await licenseGate.VerifyAsync(this, choice == DialogResult.No, choice == DialogResult.No);
+                        bool replace = choice == DialogResult.No;
+                        bool requestLease = replace || !licenseGate.DeferFailedAutomaticLease();
+                        authorized = await licenseGate.VerifyAsync(this, replace, replace, requestLease);
                     }
                 }
                 return authorized && licenseGate.Allowed;
