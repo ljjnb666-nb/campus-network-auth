@@ -518,6 +518,9 @@ internal static class DesktopLicenseOnlineSmoke
                         Check(!gate.Allowed,"an unresolved attempt in another gate retained cached offline admission");
                     }
                     finally{CandidateTrust.CA=trustedCA;}
+                    using(var pending=new DesktopLicenseGate(id))
+                        Check(!await pending.VerifyAsync(owner,false)&&!pending.Allowed&&pending.Message.Contains("L09"),
+                            "transport failure hid or admitted an unresolved offline lease");
                     File.Delete(mode);
                     await Task.Delay(5100);
                     gate.FixtureRenewDue();

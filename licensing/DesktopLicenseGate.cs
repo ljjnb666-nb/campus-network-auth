@@ -464,6 +464,9 @@ internal sealed class DesktopLicenseGate : IDisposable
                 {
                     if(!recorded&&outcome==LicenseStatus.Denied)
                         localMessage="授权请求被拒绝；本地授权记录已变更，未写入旧结果。";
+                    if(!recorded&&offline.Claims!=null&&offline.Checkpoint.NeedsConfirmedResult&&
+                        (outcome==LicenseStatus.Unavailable||outcome==LicenseStatus.RetryLater))
+                        localMessage="上次在线复核尚未确认。请联网重新核验当前卡密。（L09）";
                     if(recorded&&offline.Claims!=null&&(outcome==LicenseStatus.Unavailable||outcome==LicenseStatus.RetryLater))
                         offlineAdmission=offline;
                 }
