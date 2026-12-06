@@ -2181,8 +2181,7 @@ internal static class Program
             stop.Click += StopClicked;
             retryTimer.Tick += RetryTimerTick;
             remember.CheckedChanged += delegate { if (!remember.Checked && activeTask != null) rememberRevoked = true; };
-            // 系统睡眠/休眠唤醒：不自动重启认证（核心自身的心跳/退避循环会重新确认），
-            // 仅提示状态待确认；用户停止过的会话保持停止
+            // 现有核心负责恢复会话，已确认的网络故障重试等到系统唤醒后继续。
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             // 锁屏即自动遮罩密码（A19/6.2：失焦/锁屏后的密码暴露面收敛）
             SystemEvents.SessionSwitch += OnSessionSwitch;
@@ -2989,6 +2988,8 @@ internal static class Program
                 Console.WriteLine("APP_LIFECYCLE_PASS cycles=" + completed + " seed=" + seed + " ready_ack_drain=100");
                 if (!await CheckPowerCancellationForTestAsync()) return false;
                 Console.WriteLine("POWER_TRANSITION_PASS active_cycles=20 pending_connect=1 pending_service=1 idle=1");
+                if (!await CheckPowerRetryForTestAsync()) return false;
+                Console.WriteLine("POWER_RETRY_PASS paused_retry=1 suspended_failure=1 duplicate_resume=1 stop=1 unknown_failure=1");
                 if (!await CheckNetworkObservationRaceForTestAsync()) return false;
                 Console.WriteLine("NETWORK_CHANGE_PASS active_cycles=20 burst_per_cycle=32 expiry_boundaries=40 service_wait=1 stale_idle=1");
                 return true;
@@ -3051,6 +3052,57 @@ internal static class Program
             await FlushUiEventsForTest();
             return !powerSuspended && Object.ReferenceEquals(previous, running) && activeTask == null &&
                 !retryTimer.Enabled && connect.Enabled && !stop.Enabled;
+        }
+
+        private async Task<bool> CheckPowerRetryForTestAsync()
+        {
+            var task = new AuthTask("dummy-user", "dummy-pass", 1, false);
+            try
+            {
+                userStopped = false;
+                authFailureSeen = false;
+                retryEligible = true;
+                autoRetryCount = 0;
+                activeTask = task;
+                SetAuthState(ConnectionStates.AuthState.Authenticating, "", ToneInfo);
+                SetAuthState(ConnectionStates.AuthState.Failed, "", ToneWarn);
+                ScheduleAutoRetry();
+                if (!retryTimer.Enabled || autoRetryCount != 1) return false;
+
+                await ApplyPowerTransitionAsync(true);
+                if (retryTimer.Enabled || !Object.ReferenceEquals(activeTask, task) || userStopped) return false;
+                await ApplyPowerTransitionAsync(false);
+                await ApplyPowerTransitionAsync(false);
+                if (!retryTimer.Enabled || retryTimer.Interval != 10000 || autoRetryCount != 1) return false;
+                BeginStop();
+                if (activeTask != null || retryTimer.Enabled || !userStopped) return false;
+
+                userStopped = false;
+                activeTask = task;
+                SetAuthState(ConnectionStates.AuthState.Authenticating, "", ToneInfo);
+                await ApplyPowerTransitionAsync(true);
+                SetAuthState(ConnectionStates.AuthState.Failed, "", ToneWarn);
+                ScheduleAutoRetry();
+                if (retryTimer.Enabled || autoRetryCount != 2 || !Object.ReferenceEquals(activeTask, task)) return false;
+                await ApplyPowerTransitionAsync(false);
+                if (!retryTimer.Enabled || retryTimer.Interval != 40000 || autoRetryCount != 2) return false;
+                BeginStop();
+
+                userStopped = false;
+                retryEligible = false;
+                activeTask = task;
+                await ApplyPowerTransitionAsync(true);
+                ScheduleAutoRetry();
+                await ApplyPowerTransitionAsync(false);
+                return !retryTimer.Enabled && activeTask == null && autoRetryCount == 2;
+            }
+            finally
+            {
+                retryTimer.Stop(); activeTask = null; autoRetryCount = 0; retryEligible = false;
+                powerSuspended = false;
+                state.TrySetAuth(ConnectionStates.AuthState.Idle, "offline power test cleanup");
+                RefreshOperationPermissions();
+            }
         }
 
         private async Task<bool> CheckNetworkObservationRaceForTestAsync()
@@ -4538,15 +4590,25 @@ internal static class Program
 
         // Only an explicit network probe exhaustion event permits automatic recovery.
         // Unknown failures, rejected credentials and arbitrary crashes require manual action.
-        private void ScheduleAutoRetry(int exitCode)
+        private void ScheduleAutoRetry()
         {
-            if (userStopped || exitRequested || powerSuspended || stopping || activeTask == null ||
+            if (userStopped || exitRequested || stopping || activeTask == null ||
                 !retryEligible || authFailureSeen || autoRetryCount >= 2) { activeTask = null; return; }
             autoRetryCount++;
+            if (powerSuspended)
+            {
+                SetAuthState(ConnectionStates.AuthState.RetryScheduled, "系统休眠期间网络连接中断，唤醒后将自动重试。", ToneWarn);
+                return;
+            }
+            ArmAutoRetry();
+        }
+
+        private void ArmAutoRetry()
+        {
             int delay = autoRetryCount == 1 ? 10000 : 40000;
             retryTimer.Stop(); retryTimer.Interval = delay; retryTimer.Start();
             RefreshOperationPermissions();
-            SetAuthState(ConnectionStates.AuthState.RetryScheduled, "网络探测失败（退出码 " + exitCode + "），" + (delay / 1000) + " 秒后重试（第 " + autoRetryCount + "/2 次）。", ToneWarn, true);
+            SetAuthState(ConnectionStates.AuthState.RetryScheduled, "网络连接中断，" + (delay / 1000) + " 秒后自动重试（第 " + autoRetryCount + "/2 次）。", ToneWarn, true);
         }
 
         private async void RetryTimerTick(object sender, EventArgs e)
@@ -4662,7 +4724,7 @@ internal static class Program
 
         private async Task ApplyPowerTransitionAsync(bool suspended)
         {
-            if (IsDisposed || Disposing || resourcesDisposed) return;
+            if (IsDisposed || Disposing || resourcesDisposed || powerSuspended == suspended) return;
             bool checkIdleEnvironment = false;
             powerSuspended = suspended;
 #if CHEZHI_LICENSED
@@ -4681,7 +4743,17 @@ internal static class Program
                 RefreshOperationPermissions();
                 return;
             }
-            if (connectCheckPending || retryTimer.Enabled)
+            if (!connectCheckPending && activeTask != null && !userStopped && !exitRequested &&
+                state.Auth == ConnectionStates.AuthState.RetryScheduled)
+            {
+                if (suspended)
+                {
+                    retryTimer.Stop();
+                    SetStatus("系统即将休眠，唤醒后继续自动重试。", ToneWarn);
+                }
+                else ArmAutoRetry();
+            }
+            else if (connectCheckPending)
             {
                 userStopped = true; activeTask = null; retryTimer.Stop();
                 state.SetHandoff(ConnectionStates.HandoffState.None);
@@ -4918,7 +4990,7 @@ internal static class Program
             {
                 state.Failure = retryEligible ? ConnectionStates.FailureKind.Network : ConnectionStates.FailureKind.Runtime;
                 SetAuthState(ConnectionStates.AuthState.Failed, (retryEligible ? "网络探测失败" : "认证核心运行中断") + "（退出码 " + code + "），服务器会话状态未知。", ToneFail);
-                ScheduleAutoRetry(code);
+                ScheduleAutoRetry();
             }
             else
             {
