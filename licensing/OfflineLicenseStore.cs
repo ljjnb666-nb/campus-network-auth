@@ -50,6 +50,15 @@ namespace Chezhi.Licensing
         internal long? FixtureUnixNow;
         internal void FixtureWhileLeaseHeld(Action action) {Lease(delegate{action();return true;});}
 #endif
+        internal static bool MayHaveHistory(Guid fixture)
+        {
+            string location=Path;
+#if CHEZHI_LICENSE_UI_TEST
+            if(fixture==Guid.Empty)throw new ArgumentException("fixture");
+            location+=@"-Fixtures\"+fixture.ToString("N");
+#endif
+            using(RegistryKey k=Registry.CurrentUser.OpenSubKey(location))return k!=null;
+        }
         private OfflineLicenseStore(string storagePath,byte[] fingerprint,byte[] scope)
         {
             if(fingerprint==null||fingerprint.Length!=32||scope==null||scope.Length!=32)
