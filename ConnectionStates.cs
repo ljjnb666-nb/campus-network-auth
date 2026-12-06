@@ -144,7 +144,7 @@ internal sealed class ConnectionState
                     case ConnectionStates.HandoffState.WaitingForService: return "等待服务";
                     case ConnectionStates.HandoffState.PreparationRequired:
 #if CHEZHI_LICENSED
-                        return "等待天翼服务";
+                        return "天翼服务运行";
 #else
                         return "待准备";
 #endif

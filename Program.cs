@@ -372,7 +372,7 @@ internal static class Program
             case ConnectionStates.HandoffDecision.WaitForService: return "天翼服务正在切换，请等待系统完成后重试。";
             case ConnectionStates.HandoffDecision.NeedStopService:
 #if CHEZHI_LICENSED
-                return "天翼窗口已关闭，后台服务仍在运行，可能需要几分钟才会停止。澈知会自动复查。状态显示「待连接」后，再点「立即连接」。";
+                return "天翼后台服务仍在运行。本版本暂不支持停止该服务。服务停止后可点「立即连接」；如需继续上网，可点「恢复天翼」。";
 #else
                 return "天翼客户端已退出，后台服务仍运行。请授权准备连接。";
 #endif
