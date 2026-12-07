@@ -107,6 +107,7 @@ internal static class DesktopLicenseOnlineSmoke
             CheckNoIdentity(enrollment,"declined enrollment created identity");
             gate.FixtureConfirmFirst=true;
             Check(await gate.VerifyAsync(owner,true)&&gate.Allowed&&gate.FixtureDialogCount==3&&gate.FixtureConfirmationCount==2,"automatic first-use detection with consent");
+            Check(KeyExists(enrollment.FixtureSlot()),"first online activation did not use the Windows software provider");
             Check(gate.FixtureLastVerifyButtonText=="验证","online/offline-neutral activation button");
             using(WindowsDeviceKey key=enrollment.OpenExisting())fp=key.Fingerprint;
             Check(gate.Message.Contains("当前授权验证通过")&&gate.Message.Contains("卡密实际"),"verified online paid expiry not displayed");
@@ -271,6 +272,7 @@ internal static class DesktopLicenseOnlineSmoke
                 Check(await gate.ManageOfflineAsync(owner,0)&&File.ReadAllText(start).Length==468,"first offline export");
                 Check(gate.FixtureConfirmationCount==2,"first export did not detect first-use consent");
                 Guid slot=e.FixtureSlot();
+                Check(KeyExists(slot),"first offline export did not use the Windows software provider");
                 using(var key=e.OpenExisting())fp=key.Fingerprint;
                 gate.FixtureOfflinePath=again;gate.FixtureConfirmFirst=false;
                 Check(await gate.ManageOfflineAsync(owner,0)&&File.ReadAllText(again).Length==468&&

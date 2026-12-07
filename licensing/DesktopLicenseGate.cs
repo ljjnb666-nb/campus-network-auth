@@ -88,15 +88,15 @@ internal sealed class DesktopLicenseGate : IDisposable
         using(var record=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path))
             return record==null&&!HasPriorLicense();
     }
-    private WindowsDeviceKey OpenForActivation(DeviceKeyPolicy? firstUsePolicy)
+    private WindowsDeviceKey OpenForActivation(bool firstUseConfirmed)
     {
         var enrollment=Enrollment();
-        if(!firstUsePolicy.HasValue)return enrollment.OpenExisting();
+        if(!firstUseConfirmed)return enrollment.OpenExisting();
         // Consent is valid only while this remains a fresh profile. If two
         // windows race, EnrollFirst rejects the second under its own lease.
-        // Do not downgrade a chosen TPM policy by reopening on that failure.
+        // Retrying re-detects the profile; this attempt never replaces an identity.
         if(!IsFirstUse())throw new EnrollmentRecoveryRequired();
-        return enrollment.EnrollFirst(firstUsePolicy.Value);
+        return enrollment.EnrollFirst(DeviceKeyPolicy.Software);
     }
     internal bool Busy {get{return busy;}}
     // Denied is an authoritative rejection, not a network failure or a
@@ -708,9 +708,8 @@ internal sealed class DesktopLicenseGate : IDisposable
                         var sdk=CreateClient();
                         localMessage=null;
                         bool remember=dialog.Remember;
-                        DeviceKeyPolicy? policy=firstUse?(DeviceKeyPolicy?)(dialog.TpmRequired?DeviceKeyPolicy.TpmRequired:DeviceKeyPolicy.Software):null;
                         WindowsDeviceKey key;
-                        try{key=await Task.Run(delegate{return OpenForActivation(policy);});}
+                        try{key=await Task.Run(delegate{return OpenForActivation(firstUse);});}
                         catch(Exception error)
                         {
                             if(!closed&&epoch==generation)
@@ -759,7 +758,6 @@ internal sealed class DesktopLicenseGate : IDisposable
         try
         {
             string path=null;
-            DeviceKeyPolicy? firstUsePolicy=null;
             if(action==0)
             {
 #if CHEZHI_LICENSE_UI_TEST
@@ -793,15 +791,13 @@ internal sealed class DesktopLicenseGate : IDisposable
                     {
                         FixtureConfirmationCount++;
                         if(!FixtureConfirmFirst)return false;
-                        firstUsePolicy=DeviceKeyPolicy.Software;
                     }
                     else
 #endif
                     {
-                        var policy=MessageBox.Show(owner,"此 Windows 账号没有登记记录。导出会先创建本机设备身份。是否要求 TPM 硬件保护？选「是」时不可用就停止；选「否」使用 Windows 软件密钥；选「取消」不登记。",
-                            "登记本机并导出申请",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button3);
-                        if(policy==DialogResult.Cancel||closed||epoch!=generation)return false;
-                        firstUsePolicy=policy==DialogResult.Yes?DeviceKeyPolicy.TpmRequired:DeviceKeyPolicy.Software;
+                        if(MessageBox.Show(owner,"导出前会为当前 Windows 账号登记本机设备。是否继续？",
+                            "登记本机并导出申请",MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)
+                            !=DialogResult.OK||closed||epoch!=generation)return false;
                     }
                 }
             }
@@ -835,7 +831,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 stage=OfflineOperationStage.Sdk;
                 var sdk=CreateClient();
                 stage=OfflineOperationStage.Device;
-                using(var key=action==0?OpenForActivation(firstUsePolicy):Enrollment().OpenExisting())
+                using(var key=action==0?OpenForActivation(enrolling):Enrollment().OpenExisting())
                 {
                     stage=OfflineOperationStage.Store;
 #if CHEZHI_LICENSE_UI_TEST
@@ -1039,11 +1035,10 @@ internal sealed class DesktopLicenseGate : IDisposable
     private sealed class ActivationDialog : Form
     {
         private readonly TextBox card=new TextBox();
-        private readonly CheckBox tpm=new CheckBox(),remember=new CheckBox();
+        private readonly CheckBox remember=new CheckBox();
         private readonly Button offline=new Button();
         internal bool Remember {get{return remember.Checked;}}
         internal string Card {get{return card.Text.Trim();}}
-        internal bool TpmRequired {get{return tpm.Checked;}}
         internal void ClearCard(){card.Clear();}
 #if CHEZHI_LICENSE_UI_TEST
         // Test-only response to the confirmation prompt. The production
@@ -1067,8 +1062,7 @@ internal sealed class DesktopLicenseGate : IDisposable
             AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Microsoft YaHei UI",10F);
             ClientSize=new Size(490,415);MinimumSize=new Size(450,395);
             MaximizeBox=false;MinimizeBox=false;
-            var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=8};
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=7};
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1080,17 +1074,13 @@ internal sealed class DesktopLicenseGate : IDisposable
             card.UseSystemPasswordChar=true;card.MaxLength=100;card.Dock=DockStyle.Top;
             panel.Controls.Add(card,0,1);
             if(firstUse&&!identityOnly)
-            {
                 panel.Controls.Add(new Label{Text="将为当前 Windows 账号登记设备",AutoSize=true},0,2);
-                tpm.Text="要求 TPM 硬件保护（不可用时不降级）";tpm.AutoSize=true;
-                panel.Controls.Add(tpm,0,3);
-            }
             remember.Text="授权验证成功后加密保存卡密";remember.AutoSize=true;remember.Checked=!identityOnly;
-            panel.Controls.Add(remember,0,4);
+            panel.Controls.Add(remember,0,3);
             if(identityOnly)remember.Visible=false;
             panel.Controls.Add(new Label{Text=identityOnly?"仅在本机核对卡密与离线授权是否一致。不保存卡密，不进行联网验证或授予连接权限。":
                 offlineImported?"授权文件已导入。请填写购买的卡密继续验证。联网不可用时按已签发授权规则处理。":
-                (String.IsNullOrEmpty(reason)?"":reason+"\n\n")+"请输入卡密并点击「验证」。已有有效离线授权时，无需预先联网；尚未取得授权文件且无法联网时，请使用下方离线激活。程序会自动识别本机设备身份。",Dock=DockStyle.Fill,AutoSize=false},0,5);
+                (String.IsNullOrEmpty(reason)?"":reason+"\n\n")+"请输入卡密并点击「验证」。已有有效离线授权时，无需预先联网；尚未取得授权文件且无法联网时，请使用下方离线激活。程序会自动识别本机设备身份。",Dock=DockStyle.Fill,AutoSize=false},0,4);
             var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
             var ok=new Button{Text=identityOnly?"核对卡密":"验证",AutoSize=true};var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true};
             ok.Click+=delegate{
@@ -1111,10 +1101,10 @@ internal sealed class DesktopLicenseGate : IDisposable
                 }
                 DialogResult=DialogResult.OK;Close();
             };
-            actions.Controls.Add(ok);actions.Controls.Add(cancel);panel.Controls.Add(actions,0,6);
+            actions.Controls.Add(ok);actions.Controls.Add(cancel);panel.Controls.Add(actions,0,5);
             offline.Text="离线激活（无需电脑预先联网）";offline.Dock=DockStyle.Top;offline.AutoSize=true;
             offline.Click+=delegate{DialogResult=DialogResult.Retry;Close();};
-            if(!identityOnly)panel.Controls.Add(offline,0,7);
+            if(!identityOnly)panel.Controls.Add(offline,0,6);
             Controls.Add(panel);AcceptButton=ok;CancelButton=cancel;
         }
     }
