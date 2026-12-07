@@ -51,7 +51,6 @@ internal static class LicenseUpgradeProbe
                     if (seed) {
                         gate.FixtureCard = fixtureCard;
                         gate.FixtureRemember = true;
-                        gate.FixtureFirst = true;
                     }
                     if (!await gate.VerifyAsync(owner, seed) || !gate.Allowed || (!seed && gate.FixtureDialogCount != 0)) return;
                     using (var key = enrollment.OpenExisting()) {

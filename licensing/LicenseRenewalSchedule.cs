@@ -9,6 +9,9 @@ internal sealed class LicenseRenewalSchedule
     private int idleChecksRemaining;
     internal bool Due(long now,bool activeSession=true)
     {return armed && now>=due && (activeSession || idleChecksRemaining>0);}
+#if CHEZHI_LICENSE_UI_TEST
+    internal void FixtureMakeDue(long now){due=now;}
+#endif
     internal void Reset(){armed=false;due=0;invalidationDeferred=false;idleChecksRemaining=0;}
     internal void Record(AuthorizationPhase phase,long now)
     {
@@ -28,6 +31,15 @@ internal sealed class LicenseRenewalSchedule
         due=now>Int64.MaxValue-delay?Int64.MaxValue:now+delay;
         armed=true;invalidationDeferred=false;
     }
+    // Only the saved-card startup recovery path requests this bounded
+    // budget. A transient endpoint outage need not change any interface.
+    internal void ArmStartupRecovery(AuthorizationPhase phase)
+    {
+        if(armed&&idleChecksRemaining==0&&
+            (phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
+            idleChecksRemaining=3;
+    }
+
     // Invalidation requires fresh proof, not necessarily an immediate network
     // request on every interface event. Preserve any longer retry backoff,
     // but repeated notifications must not postpone a scheduled check forever.

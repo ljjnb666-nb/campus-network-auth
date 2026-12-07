@@ -33,6 +33,12 @@ namespace Chezhi.Licensing
         {if(id==Guid.Empty)throw new ArgumentException();return new LicenseCardStore(DefaultPath+@"-Fixtures\"+id.ToString("N"));}
         internal string FixturePath {get{return path;}}
 #endif
+        // Presence alone is sufficient evidence against re-enrollment.
+        // Do not read a card or delete a damaged record during detection.
+        internal bool MayHaveHistory()
+        {
+            using(RegistryKey k=Registry.CurrentUser.OpenSubKey(path))return k!=null;
+        }
         private bool Trusted(IdentityReference sid){return user.Equals(sid)||SystemSid.Equals(sid);}
         private void Verify(CommonObjectSecurity acl)
         {

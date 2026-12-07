@@ -1,0 +1,500 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Security;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using System.Xml;
+using Microsoft.Win32;
+
+internal static class ManualInstaller
+{
+    internal const string Product = "CheZhiCampus";
+    private const string MainExe = "CheZhi-LicensedCandidate.exe";
+    private const string DestinationFile = "destination.txt";
+
+    internal static string ValidateInstallRoot(string path, string transactionRoot)
+    {
+        if (String.IsNullOrWhiteSpace(path) || path.IndexOfAny(new[] {'"', '\r', '\n', '\0'}) >= 0 ||
+            !Regex.IsMatch(path, @"\A[A-Za-z]:[\\/]") || path.IndexOf(':', 2) >= 0)
+            throw new IOException("请选择本机磁盘上的安装目录。");
+        var root = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+        if (!String.Equals(Path.GetFileName(root), Product, StringComparison.OrdinalIgnoreCase) ||
+            root.StartsWith(transactionRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("安装目录必须是独立的 CheZhiCampus 文件夹。");
+        if (new DriveInfo(Path.GetPathRoot(root)).DriveType != DriveType.Fixed)
+            throw new IOException("请选择本机固定磁盘上的安装目录。");
+        for (var parent = Directory.GetParent(root); parent != null; parent = parent.Parent)
+            if (!parent.Exists || (parent.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new SecurityException("安装目录的上级必须存在，且不能是链接或接合点。");
+        return root;
+    }
+
+    private static string ReadRegisteredRoot()
+    {
+        using (var entry = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Product))
+            return entry == null ? null : entry.GetValue("InstallLocation", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+    }
+
+    private static string FindInstalledRoot(string defaultRoot, string transactionRoot)
+    {
+        string registered = ReadRegisteredRoot();
+        if (String.IsNullOrWhiteSpace(registered)) return defaultRoot;
+        registered = ValidateInstallRoot(registered, transactionRoot);
+        bool manifestDamaged;
+        if (String.Equals(registered, defaultRoot, StringComparison.OrdinalIgnoreCase) || ReadRepairableVersion(registered, out manifestDamaged) == null)
+            return defaultRoot;
+        if (ReadRepairableVersion(defaultRoot, out manifestDamaged) != null)
+            throw new IOException("发现两处澈知安装，请先确认要保留的安装位置。");
+        return registered;
+    }
+
+    internal static Version ReadInstalledVersion(string root)
+    {
+        try
+        {
+            if ((File.GetAttributes(root) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new SecurityException("安装目录类型无效。");
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+
+        var current = Path.Combine(root, "current");
+        if ((File.GetAttributes(current) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            throw new SecurityException("当前版本目录类型无效。");
+        var manifest = Path.Combine(current, "sq.version");
+        if ((File.GetAttributes(manifest) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new SecurityException("当前版本清单类型无效。");
+
+        var xml = new XmlDocument { XmlResolver = null };
+        using (var reader = XmlReader.Create(manifest, new XmlReaderSettings {
+            DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 32768 }))
+            xml.Load(reader);
+        var ns = new XmlNamespaceManager(xml.NameTable);
+        ns.AddNamespace("n", "http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd");
+        var metadata = xml.SelectNodes("/n:package/n:metadata", ns);
+        if (metadata.Count != 1 || Value(metadata[0], ns, "id") != Product ||
+            Value(metadata[0], ns, "mainExe") != MainExe || Value(metadata[0], ns, "os") != "win" ||
+            Value(metadata[0], ns, "machineArchitecture") != "x64")
+            throw new InvalidDataException("当前安装的产品标识或平台不匹配。");
+        var version = Value(metadata[0], ns, "version");
+        if (!Regex.IsMatch(version, @"\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z"))
+            throw new InvalidDataException("当前安装的版本号无效。");
+        return Version.Parse(version);
+    }
+
+    // Missing/malformed XML is recoverable only when the existing main
+    // executable already matches this package's exact version-stamped payload.
+    // A wrong product, a valid newer version, or a linked path never falls back.
+    internal static Version ReadRepairableVersion(string root, out bool damaged)
+    {
+        damaged = false;
+        try { return ReadInstalledVersion(root); }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (XmlException) { }
+
+        var current = Path.Combine(root, "current");
+        string expected;
+        if (Directory.Exists(current) && ManualInstallerBuild.ExpectedFiles.TryGetValue(MainExe, out expected) &&
+            MatchesInstalledFile(current, MainExe, expected))
+        {
+            damaged = true;
+            return Version.Parse(ManualInstallerBuild.Version);
+        }
+        throw new InvalidDataException("当前版本清单无法读取，且不能确认这是此安装包的同一版本。为防止降级或覆盖，已保留原文件；请联系售后确认原版本。");
+    }
+
+    private static string Value(XmlNode metadata, XmlNamespaceManager ns, string field)
+    {
+        var nodes = metadata.SelectNodes("n:" + field, ns);
+        if (nodes.Count != 1) throw new InvalidDataException("当前安装清单缺少唯一的 " + field + "。");
+        return nodes[0].InnerText;
+    }
+
+    internal static bool ShouldInstall(Version installed, Version target, bool healthy)
+    {
+        if (installed == null) return true;
+        if (installed > target)
+            throw new InvalidOperationException("已安装版本 " + installed + " 高于安装包版本 " + target + "，已拒绝降级。");
+        return installed < target || !healthy;
+    }
+
+    internal static bool MatchesInstalledFile(string directory, string name, string expected)
+    {
+        var path = Path.Combine(directory, name);
+        try
+        {
+            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new SecurityException("安装文件类型无效。");
+            using (var file = File.OpenRead(path))
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "") == expected;
+        }
+        catch (FileNotFoundException) { return false; }
+    }
+
+    private static bool IsHealthy(string root)
+    {
+        var current = Path.Combine(root, "current");
+        foreach (var file in ManualInstallerBuild.ExpectedFiles)
+            if (!MatchesInstalledFile(current, file.Key, file.Value)) return false;
+        return true;
+    }
+
+    private static void RequireStopped()
+    {
+        foreach (var name in new[] { "CheZhi-LicensedCandidate", "澈知科技-源码重建", "ESurfingClient" })
+        {
+            var processes = Process.GetProcessesByName(name);
+            foreach (var process in processes) process.Dispose();
+            if (processes.Length != 0)
+                throw new InvalidOperationException("客户端或校园网认证核心仍在运行。请在方便维护时从程序内正常退出，再运行安装包。");
+        }
+    }
+
+    private static void RunSetup(string setup, string installRoot)
+    {
+        using (var input = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var exitCode = ManualInstallerProcess.Run(setup, installRoot);
+            if (exitCode != 0)
+                throw new IOException("Velopack 安装未完成，退出码：" + exitCode + "。");
+            if (installRoot != null)
+            {
+                var registered = ReadRegisteredRoot();
+                if (String.IsNullOrEmpty(registered) || !String.Equals(Path.GetFullPath(registered).TrimEnd(Path.DirectorySeparatorChar),
+                    installRoot, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("安装器未登记所选位置，无法确认后续升级位置。");
+            }
+        }
+    }
+
+    private static FileStream LockDesktop()
+    {
+        var lease = DesktopUpdateLease.TryAcquireDefault();
+        if (lease == null)
+            throw new InvalidOperationException("已有安装操作，请先确认现有安装状态。");
+        try
+        {
+            if (DesktopUpdateLease.NeedsRecoveryDefault())
+                throw new InvalidOperationException("已有待恢复的自动更新，请先恢复现有安装。");
+            RequireStopped();
+            return lease;
+        }
+        catch { lease.Dispose(); throw; }
+    }
+
+    // This conservative minimum is not a reservation: Setup may consume
+    // additional space and other processes can allocate after the check.
+    internal static bool HasMinimumSetupSpace(long setupBytes, long workerAvailable, long targetAvailable, bool sharedVolume)
+    {
+        const long WorkingReserve = 128L * 1024L * 1024L;
+        if (setupBytes <= 0 || setupBytes > (Int64.MaxValue - WorkingReserve) / 3) return false;
+        return sharedVolume ? workerAvailable >= 3 * setupBytes + WorkingReserve :
+            workerAvailable >= setupBytes && targetAvailable >= 2 * setupBytes + WorkingReserve;
+    }
+
+    private static void RequireMinimumSetupSpace(string worker, string root, Stream resource)
+    {
+        long bytes = resource.CanSeek ? resource.Length - resource.Position : 0;
+        var workVolume = new DriveInfo(Path.GetPathRoot(worker));
+        var installVolume = new DriveInfo(Path.GetPathRoot(root));
+        if (!HasMinimumSetupSpace(bytes, workVolume.AvailableFreeSpace, installVolume.AvailableFreeSpace, SameVolume(worker, root)))
+            throw new IOException("安装磁盘或系统事务盘剩余空间不足，未移动原安装。请释放空间或选择空间更充足的本地磁盘。");
+    }
+
+    internal static void ApplySetup(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch, bool damagedManifest = false)
+    {
+        RequireMinimumSetupSpace(worker, root, resource);
+        var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
+        if (DesktopUpdateLease.HasManualRecovery(work))
+            throw new IOException("已有未完成的手动安装。");
+        if (Directory.Exists(work))
+            Directory.Move(work, Path.Combine(worker, "manual-preparation-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(work);
+        var setup = Path.Combine(work, "VelopackSetup.exe");
+        using (var output = new FileStream(setup, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            resource.CopyTo(output);
+            output.Flush(true);
+        }
+        var backupId = SameVolume(worker, root) ? "" : Guid.NewGuid().ToString("N");
+        WriteJournalFile(Path.Combine(work, DestinationFile), root + "\n" + backupId);
+        var pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
+        var preparation = Path.Combine(work, "preparing");
+        WriteJournalFile(preparation, installed == null ? "fresh" :
+            (damagedManifest ? "damaged:" : "") + installed.ToString());
+        File.Move(preparation, pending);
+        try
+        {
+            var backup = BackupDirectory(work, root, backupId);
+            if (backupId != "") DesktopUpdateLease.PreparePrivateBackupDirectory(backup, true);
+            if (installed != null)
+                Directory.Move(root, Path.Combine(backup, "previous"));
+            launch(setup);
+            if (ReadInstalledVersion(root) != target || !IsHealthy(root))
+                throw new IOException("安装结果未通过版本和文件校验。");
+        }
+        catch (ManualInstallerProcess.SetupStopUnconfirmedException)
+        {
+            // Preserve the journal for a subsequent recovery run; do not race
+            // late installer writes with rollback.
+            throw;
+        }
+        catch (Exception failure)
+        {
+            try { RestoreInterrupted(worker, root); }
+            catch (Exception recovery)
+            {
+                throw new IOException(failure.Message + " 恢复尚未完成：" + recovery.Message,
+                    new AggregateException(failure, recovery));
+            }
+            throw;
+        }
+        RetireJournal(worker, work);
+    }
+
+    private static void WriteJournalFile(string path, string value)
+    {
+        var data = Encoding.UTF8.GetBytes(value);
+        using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            output.Write(data, 0, data.Length);
+            output.Flush(true);
+        }
+    }
+
+    private static bool SameVolume(string first, string second)
+    {
+        return String.Equals(Path.GetPathRoot(first), Path.GetPathRoot(second), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string BackupDirectory(string work, string root, string id)
+    {
+        return id == "" ? work : Path.Combine(Path.GetDirectoryName(root), ".CheZhiCampus-rollback-" + id);
+    }
+
+    private static string[] ReadDestination(string work)
+    {
+        var file = Path.Combine(work, DestinationFile);
+        try
+        {
+            if ((File.GetAttributes(file) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new SecurityException("安装目标记录类型无效。");
+        }
+        catch (FileNotFoundException) { return null; } // Legacy journals used the default install location.
+        using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var reader = new StreamReader(stream, new UTF8Encoding(false, true)))
+        {
+            if (stream.Length > 4096) throw new SecurityException("安装目标记录过大。");
+            var fields = reader.ReadToEnd().Split('\n');
+            if (fields.Length != 2 || (fields[1] != "" && !Regex.IsMatch(fields[1], @"\A[a-f0-9]{32}\z")))
+                throw new SecurityException("安装目标记录无效。");
+            return fields;
+        }
+    }
+
+    internal static void RestoreInterrupted(string worker, string root)
+    {
+        var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
+        if (!DesktopUpdateLease.HasManualRecovery(work)) return;
+        var destination = ReadDestination(work);
+        string id = destination == null ? "" : destination[1];
+        if (destination != null && (!String.Equals(destination[0], root, StringComparison.OrdinalIgnoreCase) ||
+            (id == "") != SameVolume(worker, root)))
+            throw new SecurityException("恢复目标与原安装记录不一致。");
+        var pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
+        var marker = new FileInfo(pending);
+        if (marker.Length == 0 || marker.Length > 25)
+            throw new SecurityException("手动安装恢复记录无效。");
+        string saved = File.ReadAllText(pending);
+        bool damaged = saved.StartsWith("damaged:", StringComparison.Ordinal);
+        if (damaged) saved = saved.Substring("damaged:".Length);
+        Version installed = null;
+        if (saved != "fresh" &&
+            (!Regex.IsMatch(saved, @"\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z") ||
+             !Version.TryParse(saved, out installed)))
+            throw new SecurityException("手动安装恢复版本无效。");
+
+        if (damaged && installed == null)
+            throw new SecurityException("手动修复记录缺少原版本。");
+
+        // Do not move any installation files until the previous Setup image is no longer in use.
+        var image = Path.Combine(work, "VelopackSetup.exe");
+        if ((File.GetAttributes(image) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new SecurityException("手动安装恢复文件类型无效。");
+        using (var setup = new FileStream(image, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var backup = BackupDirectory(work, root, id);
+            if (id != "" && Directory.Exists(backup)) DesktopUpdateLease.PreparePrivateBackupDirectory(backup, false);
+            var previous = Path.Combine(backup, "previous");
+            if (installed != null && !Directory.Exists(previous))
+            {
+                if (ReadRecoveryVersion(root, damaged) != installed)
+                    throw new IOException("无法确认需要恢复的旧版，保留现有文件。");
+            }
+            else
+            {
+                if (installed != null && ReadRecoveryVersion(previous, damaged) != installed)
+                    throw new IOException("旧版备份未通过版本校验。");
+                if (Directory.Exists(root))
+                {
+                    if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                        throw new SecurityException("待恢复安装目录类型无效。");
+                    Directory.Move(root, Path.Combine(backup, "interrupted-" + Guid.NewGuid().ToString("N")));
+                }
+                if (installed != null) Directory.Move(previous, root);
+            }
+        }
+        RetireJournal(worker, work);
+    }
+
+    private static Version ReadRecoveryVersion(string root, bool damaged)
+    {
+        if (!damaged) return ReadInstalledVersion(root);
+        bool ignored;
+        return ReadRepairableVersion(root, out ignored);
+    }
+
+    private static void RetireJournal(string worker, string work)
+    {
+        // A shell or scanner can hold the Setup directory after the process exits.
+        // Commit by renaming the marker inside that directory before archiving it.
+        File.Move(Path.Combine(work, DesktopUpdateLease.ManualPending), Path.Combine(work, "finished"));
+        var retired = Path.Combine(worker, "manual-history-" + Guid.NewGuid().ToString("N"));
+        try { Directory.Move(work, retired); }
+        catch (IOException) { return; }
+        catch (UnauthorizedAccessException) { return; }
+        // The archived files may be needed if Windows or the disk failed during
+        // Setup. Keep the installations and only remove our temporary executable.
+        try { File.Delete(Path.Combine(retired, "VelopackSetup.exe")); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static void ShowInstallProgress(Action install)
+    {
+        Exception error = null;
+        bool finished = false;
+        using (var window = new Form
+        {
+            Text = Product, Width = 436, Height = 170, StartPosition = FormStartPosition.CenterScreen,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ControlBox = false
+        })
+        using (var tick = new System.Windows.Forms.Timer { Interval = 1000 })
+        {
+            var detail = new Label { AutoSize = false, Left = 18, Top = 18, Width = 380, Height = 46 };
+            var bar = new ProgressBar { Left = 18, Top = 83, Width = 380, Height = 18, Style = ProgressBarStyle.Marquee };
+            window.Controls.Add(detail);
+            window.Controls.Add(bar);
+            var clock = Stopwatch.StartNew();
+            Action refresh = () => detail.Text = "正在安装并校验文件，请勿关闭电脑。\r\n已用时 " +
+                clock.Elapsed.ToString(@"mm\:ss") + "；安装程序超时后会尝试恢复。";
+            tick.Tick += delegate { refresh(); };
+            window.FormClosing += delegate(object sender, FormClosingEventArgs e) {
+                if (!finished) e.Cancel = true;
+            };
+            window.Shown += async delegate {
+                refresh();
+                tick.Start();
+                try { await Task.Run(install); }
+                catch (Exception ex) { error = ex; }
+                finally { finished = true; tick.Stop(); window.Close(); }
+            };
+            Application.Run(window);
+        }
+        if (error != null) ExceptionDispatchInfo.Capture(error).Throw();
+    }
+
+    [STAThread]
+    private static int Main()
+    {
+        try
+        {
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (String.IsNullOrEmpty(local)) throw new IOException("无法定位当前用户的安装目录。");
+            var defaultRoot = Path.Combine(local, Product);
+            var transactionRoot = Path.Combine(local, DesktopUpdateLease.RootName);
+            if (DesktopUpdateLease.NeedsManualRecoveryDefault())
+            {
+                using (LockDesktop())
+                {
+                    var worker = DesktopUpdateLease.PrepareWorkerDirectory();
+                    var destination = ReadDestination(Path.Combine(worker, DesktopUpdateLease.ManualDirectory));
+                    var recoveryRoot = ValidateInstallRoot(destination == null ? defaultRoot : destination[0], transactionRoot);
+                    RestoreInterrupted(worker, recoveryRoot);
+                }
+                MessageBox.Show("已恢复中断前的安装状态。如需升级，请重新运行安装包。", Product);
+                return 1;
+            }
+            var registeredRoot = FindInstalledRoot(defaultRoot, transactionRoot);
+            var root = registeredRoot;
+            var target = Version.Parse(ManualInstallerBuild.Version);
+            bool damaged;
+            var installed = ReadRepairableVersion(root, out damaged);
+            var repairing = installed == target;
+            if (!ShouldInstall(installed, target, repairing && !damaged && IsHealthy(root)))
+            {
+                MessageBox.Show("已安装 " + target + "，无需重复安装。", Product);
+                return 0;
+            }
+            if (installed == null)
+            {
+                using (var picker = new FolderBrowserDialog {
+                    Description = "选择安装位置。安装器将在所选位置下创建 CheZhiCampus 文件夹。",
+                    SelectedPath = local,
+                    ShowNewFolderButton = true })
+                {
+                    if (picker.ShowDialog() != DialogResult.OK) return 0;
+                    root = ValidateInstallRoot(Path.Combine(picker.SelectedPath, Product), transactionRoot);
+                }
+                if (ReadInstalledVersion(root) != null)
+                    throw new IOException("所选位置已有程序。请通过原安装位置升级，或选择其他位置。");
+            }
+            var prompt = installed == null ? "安装 " + target + "？" :
+                repairing ? "检测到安装文件缺失或损坏。修复 " + target + "？" :
+                "从 " + installed + " 升级到 " + target + "？";
+            prompt += "\n\n安装位置：" + root;
+            if (installed != null)
+                prompt += "\n旧安装副本将保留以供恢复；安装不会自动删除历史备份。";
+            if (MessageBox.Show(prompt, Product, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK)
+                return 0;
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                bool created;
+                using (var instance = new Mutex(false, @"Local\CheZhiCampus-" + identity.User.Value + "-instance", out created))
+                {
+                    if (!created) throw new InvalidOperationException("客户端仍在运行，请正常退出后重试。");
+                    using (LockDesktop())
+                    {
+                        root = ValidateInstallRoot(root, transactionRoot);
+                        bool currentDamaged;
+                        if (!String.Equals(registeredRoot, FindInstalledRoot(defaultRoot, transactionRoot), StringComparison.OrdinalIgnoreCase) ||
+                            !Object.Equals(installed, ReadRepairableVersion(root, out currentDamaged)) || currentDamaged != damaged)
+                            throw new InvalidOperationException("安装状态已变化，请重新运行安装包。");
+                        using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("VelopackSetup"))
+                            ShowInstallProgress(() =>
+                                ApplySetup(DesktopUpdateLease.PrepareWorkerDirectory(), root, installed, target, resource,
+                                    setup => RunSetup(setup, String.Equals(root, defaultRoot, StringComparison.OrdinalIgnoreCase) ? null : root),
+                                    damaged));
+                    }
+                }
+            }
+            MessageBox.Show((repairing ? "已修复 " : "已安装 ") + target + "。可从开始菜单打开客户端。", Product);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, Product, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+}

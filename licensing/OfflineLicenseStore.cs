@@ -21,6 +21,11 @@ namespace Chezhi.Licensing
         internal OfflineClockException():base("Windows time moved backwards."){}
     }
 
+    internal sealed class OfflineStoreBusyException : IOException
+    {
+        internal OfflineStoreBusyException():base("Offline authorization store busy."){}
+    }
+
     // A single DPAPI value and a cross-process lease keep nonce consumption and grant storage
     // together. Restoring an entire old Windows user profile is outside this local boundary.
     internal sealed class OfflineLicenseStore
@@ -43,7 +48,17 @@ namespace Chezhi.Licensing
         }
         internal string FixturePath {get{return path;}}
         internal long? FixtureUnixNow;
+        internal void FixtureWhileLeaseHeld(Action action) {Lease(delegate{action();return true;});}
 #endif
+        internal static bool MayHaveHistory(Guid fixture)
+        {
+            string location=Path;
+#if CHEZHI_LICENSE_UI_TEST
+            if(fixture==Guid.Empty)throw new ArgumentException("fixture");
+            location+=@"-Fixtures\"+fixture.ToString("N");
+#endif
+            using(RegistryKey k=Registry.CurrentUser.OpenSubKey(location))return k!=null;
+        }
         private OfflineLicenseStore(string storagePath,byte[] fingerprint,byte[] scope)
         {
             if(fingerprint==null||fingerprint.Length!=32||scope==null||scope.Length!=32)
@@ -81,7 +96,7 @@ namespace Chezhi.Licensing
                 {
                     try{held=m.WaitOne(milliseconds);}
                     catch(AbandonedMutexException){held=true;}
-                    if(!held)throw new IOException("Offline authorization store busy.");
+                    if(!held)throw new OfflineStoreBusyException();
                     return action();
                 }
                 finally{if(held)m.ReleaseMutex();}
@@ -273,6 +288,19 @@ namespace Chezhi.Licensing
         }
         internal LicenseMetadata Import(NativeLicenseClient sdk,WindowsDeviceKey key,string file)
         {
+            bool ignored;
+            return ImportCore(sdk,key,file,false,out ignored);
+        }
+
+        // Exact repeats can report the status of the active grant. They do not
+        // consume a nonce, replace a grant, or clear a newer pending request.
+        internal LicenseMetadata ImportOrVerifySaved(NativeLicenseClient sdk,WindowsDeviceKey key,string file,out bool alreadyImported)
+        {
+            return ImportCore(sdk,key,file,true,out alreadyImported);
+        }
+
+        private LicenseMetadata ImportCore(NativeLicenseClient sdk,WindowsDeviceKey key,string file,bool verifyRepeat,out bool alreadyImported)
+        {
             byte[] raw=new byte[271];
             using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read))
             {
@@ -286,8 +314,15 @@ namespace Chezhi.Licensing
                 }
                 if(stream.ReadByte()!=-1)throw new InvalidDataException("Unexpected trailing data.");
             }
-            return Lease(delegate{
+            bool repeat=false;
+            LicenseMetadata result=Lease(delegate{
                 Record state=Read();
+                if(verifyRepeat&&state.Revision!=0&&Equal(state.Grant,raw))
+                {
+                    LicenseMetadata saved=VerifyStoredGrant(sdk,key,state);
+                    repeat=true;
+                    return saved;
+                }
                 if(Zero(state.Pending))throw new InvalidOperationException("No pending offline request.");
                 long now=ObserveTime(state);
                 byte[] id;LicenseMetadata claim;
@@ -295,6 +330,8 @@ namespace Chezhi.Licensing
                     throw new InvalidDataException("Offline grant was not verified.");
                 return Promote(state,raw,id,claim,state.Pending,now,false);
             });
+            alreadyImported=repeat;
+            return result;
         }
 
         private LicenseMetadata Promote(Record state,byte[] raw,byte[] id,LicenseMetadata claim,byte[] nonce,long now,bool confirmedAutomatic)
@@ -431,18 +468,20 @@ namespace Chezhi.Licensing
         }
         internal LicenseMetadata VerifyStored(NativeLicenseClient sdk,WindowsDeviceKey key)
         {
-            return Lease(delegate{
-                Record state=Read();
-                if(state.Revision==0)return null;
-                RejectDenied(state);
-                if(!Zero(state.UnresolvedAttempt))
-                    throw new InvalidDataException("Offline authorization has an unresolved online verification.");
-                ObserveTime(state);
-                byte[] id;LicenseMetadata claim;
-                if(sdk.CheckOfflineGrant(state.Grant,state.License,state.Consumed,state.Revision,key,out id,out claim)!=LicenseStatus.Ok)
-                    throw new InvalidDataException("Stored offline grant was not verified.");
-                return claim;
-            });
+            return Lease(delegate{return VerifyStoredGrant(sdk,key,Read());});
+        }
+
+        private LicenseMetadata VerifyStoredGrant(NativeLicenseClient sdk,WindowsDeviceKey key,Record state)
+        {
+            if(state.Revision==0)return null;
+            RejectDenied(state);
+            if(!Zero(state.UnresolvedAttempt))
+                throw new InvalidDataException("Offline authorization has an unresolved online verification.");
+            ObserveTime(state);
+            byte[] id;LicenseMetadata claim;
+            if(sdk.CheckOfflineGrant(state.Grant,state.License,state.Consumed,state.Revision,key,out id,out claim)!=LicenseStatus.Ok)
+                throw new InvalidDataException("Stored offline grant was not verified.");
+            return claim;
         }
         // Correlate a saved grant with a locally obtained V2 card digest.
         // This is a read/verification operation, not an admission decision.
@@ -514,7 +553,20 @@ namespace Chezhi.Licensing
                     RejectDenied(state);
                     if(!forDispatch&&!Zero(state.UnresolvedAttempt))
                         throw new InvalidDataException("Offline authorization has an unresolved online verification.");
-                    ObserveTime(state);
+                    try{ObserveTime(state);}
+                    catch(OfflineClockException)
+                    {
+                        if(!forDispatch)throw;
+                        // A corrected Windows clock still cannot admit the old
+                        // grant. Fence it before requesting fresh online proof.
+                        // Neither transport failure nor cancellation may clear
+                        // this checkpoint or lower the persisted time/revision.
+                        byte[] attempt=Guid.NewGuid().ToByteArray();
+                        state.UnresolvedAttempt=attempt;Write(state);
+                        verified=new RevalidationCheckpoint(Digest(entropy),Digest(state.Grant),attempt,true,state.Revision);
+                        observed=OfflineGrantState.ClockError;
+                        return null;
+                    }
                     byte[] id;LicenseMetadata claim;
                     LicenseStatus status=sdk.CheckOfflineGrantForRevalidation(
                         state.Grant,state.License,state.Consumed,state.Revision,key,digest,out id,out claim);

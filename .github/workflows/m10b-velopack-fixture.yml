@@ -153,14 +153,18 @@ jobs:
           & "$context/Build-LicensedCandidate.ps1" -CorePath $core -SdkPath $sdk -SdkSha256 (Get-FileHash $sdk).Hash `
             -Origin 'https://127.0.0.1:1' -Deployment ('1' * 64) -SigningKey ('2' * 64) `
             -UpdateHelperPath $worker -UpdateHelperSha256 (Get-FileHash $worker).Hash -UpdateVersion '1.0.0' `
-            -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EnableUpdateInstall
+            -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll" -SourceCommit (git rev-parse HEAD) -HostedSourceFixture -EnableUpdateInstall
           $candidate = @(Get-ChildItem -LiteralPath $context -Directory -Filter 'build-licensed-candidate-*')
           if ($candidate.Count -ne 1) { throw 'Expected a single licensed candidate' }
           $runtime = "$tools/runtime/dotnet.exe"
           $out = "$env:RUNNER_TEMP/m10b-packaging-result"
           ./updater/Pack-WindowsCandidate.ps1 -CandidateDirectory $candidate[0].FullName -VpkArchive "$tools/vpk.1.2.161.nupkg" `
-            -Dotnet $runtime -DotnetSha256 $env:CHEZHI_FIXTURE_RUNTIME_HOST_SHA256 -OutputDirectory $out
+            -Dotnet $runtime -DotnetSha256 $env:CHEZHI_FIXTURE_RUNTIME_HOST_SHA256 -OutputDirectory $out -InitialInstall -HostedSourceFixture
+          ./updater/fixture/Test-ManualInstaller.ps1 -PackagedBaseline "$out/package-manifest.json" -CandidateDirectory $candidate[0].FullName
           $packageRecord = Get-Content -LiteralPath "$out/package-manifest.json" -Raw | ConvertFrom-Json
+          if ($packageRecord.classification -cne 'UNSIGNED_TEST_FIXTURE' -or $packageRecord.sourceKind -cne 'HOSTED_MUTABLE_FIXTURE' -or (Get-ChildItem -LiteralPath (Split-Path -Parent $out) -Directory -Filter '.chezhi-pack-*')) {
+            throw 'Expected an isolated fixture and fully published package without leftover output staging.'
+          }
           if ($packageRecord.inputs.dotnetHostSha256 -ne $env:CHEZHI_FIXTURE_RUNTIME_HOST_SHA256 -or
               $packageRecord.inputs.velopackCliSha256 -cne '2b56ce117f803fc70c103cb423bd040e395e40370f6ff6e10818e9ff9c26a323') {
             throw 'Packaging input digest evidence mismatch'
@@ -207,14 +211,14 @@ jobs:
             & "$context/Build-LicensedCandidate.ps1" -CorePath $core -SdkPath $sdk -SdkSha256 (Get-FileHash $sdk).Hash `
               -Origin 'https://127.0.0.1:1' -Deployment ('1' * 64) -SigningKey ('2' * 64) `
               -UpdateHelperPath $workerB -UpdateHelperSha256 (Get-FileHash $workerB).Hash -UpdateVersion '1.1.0' `
-              -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll" -EnableUpdateInstall
+              -VelopackAssemblyPath "$tools/sdk/lib/net472/Velopack.dll" -NewtonsoftAssemblyPath "$tools/json/Bin/net45/Newtonsoft.Json.dll" -SourceCommit (git rev-parse HEAD) -HostedSourceFixture -EnableUpdateInstall
             $new = @(Get-ChildItem -LiteralPath $context -Directory -Filter 'build-licensed-candidate-*' |
               Where-Object { $_.FullName -notin $known })
             if ($new.Count -ne 1) { throw 'Expected a single new licensed candidate' }
             $known += $new[0].FullName
             $output = "$env:RUNNER_TEMP/m10b-packaging-$mode"
             ./updater/Pack-WindowsCandidate.ps1 -CandidateDirectory $new[0].FullName -VpkArchive "$tools/vpk.1.2.161.nupkg" `
-              -Dotnet $runtime -DotnetSha256 $env:CHEZHI_FIXTURE_RUNTIME_HOST_SHA256 -OutputDirectory $output
+              -Dotnet $runtime -DotnetSha256 $env:CHEZHI_FIXTURE_RUNTIME_HOST_SHA256 -OutputDirectory $output -HostedSourceFixture -PreviousPackageManifest "$out/package-manifest.json"
             $setups[$mode] = "$output/CheZhiCampus-win-Setup.exe"
           }
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Expected a disposable runner' }

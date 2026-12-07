@@ -2,6 +2,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -12,8 +13,9 @@ using Chezhi.Licensing;
 internal sealed class DesktopLicenseGate : IDisposable
 {
     private LicenseCoordinator coordinator;
-    private bool closed,busy,activated;
+    private bool closed,busy,activated,automaticLeaseVerificationFailed;
     private int generation;
+    private bool onlineDispatched, networkInvalidationPending;
     private long automaticRetryAt;
     private string localMessage;
     private byte[] pendingCard,pendingFingerprint;
@@ -26,15 +28,18 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
     private readonly Guid fixture;
     internal string FixtureCard;
-    internal bool FixtureRemember,FixtureCancel,FixtureFirst;
+    internal bool FixtureRemember,FixtureCancel;
     internal bool FixtureConfirmFirst=true;
+    internal Func<bool> FixtureTpmAvailable=delegate{return false;};
     internal int FixtureDialogCount,FixtureConfirmationCount;
     internal string FixtureLastVerifyButtonText;
     internal int FixtureOfflineAction=-1,FixtureOfflineDialogCount;
     internal bool FixtureDefaultRemember;
     internal string FixtureOfflinePath;
     internal Action FixtureAfterDispatch;
+    internal int FixtureUntrustedResponses;
     internal bool FixtureAutomaticLease,FixtureSignedDecision;
+    internal void FixtureSavedRecoveryDue(){renewal.FixtureMakeDue(clock.ElapsedMilliseconds);}
     internal void FixtureLeaseRetryDue(){automaticRetryAt=0;}
     internal DesktopLicenseGate(Guid id)
     {
@@ -64,17 +69,161 @@ internal sealed class DesktopLicenseGate : IDisposable
         return new LicenseCardStore();
 #endif
     }
+    private bool HasPriorLicense()
+    {
+#if CHEZHI_LICENSE_UI_TEST
+        return CardStore().MayHaveHistory()||OfflineLicenseStore.MayHaveHistory(fixture);
+#else
+        return CardStore().MayHaveHistory()||OfflineLicenseStore.MayHaveHistory(Guid.Empty);
+#endif
+    }
+    // The pinned SDK owns the enrollment record and serializes creation.
+    // Only check whether its HKCU key exists; never parse or mutate it here.
+    // Keep the fixture check on the SDK-supplied path.
+    private bool IsFirstUse()
+    {
+#if CHEZHI_LICENSE_UI_TEST
+        string path=Enrollment().FixturePath;
+#else
+        const string path=@"Software\CheZhiTech\LicenseIdentity\v1";
+#endif
+        using(var record=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path))
+            return record==null&&!HasPriorLicense();
+    }
+    private WindowsDeviceKey OpenForActivation(bool firstUseConfirmed)
+    {
+        var enrollment=Enrollment();
+        if(!firstUseConfirmed)return enrollment.OpenExisting();
+        // Consent is valid only while this remains a fresh profile. If two
+        // windows race, EnrollFirst rejects the second under its own lease.
+        // Retrying re-detects the profile; this attempt never replaces an identity.
+        if(!IsFirstUse())throw new EnrollmentRecoveryRequired();
+#if CHEZHI_LICENSE_UI_TEST
+        DeviceKeyPolicy policy=ChooseFirstUsePolicy(FixtureTpmAvailable);
+#else
+        DeviceKeyPolicy policy=ChooseFirstUsePolicy(ProbeTpm);
+#endif
+        return enrollment.EnrollFirst(policy);
+    }
+
+    internal static DeviceKeyPolicy ChooseFirstUsePolicy(Func<bool> probe)
+    {
+        return probe()?DeviceKeyPolicy.TpmRequired:DeviceKeyPolicy.Software;
+    }
+
+    // Only Windows statuses for an unavailable/unsupported provider, TPM,
+    // or algorithm qualify. Access, key integrity and unknown failures do not.
+    internal static bool IsTpmUnavailable(int hresult)
+    {
+        switch(unchecked((uint)hresult))
+        {
+            case 0x80090008: // NTE_BAD_ALGID
+            case 0x80090013: // NTE_BAD_PROVIDER
+            case 0x80090029: // NTE_NOT_SUPPORTED
+            case 0x80090030: // NTE_DEVICE_NOT_READY
+            case 0x80280006: // TPM_E_DEACTIVATED
+            case 0x80280007: // TPM_E_DISABLED
+            case 0x8028400F: // TBS_E_TPM_NOT_FOUND
+            case 0x80284010: // TBS_E_SERVICE_DISABLED
+            case 0x8029021A: // TBSIMP_E_TPM_INCOMPATIBLE
+            case 0x80290401: // TPM_E_PCP_DEVICE_NOT_READY
+            case 0x80290404: // TPM_E_PCP_FLAG_NOT_SUPPORTED
+            case 0x80290405: // TPM_E_PCP_NOT_SUPPORTED
+            case 0x8029041D: // TPM_E_VERSION_NOT_SUPPORTED
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool ProbeTpm()
+    {
+        var provider=new CngProvider("Microsoft Platform Crypto Provider");
+        // The real enrollment writes a durable pending record before creating
+        // a key. Check actual named P-256 signing first, under a distinct
+        // disposable name, so incompatible hardware leaves no pending identity.
+        var options=new CngKeyCreationParameters{
+            Provider=provider,KeyCreationOptions=CngKeyCreationOptions.None,
+            ExportPolicy=CngExportPolicies.None,KeyUsage=CngKeyUsages.Signing};
+        CngKey probe;
+        try
+        {
+            probe=CngKey.Create(CngAlgorithm.ECDsaP256,
+                "CheZhiTech.TpmAvailability."+Guid.NewGuid().ToString("N"),options);
+        }
+        catch(CryptographicException error)
+        {
+            if(IsTpmUnavailable(error.HResult))return false;
+            throw;
+        }
+        using(probe)
+        {
+            try
+            {
+                if(probe.IsEphemeral||probe.IsMachineKey||
+                    !String.Equals(probe.Provider.Provider,provider.Provider,StringComparison.Ordinal)||
+                    probe.KeySize!=256||probe.ExportPolicy!=CngExportPolicies.None||probe.KeyUsage!=CngKeyUsages.Signing)
+                    throw new CryptographicException("TPM probe key policy mismatch.");
+                try
+                {
+                    using(var signer=new ECDsaCng(probe))
+                        if(signer.SignHash(new byte[32]).Length!=64)
+                            throw new CryptographicException("Unexpected TPM signature format.");
+                }
+                catch(CryptographicException error)
+                {
+                    if(IsTpmUnavailable(error.HResult))return false;
+                    throw;
+                }
+                return true;
+            }
+            finally
+            {
+                // A cleanup failure supersedes the result. Never treat it
+                // as incompatibility or continue with software enrollment.
+                probe.Delete();
+            }
+        }
+    }
     internal bool Busy {get{return busy;}}
     // Denied is an authoritative rejection, not a network failure or a
     // short-lived online proof reaching its refresh deadline.
     internal bool RequiresReactivation {get{return Access==DesktopAuthorizationAccess.Rejected;}}
+    internal bool CanRetrySavedVerification
+    {get{return !closed&&!busy&&activated&&coordinator!=null&&coordinator.Phase==AuthorizationPhase.SecurityError;}}
+    internal bool DeferFailedAutomaticLease()
+    {
+        if(closed||busy||!automaticLeaseVerificationFailed)return false;
+        automaticRetryAt=clock.ElapsedMilliseconds+600000;
+        return true;
+    }
+    internal bool CanRecheckExistingCard
+    {
+        get
+        {
+            if(closed||!activated||coordinator==null)return false;
+            switch(coordinator.Phase)
+            {
+                case AuthorizationPhase.NetworkUnavailable:
+                case AuthorizationPhase.RetryLater:
+                case AuthorizationPhase.NeedsVerification:
+                case AuthorizationPhase.Expired:return true;
+                default:return false;
+            }
+        }
+    }
+    internal void ArmSavedCardStartupRecovery()
+    {
+        if(!closed&&!busy&&activated&&coordinator!=null)
+            renewal.ArmStartupRecovery(coordinator.Phase);
+    }
     private bool OnlineAllowed {get{return !closed&&coordinator!=null&&coordinator.CanStartProtectedOperation;}}
     private DesktopAuthorizationAccess Access
     {
         get
         {
             if(closed)return DesktopAuthorizationAccess.Stopped;
-            if(coordinator==null)return DesktopAuthorizationAccess.RecoveryOnly;
+            if(coordinator==null||networkInvalidationPending)return DesktopAuthorizationAccess.RecoveryOnly;
             var phase=coordinator.Phase;
             // Do not consult the local grant on denial, security failure,
             // or while an online decision is unresolved.
@@ -103,23 +252,76 @@ internal sealed class DesktopLicenseGate : IDisposable
                 return true;
             }
         }
+        catch(OfflineStoreBusyException)
+        {
+            // Fail closed for this operation without throwing away a
+            // candidate just because another process briefly holds the lock.
+            return false;
+        }
         catch(Exception) { }
         offlineAdmission=null;
         return false;
     }
-    internal void Invalidate(bool recheckWhenIdle=false)
+    internal void Invalidate(bool recheckWhenIdle=false,bool networkChange=false)
     {
-        generation++;
+        System.Threading.Interlocked.Increment(ref generation);
         offlineAdmission=null;verifiedOnlineDisplay=null;
         // Status messages from a previous verified context are no longer current.
         localMessage=null;
         renewal.Invalidate(clock.ElapsedMilliseconds,recheckWhenIdle);
+        // Block admission now, but let the SDK classify a dispatched result
+        // before resetting it so a transport failure can settle its own fence.
+        if(!networkChange)onlineDispatched=false;
+        networkInvalidationPending=onlineDispatched;
+        if(networkInvalidationPending)return;
         if(coordinator!=null){coordinator.NetworkChanged(false);coordinator.NetworkChanged(true);}
     }
     private static NativeLicenseClient CreateClient()
     {
         return new NativeLicenseClient(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"chezhi_license_sdk.dll"),
             CandidateTrust.DllHash,CandidateTrust.Origin,CandidateTrust.Scope,CandidateTrust.SigningKey,CandidateTrust.CA);
+    }
+
+    // The elevated process has no access to the UI authorization state. It
+    // independently checks a signed lease for this Windows user's saved card.
+    internal bool HasSavedServiceAuthorization(byte[] expectedDigest=null)
+    {
+        byte[] card=null,digest=null;
+        try
+        {
+            using(var key=Enrollment().OpenExisting())
+            {
+                byte[] fingerprint=key.Fingerprint;
+                card=CardStore().Load(fingerprint,CandidateTrust.Scope);
+                if(card==null||!LicenseCardInput.TryDigest(Encoding.ASCII.GetString(card),out digest)||
+                    (expectedDigest!=null&&!System.Linq.Enumerable.SequenceEqual(expectedDigest,digest)))return false;
+#if CHEZHI_LICENSE_UI_TEST
+                var store=OfflineLicenseStore.Fixture(fixture,fingerprint,CandidateTrust.Scope);
+#else
+                var store=new OfflineLicenseStore(fingerprint,CandidateTrust.Scope);
+#endif
+                return store.VerifyStoredForRevalidation(CreateClient(),key,digest)!=null;
+            }
+        }
+        catch(Exception){return false;}
+        finally
+        {
+            if(card!=null)Array.Clear(card,0,card.Length);
+            if(digest!=null)Array.Clear(digest,0,digest.Length);
+        }
+    }
+
+    internal async Task<bool> VerifyServiceAuthorizationAsync()
+    {
+        if(closed||!Allowed||revalidationDigest==null)return false;
+        byte[] digest=(byte[])revalidationDigest.Clone();
+        int epoch=generation;
+        try
+        {
+            bool verified=await Task.Run(()=>HasSavedServiceAuthorization(digest));
+            return verified&&!closed&&epoch==generation&&Allowed;
+        }
+        finally{Array.Clear(digest,0,digest.Length);}
     }
     internal static void CheckStartupSdk()
     {
@@ -130,7 +332,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private void Reset()
     {
         if(coordinator!=null){coordinator.Dispose();coordinator=null;}
-        activated=false;offlineAdmission=null;verifiedOnlineDisplay=null;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
+        activated=false;automaticLeaseVerificationFailed=false;offlineAdmission=null;verifiedOnlineDisplay=null;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
     }
     private void ClearPendingSave()
     {
@@ -244,9 +446,10 @@ internal sealed class DesktopLicenseGate : IDisposable
     // Only a fresh verified ordinary decision may trigger lease issuance.
     private LicenseStatus RefreshAutomaticLease(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,
         LicenseMetadata initial,OfflineCheck offline,Action markHandled,bool signedDecision,out LicenseMetadata result,
-        out NativeLicenseClient.DenialReason reason,out ulong denialRevision)
+        out NativeLicenseClient.DenialReason reason,out ulong denialRevision,out bool localCommitFailed)
     {
         result=initial;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;
+        localCommitFailed=false;
         if(signedDecision&&!sdk.SupportsLeaseDecision){result=null;return LicenseStatus.InternalFailure;}
         if(!sdk.SupportsAutomaticLease||!DesktopAuthorizationPolicy.ShouldRefreshLease(initial,
             offline==null?null:offline.Claims,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
@@ -281,6 +484,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 }
                 catch(Exception)
                 {
+                    localCommitFailed=true;
                     offline.Store.FinishAutomaticFailure(pending,LicenseStatus.UntrustedResponse);
                     result=null;return LicenseStatus.UntrustedResponse;
                 }
@@ -300,10 +504,11 @@ internal sealed class DesktopLicenseGate : IDisposable
         finally{Array.Clear(hash,0,hash.Length);}
     }
 
-    private async Task<bool> CheckOnlineAsync(LicenseOperation op,int epoch)
+    private async Task<bool> CheckOnlineAsync(LicenseOperation op,int epoch,bool allowAutomaticLease=true)
     {
         LicenseCoordinator current=coordinator;
         if(current==null)return false;
+        automaticLeaseVerificationFailed=false;
         offlineAdmission=null;verifiedOnlineDisplay=null;
         OfflineCheck offline;
         try{offline=await CaptureOfflineCheckAsync();}
@@ -323,28 +528,82 @@ internal sealed class DesktopLicenseGate : IDisposable
         bool outcomeHandled=false;
         LicenseMetadata display=null;
         bool signedDecision=SignedDecisionEnabled;
-        bool refreshLease=AutomaticLeaseEnabled&&offline!=null&&clock.ElapsedMilliseconds>=automaticRetryAt;
+        bool clockRecovery=offline!=null&&offline.State==OfflineGrantState.ClockError;
+        // Obtain fresh online authorization, but never attempt to replace the
+        // old offline grant while its persisted clock protection blocks it.
+        bool refreshLease=allowAutomaticLease&&AutomaticLeaseEnabled&&offline!=null&&!clockRecovery&&
+            clock.ElapsedMilliseconds>=automaticRetryAt;
+        bool leaseSecurityError=false,leaseLocalCommitFailed=false;
         LicenseCoordinator.VerifiedOnlineFollowup followup=delegate(NativeLicenseClient sdk,WindowsDeviceKey key,byte[] card,LicenseMetadata initial,
             out LicenseMetadata result,out NativeLicenseClient.DenialReason reason,out ulong denialRevision){
             result=initial;reason=NativeLicenseClient.DenialReason.Unspecified;denialRevision=0;
+            if(epoch!=System.Threading.Volatile.Read(ref generation))
+            {result=null;return LicenseStatus.Cancelled;}
+#if CHEZHI_LICENSE_UI_TEST
+            if(FixtureUntrustedResponses>0)
+            {
+                FixtureUntrustedResponses--;
+                leaseSecurityError=refreshLease;
+                result=null;
+                return LicenseStatus.UntrustedResponse;
+            }
+#endif
             LicenseStatus status=refreshLease?RefreshAutomaticLease(sdk,key,card,initial,offline,
-                delegate{outcomeHandled=true;},signedDecision,out result,out reason,out denialRevision):LicenseStatus.Ok;
+                delegate{outcomeHandled=true;},signedDecision,out result,out reason,out denialRevision,out leaseLocalCommitFailed):LicenseStatus.Ok;
+            leaseSecurityError=refreshLease&&status==LicenseStatus.UntrustedResponse;
             if(status==LicenseStatus.Ok)display=result;
             return status;
         };
         Task<bool> call=closed||epoch!=generation||current!=coordinator?null:
-            current.VerifyAsync(op,offline==null?0:Math.Max(offline.MinimumRevision,paired?offline.Checkpoint.MinimumRevision:0),followup);
+            current.VerifyAsync(op,offline==null?0:Math.Max(offline.MinimumRevision,paired?offline.Checkpoint.MinimumRevision:0),
+                followup);
         if(call==null&&paired)
             await Task.Run(delegate{offline.Store.RecordOnlineOutcome(offline.Checkpoint,LicenseStatus.Cancelled);});
+        bool ok=false;
+        bool networkInterrupted=false;
+        AuthorizationPhase phase;
+        onlineDispatched=call!=null;
+        try
+        {
 #if CHEZHI_LICENSE_UI_TEST
-        // Test-only UI-thread boundary after native dispatch and before
-        // consuming the result. The native task may already have completed.
-        if(call!=null&&FixtureAfterDispatch!=null)FixtureAfterDispatch();
+            // Test-only UI-thread boundary after native dispatch and before consuming the result.
+            if(call!=null&&FixtureAfterDispatch!=null)FixtureAfterDispatch();
 #endif
-        bool ok=call!=null&&await call;
-        if(closed||epoch!=generation||current!=coordinator)return false;
+            ok=call!=null&&await call;
+            phase=current.Phase;
+            networkInterrupted=networkInvalidationPending;
+        }
+        finally
+        {
+            onlineDispatched=false;
+            if(networkInvalidationPending)
+            {
+                if(!closed&&current==coordinator){current.NetworkChanged(false);current.NetworkChanged(true);}
+                networkInvalidationPending=false;
+            }
+        }
+        if(closed||epoch!=generation||current!=coordinator)
+        {
+            // The network change invalidates admission, but a finished
+            // transport-only failure can still settle its own fresh fence.
+            // The store rejects inherited or superseded checkpoints.
+            if(networkInterrupted&&paired&&!outcomeHandled&&
+                (phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
+            {
+                var transient=phase==AuthorizationPhase.NetworkUnavailable?LicenseStatus.Unavailable:LicenseStatus.RetryLater;
+                try{await Task.Run(delegate{return offline.Store.RecordOnlineOutcome(offline.Checkpoint,transient);});}
+                catch(Exception){} // A failed write leaves the restriction in place.
+            }
+            return false;
+        }
         localMessage=null;
-        AuthorizationPhase phase=current.Phase;
+        if(phase==AuthorizationPhase.SecurityError&&leaseSecurityError)
+        {
+            automaticLeaseVerificationFailed=true;
+            localMessage=leaseLocalCommitFailed?
+                "离线授权已收到，本地复验或保存未完成。请保留原授权记录。（L14）":
+                "自动签发的离线授权响应未通过安全校验。（L13）";
+        }
         renewal.Record(phase,clock.ElapsedMilliseconds);
         if(offline!=null&&(!paired||offline.Claims==null)&&(phase==AuthorizationPhase.NetworkUnavailable||phase==AuthorizationPhase.RetryLater))
             localMessage=OfflineStatusMessage(offline.State);
@@ -381,6 +640,9 @@ internal sealed class DesktopLicenseGate : IDisposable
                 {
                     if(!recorded&&outcome==LicenseStatus.Denied)
                         localMessage="授权请求被拒绝；本地授权记录已变更，未写入旧结果。";
+                    if(!recorded&&offline.Claims!=null&&offline.Checkpoint.NeedsConfirmedResult&&
+                        (outcome==LicenseStatus.Unavailable||outcome==LicenseStatus.RetryLater))
+                        localMessage="上次在线复核尚未确认。请联网重新核验当前卡密。（L09）";
                     if(recorded&&offline.Claims!=null&&(outcome==LicenseStatus.Unavailable||outcome==LicenseStatus.RetryLater))
                         offlineAdmission=offline;
                 }
@@ -395,6 +657,11 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(ok&&OnlineAllowed)verifiedOnlineDisplay=display;
         activated=true;localMessage=null;
         await SaveAfterSuccessAsync(epoch);
+        if(!closed&&epoch==generation&&ok&&localMessage==null&&clockRecovery)
+            localMessage="在线授权已验证。Windows 时间与本机记录不一致，目前仅可在线使用；请同步系统时间，若仍无法离线使用请联系售后。（L04）";
+        else if(!closed&&epoch==generation&&ok&&localMessage==null&&offline!=null&&offline.Claims==null&&
+            clock.ElapsedMilliseconds<automaticRetryAt)
+            localMessage="在线授权已验证，暂未取得离线授权。断开当前互联网连接前，请先检查已保存的离线授权。";
         return !closed&&epoch==generation&&Allowed;
     }
     // The evidence timer calls this for active sessions or scheduled rechecks.
@@ -426,6 +693,7 @@ internal sealed class DesktopLicenseGate : IDisposable
             var result=new Loaded();
             try
             {
+                if(IsFirstUse())return result;
                 result.Key=Enrollment().OpenExisting();
                 result.Card=CardStore().Load(result.Key.Fingerprint,CandidateTrust.Scope);
                 return result;
@@ -446,7 +714,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     // Explicit card replacement never inherits the previous grant. Existing
     // saved card is left intact until a newly supplied card verifies and
     // the user explicitly requests saving it.
-    internal async Task<bool> VerifyAsync(IWin32Window owner,bool interactive,bool replace=false)
+    internal async Task<bool> VerifyAsync(IWin32Window owner,bool interactive,bool replace=false,bool allowAutomaticLease=true)
     {
         if(closed||busy)return false;
         string promptReason=replace?Message:null;
@@ -470,7 +738,9 @@ internal sealed class DesktopLicenseGate : IDisposable
                 bool offlineImported=false;
                 while(!closed&&epoch==generation)
                 {
-                using(var dialog=new ActivationDialog(false,offlineImported,promptReason))
+                bool firstUse=await Task.Run(delegate{return IsFirstUse();});
+                if(closed||epoch!=generation)return false;
+                using(var dialog=new ActivationDialog(false,offlineImported,promptReason,firstUse))
                 {
 #if CHEZHI_LICENSE_UI_TEST
                     dialog.Shown+=delegate{
@@ -480,7 +750,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                         dialog.FixtureConfirmEnrollment=delegate{FixtureConfirmationCount++;return FixtureConfirmFirst;};
                         dialog.BeginInvoke((Action)delegate{
                             if(FixtureOfflineAction>=0)dialog.FixtureChooseOffline();
-                            else dialog.FixtureFill(FixtureCard,FixtureRemember,FixtureCancel,FixtureFirst);
+                            else dialog.FixtureFill(FixtureCard,FixtureRemember,FixtureCancel);
                         });
                     };
 #endif
@@ -523,12 +793,16 @@ internal sealed class DesktopLicenseGate : IDisposable
                     try
                     {
                         var sdk=CreateClient();
-                        bool first=dialog.FirstEnrollment,remember=dialog.Remember;
-                        DeviceKeyPolicy policy=dialog.TpmRequired?DeviceKeyPolicy.TpmRequired:DeviceKeyPolicy.Software;
-                        WindowsDeviceKey key=await Task.Run(delegate{
-                            var enrollment=Enrollment();
-                            return first?enrollment.EnrollFirst(policy):enrollment.OpenExisting();
-                        });
+                        localMessage=null;
+                        bool remember=dialog.Remember;
+                        WindowsDeviceKey key;
+                        try{key=await Task.Run(delegate{return OpenForActivation(firstUse);});}
+                        catch(Exception error)
+                        {
+                            if(!closed&&epoch==generation)
+                                localMessage=OfflineFailureMessage(0,OfflineOperationStage.Device,firstUse,error);
+                            return false;
+                        }
                         if(closed||epoch!=generation){key.Dispose();return false;}
                         byte[] fingerprint=key.Fingerprint;
                         try{coordinator=new LicenseCoordinator(sdk,key,card,SignedDecisionEnabled);}
@@ -542,9 +816,14 @@ internal sealed class DesktopLicenseGate : IDisposable
                 }
                 return false;
             }
-            return await CheckOnlineAsync(activated?LicenseOperation.Validate:LicenseOperation.Activate,epoch);
+            return await CheckOnlineAsync(activated?LicenseOperation.Validate:LicenseOperation.Activate,epoch,allowAutomaticLease);
         }
-        catch(Exception){return false;}
+        catch(Exception)
+        {
+            if(!closed&&epoch==generation&&localMessage==null)
+                localMessage="无法读取设备授权状态。请使用原 Windows 账号重试，或联系售后。（L03）";
+            return false;
+        }
         finally{busy=false;}
     }
     // Import records a signed grant. Admission separately correlates it with
@@ -562,10 +841,10 @@ internal sealed class DesktopLicenseGate : IDisposable
         byte[] digest=null;
         OfflineOperationStage stage=OfflineOperationStage.Selection;
         bool enrolling=false;
+        bool alreadyImported=false;
         try
         {
             string path=null;
-            bool enroll=false,tpm=false;
             if(action==0)
             {
 #if CHEZHI_LICENSE_UI_TEST
@@ -585,17 +864,28 @@ internal sealed class DesktopLicenseGate : IDisposable
                     MessageBox.Show(owner,"申请文件已存在，请使用新的文件名。原文件未覆盖。","导出离线授权申请",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return false;
                 }
-                var select=MessageBox.Show(owner,"已有设备身份（曾成功激活或导出申请）请选择「否」。仅从未登记过此设备才选择「是」。",
-                    "导出离线授权申请",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2);
-                if(select==DialogResult.Cancel||closed||epoch!=generation)return false;
-                enroll=select==DialogResult.Yes;
-                if(enroll)
-                {
-                    var policy=MessageBox.Show(owner,"是否要求 TPM 硬件保护？选「是」时不可用就停止，不自动降级。",
-                        "首次设备登记",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button1);
-                    if(policy==DialogResult.Cancel||closed||epoch!=generation)return false;
-                    tpm=policy==DialogResult.Yes;
+                if(MessageBox.Show(owner,"新申请会替换之前尚未完成的申请，旧申请对应的授权文件可能无法再导入。若正在等待客服回复，请取消并继续等待。要导出新申请吗？",
+                    "导出离线授权申请",MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.Yes||
+                    closed||epoch!=generation)return false;
                 }
+                stage=OfflineOperationStage.Device;
+                enrolling=await Task.Run(delegate{return IsFirstUse();});
+                if(closed||epoch!=generation)return false;
+                if(enrolling)
+                {
+#if CHEZHI_LICENSE_UI_TEST
+                    if(FixtureOfflinePath!=null)
+                    {
+                        FixtureConfirmationCount++;
+                        if(!FixtureConfirmFirst)return false;
+                    }
+                    else
+#endif
+                    {
+                        if(MessageBox.Show(owner,"导出前会为当前 Windows 账号登记本机设备。是否继续？",
+                            "登记本机并导出申请",MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)
+                            !=DialogResult.OK||closed||epoch!=generation)return false;
+                    }
                 }
             }
             else if(action==1)
@@ -624,12 +914,11 @@ internal sealed class DesktopLicenseGate : IDisposable
             }
             else if(action!=2)return false;
             // The saved state belongs only to the current Windows user/device/trust scope.
-            enrolling=enroll;
             LicenseMetadata claims=await Task.Run(delegate{
                 stage=OfflineOperationStage.Sdk;
                 var sdk=CreateClient();
                 stage=OfflineOperationStage.Device;
-                using(var key=enroll?Enrollment().EnrollFirst(tpm?DeviceKeyPolicy.TpmRequired:DeviceKeyPolicy.Software):Enrollment().OpenExisting())
+                using(var key=action==0?OpenForActivation(enrolling):Enrollment().OpenExisting())
                 {
                     stage=OfflineOperationStage.Store;
 #if CHEZHI_LICENSE_UI_TEST
@@ -640,14 +929,14 @@ internal sealed class DesktopLicenseGate : IDisposable
                     stage=OfflineOperationStage.Transfer;
                     if(action==0){store.Export(sdk,key,path);return null;}
                     if(action==3)return store.VerifyStoredForRevalidation(sdk,key,digest);
-                    return action==1?store.Import(sdk,key,path):store.VerifyStored(sdk,key);
+                    return action==1?store.ImportOrVerifySaved(sdk,key,path,out alreadyImported):store.VerifyStored(sdk,key);
                 }
             });
             if(closed||epoch!=generation)return false;
-            if(action==1&&claims!=null)offlineAdmission=null;
+            if(action==1&&claims!=null&&!alreadyImported)offlineAdmission=null;
             string message=action==0?"申请已导出。把文件交给授权管理员；它不含你的卡密。新申请会替换旧的待处理申请。":
                 claims==null?"还没有已保存的离线授权。":
-                OfflineVerificationMessage(claims,action==3);
+                (alreadyImported?"这份授权文件已保存，现有授权已重新验签。\r\n\r\n":"")+OfflineVerificationMessage(claims,action==3);
 #if CHEZHI_LICENSE_UI_TEST
             if(FixtureOfflinePath==null)
 #endif
@@ -676,7 +965,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(stage==OfflineOperationStage.Sdk)
             return "授权组件加载或完整性校验失败。请核对安装包与 SDK 是否配套，不要单独替换 DLL。（L01）";
         if(stage==OfflineOperationStage.Device)
-            return enrolling?"无法完成首次设备登记。已有设备请重新导出申请并选择「否」；请勿删除设备身份。（L02）":
+            return enrolling?"无法登记本机设备。请使用同一 Windows 账号重试；不要删除设备身份。（L02）":
                 "无法打开当前 Windows 用户的设备身份。请确认使用原 Windows 账号并联系客服，不要重新登记或删除密钥。（L03）";
         if(error is OfflineClockException)
             return "Windows 时间早于上次授权记录。请核对系统日期、时间及同步状态后重试。（L04）";
@@ -689,15 +978,21 @@ internal sealed class DesktopLicenseGate : IDisposable
         if(action==1&&error is InvalidDataException&&
             (error.Message=="Wrong offline grant length."||error.Message=="Unexpected trailing data."))
             return "授权文件格式或长度不正确，请确认是管理员签发的原始 .czlicense 文件。（L08）";
+        if(error is InvalidDataException&&error.Message=="Offline authorization has an unresolved online verification.")
+            return "上次在线复核尚未确认，已暂停使用这份离线授权。请保持联网并重新核验当前卡密。（L09）";
+        if(error is InvalidDataException&&error.Message=="Offline authorization was denied online.")
+            return "这份离线授权有服务端拒绝记录。请联网核验当前卡密或联系客服，保留原授权记录。（L09）";
         if(error is InvalidDataException&&
             (error.Message=="Grant must advance beyond signed denial floor."||
              error.Message=="Restricted offline revision requires newer signed grant."||
-             error.Message=="Offline grant does not match the last verified checkpoint for this card."||
-             error.Message=="Offline authorization was denied online."||
-             error.Message=="Offline authorization has an unresolved online verification."))
+             error.Message=="Offline grant does not match the last verified checkpoint for this card."))
             return "本地授权存在历史限制或待确认记录。请联网复核或联系客服，不要清除授权记录。（L09）";
+        if(error is InvalidDataException&&error.Message=="Stored offline grant was not verified.")
+            return "已保存的离线授权未通过当前验证。请核对设备和 Windows 时间，或联网复核后重试。请保留原记录。（L10）";
         if(action==1&&error is InvalidDataException&&error.Message=="Offline grant was not verified.")
             return "授权文件未通过验证。请核对是否对应最新设备申请、当前设备、授权期限及签发服务。（L10）";
+        if(error is IOException&&error.Message=="Offline authorization store busy.")
+            return "另一个授权操作正在使用本地记录。请稍候重试，原记录未被替换。（L11）";
         if(error is IOException||error is UnauthorizedAccessException)
             return "无法读取或写入文件或本地授权记录。请检查文件权限、占用状态及可用空间后重试。（L11）";
         return "离线授权操作未完成。请保留原记录并联系客服，提供此错误编号。（L12）";
@@ -758,12 +1053,27 @@ internal sealed class DesktopLicenseGate : IDisposable
                         default:reason="服务端已拒绝卡密授权，具体原因未确认，请核对卡密或联系客服。";break;
                     }
                     return reason+(String.IsNullOrEmpty(localMessage)?"":" "+localMessage);
-                case AuthorizationPhase.SecurityError:return "授权响应未通过安全校验。";
+                case AuthorizationPhase.SecurityError:return localMessage??"授权响应未通过安全校验。";
                 case AuthorizationPhase.Expired:return "本次在线授权需刷新，请重新联网验证；不代表卡密已到期。";
                 default:return localMessage??"尚未取得有效在线授权，请重试。";
             }
         }
     }
+    internal string DiagnosticSummary
+    {
+        get
+        {
+            // Explicit allowlist: no receipt, path, identifier, card digest,
+            // dynamic error text or configuration enters the export.
+            var phase=coordinator==null?"NoCardContext":coordinator.Phase.ToString();
+            string code="无";
+            var details=localMessage??"";
+            foreach(string candidate in new[]{"L04","L13","L14"})
+                if(details.Contains("（"+candidate+"）")){code=candidate;break;}
+            return "软件授权: "+phase+"；核验中="+busy+"；当前提示码="+code;
+        }
+    }
+
     private static string OfflineStatusMessage(OfflineGrantState state)
     {
         switch(state)
@@ -812,21 +1122,19 @@ internal sealed class DesktopLicenseGate : IDisposable
     private sealed class ActivationDialog : Form
     {
         private readonly TextBox card=new TextBox();
-        private readonly CheckBox enroll=new CheckBox(),tpm=new CheckBox(),remember=new CheckBox();
+        private readonly CheckBox remember=new CheckBox();
         private readonly Button offline=new Button();
         internal bool Remember {get{return remember.Checked;}}
         internal string Card {get{return card.Text.Trim();}}
-        internal bool FirstEnrollment {get{return enroll.Checked;}}
-        internal bool TpmRequired {get{return tpm.Checked;}}
         internal void ClearCard(){card.Clear();}
 #if CHEZHI_LICENSE_UI_TEST
         // Test-only response to the confirmation prompt. The production
         // binary never contains this delegate or the scripted UI input.
         internal Func<bool> FixtureConfirmEnrollment;
         internal void FixtureChooseOffline(){offline.PerformClick();}
-        internal void FixtureFill(string value,bool save,bool cancel,bool first)
+        internal void FixtureFill(string value,bool save,bool cancel)
         {
-            card.Text=value;remember.Checked=save;enroll.Checked=first;
+            card.Text=value;remember.Checked=save;
             if(cancel){CancelButton.PerformClick();return;}
             AcceptButton.PerformClick();
             // Declining a confirmation should leave the dialog open.
@@ -834,15 +1142,14 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(DialogResult!=DialogResult.OK&&!IsDisposed)CancelButton.PerformClick();
         }
 #endif
-        internal ActivationDialog(bool identityOnly=false,bool offlineImported=false,string reason=null)
+        internal ActivationDialog(bool identityOnly=false,bool offlineImported=false,string reason=null,bool firstUse=false)
         {
             Text="澈知科技 · 软件授权";
             StartPosition=FormStartPosition.CenterParent;
             AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Microsoft YaHei UI",10F);
             ClientSize=new Size(490,415);MinimumSize=new Size(450,395);
             MaximizeBox=false;MinimizeBox=false;
-            var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=8};
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=7};
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -853,16 +1160,14 @@ internal sealed class DesktopLicenseGate : IDisposable
             panel.Controls.Add(new Label{Text="请输入授权卡密",AutoSize=true},0,0);
             card.UseSystemPasswordChar=true;card.MaxLength=100;card.Dock=DockStyle.Top;
             panel.Controls.Add(card,0,1);
-            enroll.Text="首次登记此 Windows 用户的设备身份";enroll.AutoSize=true;
-            tpm.Text="要求 TPM 硬件保护（不可用时不降级）";tpm.AutoSize=true;tpm.Enabled=false;
-            enroll.CheckedChanged+=delegate{tpm.Enabled=enroll.Checked;if(!enroll.Checked)tpm.Checked=false;};
-            panel.Controls.Add(enroll,0,2);panel.Controls.Add(tpm,0,3);
+            if(firstUse&&!identityOnly)
+                panel.Controls.Add(new Label{Text="将为当前 Windows 账号登记设备",AutoSize=true},0,2);
             remember.Text="授权验证成功后加密保存卡密";remember.AutoSize=true;remember.Checked=!identityOnly;
-            panel.Controls.Add(remember,0,4);
-            if(identityOnly){enroll.Visible=false;tpm.Visible=false;remember.Visible=false;}
+            panel.Controls.Add(remember,0,3);
+            if(identityOnly)remember.Visible=false;
             panel.Controls.Add(new Label{Text=identityOnly?"仅在本机核对卡密与离线授权是否一致。不保存卡密，不进行联网验证或授予连接权限。":
-                offlineImported?"授权文件已导入。请填写购买的卡密继续验证，不要重复登记设备。联网不可用时按已签发授权规则处理。":
-                (String.IsNullOrEmpty(reason)?"":reason+"\n\n")+"请输入卡密并点击「验证」。已有有效离线授权时，无需预先联网；尚未取得授权文件且无法联网时，请使用下方离线激活。已有设备不要勾选首次登记。设备丢失需人工恢复。",Dock=DockStyle.Fill,AutoSize=false},0,5);
+                offlineImported?"授权文件已导入。请填写购买的卡密继续验证。联网不可用时按已签发授权规则处理。":
+                (String.IsNullOrEmpty(reason)?"":reason+"\n\n")+"请输入卡密并点击「验证」。已有有效离线授权时，无需预先联网；尚未取得授权文件且无法联网时，请使用下方离线激活。程序会自动识别本机设备身份。",Dock=DockStyle.Fill,AutoSize=false},0,4);
             var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
             var ok=new Button{Text=identityOnly?"核对卡密":"验证",AutoSize=true};var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true};
             ok.Click+=delegate{
@@ -873,20 +1178,20 @@ internal sealed class DesktopLicenseGate : IDisposable
                     return;
                 }
                 Array.Clear(normalized,0,normalized.Length);
-                if(enroll.Checked)
+                if(firstUse&&!identityOnly)
                 {
 #if CHEZHI_LICENSE_UI_TEST
                     if(FixtureConfirmEnrollment==null||!FixtureConfirmEnrollment())return;
 #else
-                    if(MessageBox.Show(this,"确认这是首次登记？已有设备身份不得重新登记。","设备登记",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
+                    if(MessageBox.Show(this,"继续后将在当前 Windows 账号上创建本机设备身份。是否继续？","设备登记",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
 #endif
                 }
                 DialogResult=DialogResult.OK;Close();
             };
-            actions.Controls.Add(ok);actions.Controls.Add(cancel);panel.Controls.Add(actions,0,6);
+            actions.Controls.Add(ok);actions.Controls.Add(cancel);panel.Controls.Add(actions,0,5);
             offline.Text="离线激活（无需电脑预先联网）";offline.Dock=DockStyle.Top;offline.AutoSize=true;
             offline.Click+=delegate{DialogResult=DialogResult.Retry;Close();};
-            if(!identityOnly)panel.Controls.Add(offline,0,7);
+            if(!identityOnly)panel.Controls.Add(offline,0,6);
             Controls.Add(panel);AcceptButton=ok;CancelButton=cancel;
         }
     }

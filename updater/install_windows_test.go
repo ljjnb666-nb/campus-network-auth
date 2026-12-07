@@ -17,6 +17,32 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestInstallLeaseRefusesPendingManualRecovery(t *testing.T) {
+	state := filepath.Join(t.TempDir(), wintransaction.RootName)
+	if err := wintransaction.EnsurePrivateDirectory(state); err != nil {
+		t.Fatal(err)
+	}
+	manual := filepath.Join(state, workerDir, "manual-install")
+	if err := os.MkdirAll(manual, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(manual, "pending")
+	if err := os.WriteFile(marker, []byte("1.1.2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tx := desktopTransaction{state: state}
+	defer tx.unlock()
+	if err := tx.lock(); err == nil || err.Error() != "manual installation needs recovery" {
+		t.Fatalf("expected pending manual recovery to block automatic installation: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.lock(); err != nil {
+		t.Fatalf("automatic installation remained blocked after manual recovery: %v", err)
+	}
+}
+
 func TestInstallDesktopChild(t *testing.T) {
 	if os.Getenv("CHEZHI_TEST_INSTALL_DESKTOP_CHILD") != "1" {
 		return

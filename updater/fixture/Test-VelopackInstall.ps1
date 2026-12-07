@@ -322,6 +322,10 @@ try {
     Invoke-Cli $TransactionDriver @($base, 'bundle', 'extract')
     # Unique product id and path keep this fixture independent of real CheZhi.
     Invoke-Installer $setupA @('--silent', '--installto', $root)
+    $registeredRoot = (Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$identity" -Name InstallLocation).InstallLocation
+    if ([IO.Path]::GetFullPath($registeredRoot).TrimEnd('\') -ine $root.TrimEnd('\')) {
+        throw 'Velopack did not register the selected install directory.'
+    }
     Invoke-Fixture 0
     $original = Read-Health 'A'
     $cipher = (Get-FileHash -LiteralPath (Join-Path $data 'fixture.dpapi')).Hash

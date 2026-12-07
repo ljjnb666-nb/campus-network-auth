@@ -29,6 +29,10 @@ internal static class DesktopLicenseOnlineSmoke
         var stage=DesktopLicenseGate.OfflineOperationStage.Transfer;
         Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidOperationException("No pending offline request.")).Contains("L07"),"pending request diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(1,stage,false,new InvalidDataException("Offline grant was not verified.")).Contains("L10"),"grant verification diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new InvalidDataException("Stored offline grant was not verified.")).Contains("L10"),"stored grant verification diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new InvalidDataException("Offline authorization has an unresolved online verification.")).Contains("尚未确认"),"unconfirmed verification diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new InvalidDataException("Offline authorization was denied online.")).Contains("拒绝记录"),"denied grant diagnostic");
+        Check(DesktopLicenseGate.OfflineFailureMessage(2,stage,false,new IOException("Offline authorization store busy.")).Contains("L11"),"offline store contention diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(0,stage,false,new IOException("secret path",unchecked((int)0x80070050))).Contains("L06"),"existing file diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(0,DesktopLicenseGate.OfflineOperationStage.Device,true,new Exception("secret")).Contains("L02"),"enrollment diagnostic");
         Check(DesktopLicenseGate.OfflineFailureMessage(1,DesktopLicenseGate.OfflineOperationStage.Sdk,false,new Exception("secret")).Contains("L01"),"SDK diagnostic");
@@ -74,6 +78,19 @@ internal static class DesktopLicenseOnlineSmoke
         using(RegistryKey record=Registry.CurrentUser.OpenSubKey(enrollment.FixturePath))
             Check(record==null,label);
     }
+    private static void CheckTpmPolicy()
+    {
+        Check(DesktopLicenseGate.ChooseFirstUsePolicy(delegate{return true;})==DeviceKeyPolicy.TpmRequired,
+            "available TPM not selected");
+        Check(DesktopLicenseGate.ChooseFirstUsePolicy(delegate{return false;})==DeviceKeyPolicy.Software,
+            "unavailable TPM did not select non-exportable software provider");
+        foreach(uint code in new uint[]{0x80090029,0x80090030,0x80280007,0x8028400F,0x80290405})
+            Check(DesktopLicenseGate.IsTpmUnavailable(unchecked((int)code)),"known compatibility status rejected");
+        foreach(uint code in new uint[]{0x80070005,0x80090010,0x80090016,0x80090020,0x80290407,0x8029041B})
+            Check(!DesktopLicenseGate.IsTpmUnavailable(unchecked((int)code)),"failure incorrectly allowed software fallback");
+        Console.WriteLine("PASS TPM preference, compatibility-only fallback, no downgrade on authorization/integrity errors");
+    }
+
     private static async Task Run(Form owner,Guid id)
     {
         var enrollment=DeviceEnrollment.Fixture(id);
@@ -95,20 +112,18 @@ internal static class DesktopLicenseOnlineSmoke
             Check(!await gate.VerifyAsync(owner,false),"missing card admitted");
             CheckNoIdentity(enrollment,"silent enrollment");
             gate.FixtureCard=FixtureCard;gate.FixtureRemember=true;
-            Check(!await gate.VerifyAsync(owner,true)&&!gate.Allowed,"implicit enrollment admitted");
-            CheckNoIdentity(enrollment,"manual card created identity without consent");
-            gate.FixtureFirst=true;gate.FixtureCancel=true;
+            gate.FixtureCancel=true;
             Check(!await gate.VerifyAsync(owner,true)&&!gate.Allowed,"cancelled enrollment admitted");
             CheckNoIdentity(enrollment,"cancelled enrollment created identity");
             gate.FixtureCancel=false;gate.FixtureConfirmFirst=false;
             Check(!await gate.VerifyAsync(owner,true)&&!gate.Allowed&&gate.FixtureConfirmationCount==1,"declined confirmation admitted");
             CheckNoIdentity(enrollment,"declined enrollment created identity");
             gate.FixtureConfirmFirst=true;
-            Check(await gate.VerifyAsync(owner,true)&&gate.Allowed&&gate.FixtureDialogCount==4&&gate.FixtureConfirmationCount==2,"explicit first enrollment and activation");
+            Check(await gate.VerifyAsync(owner,true)&&gate.Allowed&&gate.FixtureDialogCount==3&&gate.FixtureConfirmationCount==2,"automatic first-use detection with consent");
+            Check(KeyExists(enrollment.FixtureSlot()),"first online activation did not use the Windows software provider");
             Check(gate.FixtureLastVerifyButtonText=="验证","online/offline-neutral activation button");
             using(WindowsDeviceKey key=enrollment.OpenExisting())fp=key.Fingerprint;
             Check(gate.Message.Contains("当前授权验证通过")&&gate.Message.Contains("卡密实际"),"verified online paid expiry not displayed");
-            gate.FixtureFirst=false;
             byte[] saved=store.Load(fp,CandidateTrust.Scope);
             Check(saved!=null&&System.Text.Encoding.ASCII.GetString(saved)==FixtureCard,"verified save");
             Array.Clear(saved,0,saved.Length);
@@ -135,12 +150,12 @@ internal static class DesktopLicenseOnlineSmoke
             Check(store.Load(fp,CandidateTrust.Scope)==null,"forget record");
             Check(!await gate.VerifyAsync(owner,false),"forgotten card restored");
             Guid originalSlot=enrollment.FixtureSlot();
-            gate.FixtureCard=FixtureCard;gate.FixtureFirst=true;gate.FixtureRemember=true;
-            Check(!await gate.VerifyAsync(owner,true)&&!gate.Allowed&&gate.FixtureConfirmationCount==1,"duplicate enrollment admitted");
-            Check(enrollment.FixtureSlot()==originalSlot,"duplicate enrollment replaced slot");
-            Check(store.Load(fp,CandidateTrust.Scope)==null,"failed enrollment saved card");
-            gate.FixtureFirst=false;
-            Check(await gate.VerifyAsync(owner,true)&&gate.Allowed,"existing identity could not recover through manual activation");
+            gate.FixtureCard=FixtureCard;gate.FixtureRemember=true;
+            gate.FixtureConfirmFirst=false;
+            gate.FixtureTpmAvailable=delegate{throw new InvalidOperationException("existing identity must not probe TPM");};
+            Check(await gate.VerifyAsync(owner,true)&&gate.Allowed&&gate.FixtureConfirmationCount==0,
+                "existing identity prompted to enroll instead of reopening");
+            Check(enrollment.FixtureSlot()==originalSlot,"activation replaced the existing device");
         }
         using(WindowsDeviceKey key=enrollment.OpenExisting())
             Check(Convert.ToBase64String(key.Fingerprint)==Convert.ToBase64String(fp),"identity changed");
@@ -244,13 +259,76 @@ internal static class DesktopLicenseOnlineSmoke
             Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed&&!gate.Busy,label+" silent");
             gate.FixtureCard=FixtureCard;gate.FixtureRemember=true;
             Check(!await gate.VerifyAsync(owner,true)&&!gate.Allowed&&!gate.Busy,label+" reopen");
-            gate.FixtureFirst=true;
-            Check(!await gate.VerifyAsync(owner,true)&&!gate.Allowed&&!gate.Busy,label+" reenroll");
+            Check(gate.FixtureConfirmationCount==0,label+" prompted as a new device");
+            gate.FixtureOfflinePath=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".czrequest");
+            Check(!await gate.ManageOfflineAsync(owner,0)&&gate.FixtureConfirmationCount==0&&
+                !File.Exists(gate.FixtureOfflinePath),label+" exported or tried to enroll");
         }
         Check(Convert.ToBase64String(before)==Convert.ToBase64String(RecordBytes(e)),label+" changed record");
         using(RegistryKey card=Registry.CurrentUser.OpenSubKey(LicenseCardStore.Fixture(id).FixturePath))
             Check(card==null,label+" created card record");
     }
+    private static async Task RunFirstUseExport(Form owner)
+    {
+        Guid id=Guid.NewGuid();
+        var e=DeviceEnrollment.Fixture(id);
+        string start=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".czrequest");
+        string again=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".czrequest");
+        byte[] fp=null;
+        try
+        {
+            using(var gate=new DesktopLicenseGate(id))
+            {
+                gate.FixtureOfflinePath=start;gate.FixtureConfirmFirst=false;
+                Check(!await gate.ManageOfflineAsync(owner,0)&&!File.Exists(start),"cancelled offline enrollment exported");
+                CheckNoIdentity(e,"cancelled export created identity");
+                gate.FixtureConfirmFirst=true;
+                Check(await gate.ManageOfflineAsync(owner,0)&&File.ReadAllText(start).Length==468,"first offline export");
+                Check(gate.FixtureConfirmationCount==2,"first export did not detect first-use consent");
+                Guid slot=e.FixtureSlot();
+                Check(KeyExists(slot),"first offline export did not use the Windows software provider");
+                using(var key=e.OpenExisting())fp=key.Fingerprint;
+                gate.FixtureOfflinePath=again;gate.FixtureConfirmFirst=false;
+                Check(await gate.ManageOfflineAsync(owner,0)&&File.ReadAllText(again).Length==468&&
+                    gate.FixtureConfirmationCount==2&&e.FixtureSlot()==slot,"repeat export did not reuse current identity");
+            }
+        }
+        finally
+        {
+            File.Delete(start);File.Delete(again);
+            if(fp!=null)Registry.CurrentUser.DeleteSubKeyTree(OfflineLicenseStore.Fixture(id,fp,CandidateTrust.Scope).FixturePath,false);
+            Cleanup(id);
+        }
+        Console.WriteLine("PASS first offline export with consent; repeat export reused the same CNG identity");
+    }
+
+    private static async Task RunMissingEnrollmentWithHistory(Form owner)
+    {
+        foreach(bool offline in new[]{false,true})
+        {
+            Guid id=Guid.NewGuid();
+            var e=DeviceEnrollment.Fixture(id);
+            var offlineStore=OfflineLicenseStore.Fixture(id,new byte[32],CandidateTrust.Scope);
+            string path=offline?offlineStore.FixturePath:LicenseCardStore.Fixture(id).FixturePath;
+            string output=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".czrequest");
+            try
+            {
+                using(var marker=Registry.CurrentUser.CreateSubKey(path)){}
+                using(var gate=new DesktopLicenseGate(id))
+                {
+                    gate.FixtureCard=FixtureCard;gate.FixtureOfflinePath=output;
+                    Check(!await gate.VerifyAsync(owner,true)&&gate.FixtureConfirmationCount==0,
+                        "missing record with prior license prompted for enrollment");
+                    Check(!await gate.ManageOfflineAsync(owner,0)&&gate.FixtureConfirmationCount==0&&!File.Exists(output),
+                        "missing record with prior license attempted offline enrollment");
+                    CheckNoIdentity(e,"missing record with prior license was recreated");
+                }
+            }
+            finally{File.Delete(output);Registry.CurrentUser.DeleteSubKeyTree(path,false);Cleanup(id);}
+        }
+        Console.WriteLine("PASS prior card or offline record blocks first-use when enrollment record is missing");
+    }
+
     private static async Task RunEnrollmentFaults(Form owner)
     {
         foreach(int stage in new[]{1,2})
@@ -482,11 +560,77 @@ internal static class DesktopLicenseOnlineSmoke
                         "activation dialog signed import and matching card admission");
                 }
                 Console.WriteLine("PASS activation dialog offline entry, cancel, signed export/import and matching card admission");
+                using(var serviceGate=new DesktopLicenseGate(id))
+                {
+                    Check(serviceGate.HasSavedServiceAuthorization(),"signed saved lease did not authorize service preparation");
+                    Check(!serviceGate.HasSavedServiceAuthorization(new byte[32]),"service preparation accepted a mismatched current card");
+                }
+                using(var interrupted=new DesktopLicenseGate(id))
+                {
+                    interrupted.FixtureAfterDispatch=delegate{
+                        interrupted.Invalidate(recheckWhenIdle:true,networkChange:true);
+                        Check(!interrupted.Allowed,"network change left stale admission open");
+                    };
+                    Check(!await interrupted.VerifyAsync(owner,false)&&!interrupted.Allowed,
+                        "an invalidated request granted authorization");
+                    Check(store.VerifyStored(sdk,key)!=null,
+                        "network change stranded a valid signed lease after a transport-only failure");
+                    interrupted.FixtureAfterDispatch=null;
+                    // The SDK still enforces its five-second transport retry delay.
+                    await Task.Delay(5100);
+                    Check(await interrupted.VerifyAsync(owner,false)&&interrupted.Allowed,
+                        "offline retry after transport backoff did not admit the verified signed lease");
+                }
+                Console.WriteLine("PASS transport-only completion during network change settles its fresh offline checkpoint");
                 using(var gate=new DesktopLicenseGate(id))
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"offline software admission failed");
+                using(var fixtureRecord=Registry.CurrentUser.OpenSubKey(store.FixturePath,true))
+                {
+                    // Restore the unmodified disposable fixture for the
+                    // later denial, TLS and higher-revision scenarios.
+                    var original=(byte[])fixtureRecord.GetValue("State");
+                    try
+                    {
+                        store.FixtureUnixNow=DateTimeOffset.UtcNow.ToUnixTimeSeconds()+600;
+                        Check(store.VerifyStored(sdk,key).Revision==7,"could not persist fixture high-water mark");
+                        store.FixtureUnixNow=null;
+                        using(var gate=new DesktopLicenseGate(id))
+                            Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed,
+                                "corrected clock admitted offline without trusted online proof");
+                        File.Delete(mode);
+                        using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
+                            Check(await gate.VerifyAsync(owner,false)&&gate.Allowed&&gate.Message.Contains("L04"),
+                                "corrected clock could not obtain online-only authorization");
+                        bool offlineBlocked=false;
+                        try{store.VerifyStored(sdk,key);}
+                        catch(OfflineClockException){offlineBlocked=true;}
+                        Check(offlineBlocked,"online-only authorization lowered the offline clock floor");
+                    }
+                    finally
+                    {
+                        store.FixtureUnixNow=null;
+                        fixtureRecord.SetValue("State",original,RegistryValueKind.Binary);
+                        File.WriteAllText(mode,"unavailable");
+                    }
+                }
+                Console.WriteLine("PASS corrected system time admits only fresh online proof without resetting the offline clock floor");
                 using(var gate=new DesktopLicenseGate(id))
                 {
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"reopened offline admission failed");
+                    using(var held=new System.Threading.ManualResetEventSlim())
+                    using(var release=new System.Threading.ManualResetEventSlim())
+                    {
+                        var holder=Task.Run(delegate{store.FixtureWhileLeaseHeld(delegate{
+                            held.Set();release.Wait(TimeSpan.FromSeconds(10));
+                        });});
+                        try
+                        {
+                            Check(held.Wait(TimeSpan.FromSeconds(5))&&!gate.Allowed,
+                                "busy offline store granted admission without rechecking the state");
+                        }
+                        finally{release.Set();holder.GetAwaiter().GetResult();}
+                        Check(gate.Allowed,"transient lock ownership discarded a valid offline candidate");
+                    }
                     byte[] trustedCA=CandidateTrust.CA;
                     try
                     {
@@ -497,6 +641,12 @@ internal static class DesktopLicenseOnlineSmoke
                         Check(!gate.Allowed,"an unresolved attempt in another gate retained cached offline admission");
                     }
                     finally{CandidateTrust.CA=trustedCA;}
+                    using(var pending=new DesktopLicenseGate(id))
+                    {
+                        Check(!await pending.VerifyAsync(owner,false)&&!pending.Allowed&&pending.Message.Contains("L09"),
+                            "transport failure hid or admitted an unresolved offline lease");
+                        Check(!pending.HasSavedServiceAuthorization(),"unresolved lease admitted service preparation");
+                    }
                     File.Delete(mode);
                     await Task.Delay(5100);
                     gate.FixtureRenewDue();
@@ -511,7 +661,10 @@ internal static class DesktopLicenseOnlineSmoke
                 }
                 File.WriteAllText(mode,"unavailable");
                 using(var gate=new DesktopLicenseGate(id))
+                {
                     Check(!await gate.VerifyAsync(owner,false)&&!gate.Allowed,"reopened gate ignored online denial");
+                    Check(!gate.HasSavedServiceAuthorization(),"denied lease admitted service preparation");
+                }
                 foreach(string rejected in new[]{firstGrant,grant})
                 {
                     bool denied=false;
@@ -546,6 +699,7 @@ internal static class DesktopLicenseOnlineSmoke
                 File.WriteAllText(mode,"unavailable");
                 using(var gate=new DesktopLicenseGate(id))
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"newer grant did not recover offline admission");
+
             }
             finally
             {
@@ -708,10 +862,14 @@ internal static class DesktopLicenseOnlineSmoke
                 owner.Shown+=async delegate{
                     try
                     {
+                        CheckTpmPolicy();
                         await Run(owner,id);
                         await RunLifecycle(owner,id);
+                        await RunFirstUseExport(owner);
+                        await RunMissingEnrollmentWithHistory(owner);
                         await RunEnrollmentFaults(owner);
-                        await Program.CheckOnlineMainWindowFixture(id,FixtureCard);
+                        await Program.CheckOnlineMainWindowFixture(id,FixtureCard,
+                            Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[0])),"offline-mode"));
                         await CheckOfflineRecovery(owner,id,Path.GetDirectoryName(Path.GetFullPath(args[0])));
                         CheckAutomaticLeaseStore(id);
                         await CheckAutomaticLeaseRuntime(owner,id,Path.GetDirectoryName(Path.GetFullPath(args[0])));

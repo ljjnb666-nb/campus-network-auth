@@ -84,7 +84,9 @@ internal static class CandidateTrust {
         @{arg='--self-test-service-gate invalid';code=2;label='legacy gate command'},
         @{arg='--self-test-stub';code=2;label='legacy stub'}
     )
-    Test-DeniedProcessBatch -Binary $exe -Cases $negativeCases
+    Test-DeniedProcessBatch -Binary $exe -Cases ($negativeCases + @(
+        @{arg='--admin-prepare not-a-journal-id S-1-5-18';code=28;label='invalid prepare journal binding'}
+    ))
     Write-Host 'PASS licensed candidate x64 compile, privileged prepare and self-test denial; concurrent negative CLI probes'
     if ($VelopackAssemblyPath -or $NewtonsoftAssemblyPath) {
         if (!$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath) { throw 'Both pinned runtime assemblies are required' }
@@ -101,6 +103,7 @@ internal static class CandidateTrust {
         & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_VELOPACK,CHEZHI_UPDATE_INSTALL,CHEZHI_DESKTOP_HANDOFF "/out:$installerCandidate" "/r:$velo" "/r:$json" $refs $sources $trust $updateSource $previewTrust $leaseSource $healthSource $handoffSource
         if ($LASTEXITCODE -ne 0) { throw 'Licensed Velopack startup compile failed' }
         Test-DeniedProcessBatch -Binary $installerCandidate -Cases ($negativeCases + @(
+            @{arg='--admin-prepare not-a-journal-id S-1-5-18';code=28;label='invalid prepare journal binding'},
             @{arg='--chezhi-update-health abc';code=2;label='malformed startup receipt nonce'},
             @{arg='--veloapp-install 1.0.0';code=0;label='Velopack install lifecycle exit'},
             @{arg='--veloapp-updated 1.1.0';code=0;label='Velopack update lifecycle exit'}

@@ -1,0 +1,283 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$PackagedBaseline,
+    [Parameter(Mandatory)][string]$CandidateDirectory,
+    [string]$AlternateDriveParent
+)
+$ErrorActionPreference = 'Stop'
+$updater = Split-Path $PSScriptRoot -Parent
+$temp = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('chezhi-manual-test-' + [guid]::NewGuid().ToString('N')))).FullName
+$alternate = $null
+try {
+    if ($AlternateDriveParent) {
+        $parent = (Resolve-Path -LiteralPath $AlternateDriveParent).ProviderPath
+        if ([IO.Path]::GetPathRoot($parent) -eq [IO.Path]::GetPathRoot($temp)) { throw 'Expected a different drive for the rollback fixture.' }
+        $alternate = (New-Item -ItemType Directory -Path (Join-Path $parent ('chezhi-manual-test-' + [guid]::NewGuid().ToString('N')))).FullName
+    }
+    $test = Join-Path $temp 'ManualInstallerSmoke.cs'
+    @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+internal static class ManualInstallerBuild {
+    internal const string Version = "1.1.1";
+    internal static readonly Dictionary<string,string> ExpectedFiles = new Dictionary<string,string>();
+}
+
+internal static class ManualInstallerSmoke {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    private static void Require(bool valid) {
+        if (!valid) throw new Exception("Manual installer version policy failed.");
+    }
+    private static void TestSetupProcess(string scratch) {
+        var executable = Assembly.GetExecutingAssembly().Location;
+        Require(ManualInstallerProcess.Run(executable) == 41);
+        Require(ManualInstallerProcess.Run(executable, Path.Combine(scratch, "Custom Apps", "CheZhiCampus")) == 43);
+        var marker = Path.Combine(scratch, "setup-child.pid");
+        using (var wrapper = new Process()) {
+            wrapper.StartInfo = new ProcessStartInfo(executable, "--test-wrapper") { UseShellExecute = false };
+            wrapper.StartInfo.EnvironmentVariables["CHEZHI_TEST_CHILD_MARKER"] = marker;
+            wrapper.Start();
+            var deadline = Stopwatch.StartNew();
+            while (!File.Exists(marker) && !wrapper.HasExited && deadline.ElapsedMilliseconds < 10000)
+                Thread.Sleep(50);
+            Require(!wrapper.HasExited && File.Exists(marker));
+            using (var child = Process.GetProcessById(Int32.Parse(File.ReadAllText(marker)))) {
+                Require(!child.HasExited);
+                wrapper.Kill();
+                Require(wrapper.WaitForExit(5000));
+                Require(child.WaitForExit(5000));
+            }
+        }
+        File.Delete(marker);
+        var elapsed = Stopwatch.StartNew();
+        Environment.SetEnvironmentVariable("CHEZHI_TEST_CHILD_MARKER", marker);
+        try {
+            bool timedOut = false;
+            try { ManualInstallerProcess.RunBounded(executable, null, 3000); }
+            catch (TimeoutException) { timedOut = true; }
+            Require(timedOut && elapsed.ElapsedMilliseconds < 10000 && File.Exists(marker));
+            try {
+                using (var child = Process.GetProcessById(Int32.Parse(File.ReadAllText(marker)))) Require(child.HasExited);
+            }
+            catch (ArgumentException) { } // The child exited and its process ID was retired.
+        }
+        finally { Environment.SetEnvironmentVariable("CHEZHI_TEST_CHILD_MARKER", null); }
+        Console.WriteLine("PASS setup exit-code propagation, bounded timeout and child termination");
+    }
+
+    private static void TestManualRecovery(string scratch, string oldManifest, Version oldVersion, Version target) {
+        var worker = Path.Combine(scratch, "recovery-worker");
+        var root = Path.Combine(scratch, "recovery-product");
+        var current = Path.Combine(root, "current");
+        var receipt = Path.Combine(current, "sq.version");
+        Directory.CreateDirectory(current);
+        File.WriteAllText(receipt, oldManifest);
+        File.WriteAllText(Path.Combine(current, "fixture-old-data"), "preserve old payload");
+
+        using (var resource = new MemoryStream(new byte[] { 1, 2, 3 })) {
+            try {
+                ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
+                    Require(!Directory.Exists(root));
+                    Directory.CreateDirectory(current);
+                    throw new InvalidOperationException("simulated setup failure");
+                });
+                throw new Exception("Installation failure was not reported.");
+            } catch (InvalidOperationException e) {
+                Require(e.Message == "simulated setup failure");
+            }
+        }
+        Require(ManualInstaller.ReadInstalledVersion(root) == oldVersion);
+        Require(File.ReadAllText(Path.Combine(current, "fixture-old-data")) == "preserve old payload");
+
+        // Recreate on-disk state left by a wrapper terminated during Setup.
+        var journal = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
+        Directory.CreateDirectory(journal);
+        File.WriteAllText(Path.Combine(journal, DesktopUpdateLease.ManualPending), oldVersion.ToString());
+        Directory.Move(root, Path.Combine(journal, "previous"));
+        Directory.CreateDirectory(current);
+        var image = Path.Combine(journal, "VelopackSetup.exe");
+        using (var busy = new FileStream(image, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) {
+            try {
+                ManualInstaller.RestoreInterrupted(worker, root);
+                throw new Exception("Recovery proceeded with a busy installer image.");
+            } catch (IOException) { }
+        }
+        Require(DesktopUpdateLease.HasManualRecovery(journal));
+        ManualInstaller.RestoreInterrupted(worker, root);
+        Require(!DesktopUpdateLease.HasManualRecovery(journal));
+        ManualInstaller.RestoreInterrupted(worker, root);
+        Require(ManualInstaller.ReadInstalledVersion(root) == oldVersion);
+        Require(File.ReadAllText(Path.Combine(current, "fixture-old-data")) == "preserve old payload");
+
+        SafeFileHandle openJournal = null;
+        try {
+            using (var resource = new MemoryStream(new byte[] { 1, 2, 3 })) {
+                ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
+                    // Keep the directory itself open without FILE_SHARE_DELETE.
+                    openJournal = CreateFile(journal, 0x80000000, 3, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+                    Require(!openJournal.IsInvalid);
+                    Directory.CreateDirectory(current);
+                    File.WriteAllText(receipt, oldManifest.Replace(oldVersion.ToString(), target.ToString()));
+                });
+            }
+            Require(File.Exists(Path.Combine(journal, "finished")));
+        } finally {
+            if (openJournal != null) openJournal.Dispose();
+        }
+        Require(!DesktopUpdateLease.HasManualRecovery(journal));
+        Require(ManualInstaller.ReadInstalledVersion(root) == target);
+        Require(ManualInstaller.ValidateInstallRoot(Path.Combine(scratch, "CheZhiCampus"), worker) == Path.Combine(scratch, "CheZhiCampus"));
+        try { ManualInstaller.ValidateInstallRoot(Path.Combine(worker, "CheZhiCampus"), worker); throw new Exception("Unsafe destination accepted."); }
+        catch (IOException) { }
+        Console.WriteLine("PASS manual transaction rollback, interrupted recovery, busy-image refusal and commit with journal directory busy");
+    }
+
+    private static void TestCrossDriveRecovery(string scratch, string alternate, string manifest, Version oldVersion, Version target) {
+        var root = Path.Combine(alternate, "CheZhiCampus");
+        var worker = Path.Combine(scratch, "cross-drive-worker");
+        Directory.CreateDirectory(worker);
+        Directory.CreateDirectory(Path.Combine(root, "current"));
+        File.WriteAllText(Path.Combine(root, "current", "sq.version"), manifest);
+        using (var resource = new MemoryStream(new byte[] { 1 })) {
+            try {
+                ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
+                    Require(!Directory.Exists(root));
+                    Directory.CreateDirectory(root);
+                    File.WriteAllText(Path.Combine(root, "partial"), "discard");
+                    throw new InvalidOperationException("isolated cross-drive failure");
+                });
+                throw new Exception("Expected interrupted setup.");
+            } catch (InvalidOperationException e) { Require(e.Message == "isolated cross-drive failure"); }
+        }
+        Require(ManualInstaller.ReadInstalledVersion(root) == oldVersion && !File.Exists(Path.Combine(root, "partial")));
+        Require(!DesktopUpdateLease.HasManualRecovery(Path.Combine(worker, DesktopUpdateLease.ManualDirectory)));
+        Console.WriteLine("PASS cross-drive failed upgrade restored original directory");
+    }
+    internal static int Main(string[] args) {
+        if (args.Length == 3 && args[0] == "--silent" && args[1] == "--installto")
+            return args[2].EndsWith(@"\Custom Apps\CheZhiCampus", StringComparison.Ordinal) ? 43 : 44;
+        if (args.Length == 1 && args[0] == "--silent") {
+            var marker = Environment.GetEnvironmentVariable("CHEZHI_TEST_CHILD_MARKER");
+            if (marker == null) return 41;
+            var temporary = marker + ".tmp";
+            using (var child = Process.GetCurrentProcess())
+                File.WriteAllText(temporary, child.Id.ToString());
+            File.Move(temporary, marker);
+            Thread.Sleep(30000);
+            return 42;
+        }
+        if (args.Length == 1 && args[0] == "--test-wrapper")
+            return (int)ManualInstallerProcess.Run(Assembly.GetExecutingAssembly().Location);
+        TestSetupProcess(args[0]);
+        const long reserve = 128L * 1024L * 1024L;
+        Require(ManualInstaller.HasMinimumSetupSpace(10, reserve + 30, 0, true));
+        Require(!ManualInstaller.HasMinimumSetupSpace(10, reserve + 29, 0, true));
+        Require(ManualInstaller.HasMinimumSetupSpace(10, 10, reserve + 20, false));
+        Require(!ManualInstaller.HasMinimumSetupSpace(10, 9, reserve + 20, false));
+        Require(!ManualInstaller.HasMinimumSetupSpace(10, 10, reserve + 19, false));
+        Require(!ManualInstaller.HasMinimumSetupSpace(Int64.MaxValue, Int64.MaxValue, Int64.MaxValue, true));
+        var root = Path.Combine(args[0], "isolated-install");
+        var current = Path.Combine(root, "current");
+        var previous = Version.Parse("1.0.0");
+        var target = Version.Parse("1.1.1");
+        Require(ManualInstaller.ReadInstalledVersion(root) == null);
+        Require(ManualInstaller.ShouldInstall(null, target, false));
+        Directory.CreateDirectory(current);
+        var manifest = Path.Combine(current, "sq.version");
+        var good = "<package xmlns=\"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd\"><metadata><id>CheZhiCampus</id><version>1.0.0</version><mainExe>CheZhi-LicensedCandidate.exe</mainExe><os>win</os><machineArchitecture>x64</machineArchitecture></metadata></package>";
+        TestManualRecovery(args[0], good, previous, target);
+        if (args.Length == 2) {
+            try { TestCrossDriveRecovery(args[0], args[1], good, previous, target); }
+            catch (Exception e) {
+                Console.Error.WriteLine(e.GetType().FullName + ": " + e.Message + "\n" + e.StackTrace);
+                return 5;
+            }
+        }
+        File.WriteAllText(manifest, good);
+        Require(ManualInstaller.ReadInstalledVersion(root) == previous);
+        Require(ManualInstaller.ShouldInstall(previous, target, false));
+        Require(!ManualInstaller.ShouldInstall(target, target, true));
+        Require(ManualInstaller.ShouldInstall(target, target, false));
+        var name = "payload.bin";
+        var digest = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        Require(!ManualInstaller.MatchesInstalledFile(current, name, digest));
+        File.WriteAllBytes(Path.Combine(current, name), new byte[] { 97, 98, 99 });
+        Require(ManualInstaller.MatchesInstalledFile(current, name, digest));
+        File.WriteAllBytes(Path.Combine(current, name), new byte[] { 97, 98, 100 });
+        Require(!ManualInstaller.MatchesInstalledFile(current, name, digest));
+        try { ManualInstaller.ShouldInstall(target, previous, false); return 3; }
+        catch (InvalidOperationException) { }
+        File.WriteAllText(manifest, good.Replace("<id>CheZhiCampus</id>", "<id>DifferentProduct</id>"));
+        try { ManualInstaller.ReadInstalledVersion(root); return 4; }
+        catch (InvalidDataException) { }
+        bool damaged;
+        var main = "CheZhi-LicensedCandidate.exe";
+        ManualInstallerBuild.ExpectedFiles[main] = digest;
+        var exe = Path.Combine(current, main);
+        File.WriteAllBytes(exe, new byte[] { 97, 98, 99 });
+        File.Delete(manifest);
+        Require(ManualInstaller.ReadRepairableVersion(root, out damaged) == target && damaged);
+        File.WriteAllText(manifest, "<package>");
+        Require(ManualInstaller.ReadRepairableVersion(root, out damaged) == target && damaged);
+        File.WriteAllText(manifest, good.Replace("1.0.0", "9.0.0"));
+        Require(ManualInstaller.ReadRepairableVersion(root, out damaged) == Version.Parse("9.0.0") && !damaged);
+        File.Delete(manifest);
+        File.Delete(exe);
+        try { ManualInstaller.ReadRepairableVersion(root, out damaged); return 6; }
+        catch (InvalidDataException) { }
+        Console.WriteLine("PASS first install, forward upgrade, healthy repeat, same-version repair, downgrade and wrong product");
+        return 0;
+    }
+}
+'@ | Set-Content -LiteralPath $test -Encoding utf8
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    $exe = Join-Path $temp 'ManualInstallerSmoke.exe'
+    & $csc /nologo /platform:x64 /main:ManualInstallerSmoke /r:System.Windows.Forms.dll /r:System.Xml.dll "/out:$exe" $test `
+        (Join-Path $updater 'desktop/ManualInstaller.cs') (Join-Path $updater 'desktop/ManualInstallerProcess.cs') `
+        (Join-Path $updater 'desktop/DesktopUpdateLease.cs')
+    if ($LASTEXITCODE) { throw 'Manual installer policy test compilation failed.' }
+    $testArguments = @($temp)
+    if ($alternate) { $testArguments += $alternate }
+    & $exe @testArguments
+    if ($LASTEXITCODE) { throw 'Manual installer policy test failed.' }
+
+    $candidate = Join-Path $temp 'candidate'
+    $null = New-Item -ItemType Directory -Path $candidate
+    $manifest = Get-Content -LiteralPath (Join-Path $CandidateDirectory 'candidate-manifest.json') -Raw | ConvertFrom-Json
+    $previous = Get-Content -LiteralPath $PackagedBaseline -Raw | ConvertFrom-Json
+    foreach ($version in @($previous.version, '0.0.0')) {
+        $manifest.updateVersion = $version
+        $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $candidate 'candidate-manifest.json')
+        try {
+            & (Join-Path $updater 'Pack-WindowsCandidate.ps1') -CandidateDirectory $candidate -VpkArchive 'unused' `
+                -Dotnet 'unused' -DotnetSha256 ('a' * 64) -OutputDirectory (Join-Path $temp 'must-not-exist') `
+                -PreviousPackageManifest $PackagedBaseline -HostedSourceFixture:($manifest.sourceKind -ceq 'HOSTED_MUTABLE_FIXTURE')
+            throw 'Stale version reached packaging.'
+        } catch {
+            if ($_.Exception.Message -notlike '*must be newer than previous version*') { throw }
+        }
+    }
+    Write-Output 'PASS packaging rejects identical and lower versions before invoking Velopack'
+} finally {
+    if ($alternate -and (Test-Path -LiteralPath $alternate)) {
+        $resolvedAlternate = (Resolve-Path -LiteralPath $alternate).ProviderPath
+        if ($resolvedAlternate -eq $alternate -and (Split-Path -Parent $resolvedAlternate) -eq $parent -and
+            (Split-Path -Leaf $resolvedAlternate) -match '^chezhi-manual-test-[a-f0-9]{32}$') {
+            Remove-Item -LiteralPath $resolvedAlternate -Recurse
+        }
+    }
+    $resolved = (Resolve-Path -LiteralPath $temp).Path
+    if ((Split-Path -Parent $resolved).TrimEnd('\') -eq ([IO.Path]::GetTempPath()).TrimEnd('\')) {
+        Remove-Item -LiteralPath $resolved -Recurse
+    }
+}

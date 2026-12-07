@@ -3,6 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$CorePath,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ReviewedCoreSha256,
     [Parameter(Mandatory=$true)][string]$SdkPath,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$SdkSha256,
     [Parameter(Mandatory=$true)][string]$Origin,
@@ -14,10 +15,34 @@ param(
     [ValidatePattern('^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$')][string]$UpdateVersion,
     [string]$VelopackAssemblyPath = '',
     [string]$NewtonsoftAssemblyPath = '',
+    [ValidatePattern('\A[0-9a-f]{40}\z')][string]$SourceCommit,
+    [switch]$HostedSourceFixture,
     [switch]$EnableUpdateInstall,
     [switch]$EnableSignedDecision
 )
 $ErrorActionPreference='Stop'
+function Resolve-CleanCandidateSource {
+    $root = & git -C $PSScriptRoot rev-parse --show-toplevel
+    if ($LASTEXITCODE -ne 0 -or !$root -or (Resolve-Path -LiteralPath $root).Path -ne $PSScriptRoot) {
+        throw 'Use a dedicated Git checkout of the candidate source.'
+    }
+    $sha = & git -C $PSScriptRoot rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $sha -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Cannot resolve candidate HEAD.' }
+    $changes = & git --no-optional-locks -C $PSScriptRoot status --porcelain=v1 --untracked-files=no
+    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Candidate checkout contains tracked changes.' }
+    return $sha
+}
+if ($HostedSourceFixture) {
+    if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or -not $SourceCommit -or $Origin -cne 'https://127.0.0.1:1') {
+        throw 'Archive fixtures are restricted to the disposable hosted fixture.'
+    }
+    $actualSource=$SourceCommit
+    $sourceKind='HOSTED_MUTABLE_FIXTURE'
+} else {
+    $actualSource=Resolve-CleanCandidateSource
+    if ($SourceCommit -and $actualSource -cne $SourceCommit) { throw 'Requested SourceCommit differs from checkout HEAD.' }
+    $sourceKind='TRACKED_CHECKOUT'
+}
 $uri=$null
 if (-not [Uri]::TryCreate($Origin,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -cne 'https' -or
     $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/' -or
@@ -27,8 +52,11 @@ $core=(Resolve-Path -LiteralPath $CorePath).Path
 $sdk=(Resolve-Path -LiteralPath $SdkPath).Path
 $source=Join-Path $PSScriptRoot 'Program.cs'
 $raw=Get-Content -LiteralPath $source -Raw -Encoding UTF8
-$m=[regex]::Match($raw,'private const string CoreHash = "([0-9a-fA-F]{64})";')
-if (-not $m.Success -or (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash -ne $m.Groups[1].Value) { throw 'Core hash mismatch: use the exact reviewed core or reconcile the generated source first' }
+$pins=[regex]::Matches($raw,'private const string CoreHash = "([0-9a-fA-F]{64})";')
+if ($pins.Count -ne 1) { throw 'Expected exactly one authentication core pin in Program.cs' }
+$pin=$pins[0].Groups[1]
+$coreHash=if ($ReviewedCoreSha256) { $ReviewedCoreSha256.ToUpperInvariant() } else { $pin.Value }
+if ((Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash -ne $coreHash) { throw 'Core hash mismatch: supply the exact reviewed core and digest' }
 if ((Get-FileHash -LiteralPath $sdk -Algorithm SHA256).Hash -ne $SdkSha256) { throw 'SDK hash mismatch' }
 $ca='null'
 if ($CaDerPath) {
@@ -90,11 +118,17 @@ internal static class CandidateTrust {
     if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $SdkSha256) { throw 'Copied SDK hash mismatch' }
     $coreCopy=Join-Path $out 'core-resource.bin'
     Copy-Item -LiteralPath $core -Destination $coreCopy
-    if ((Get-FileHash -LiteralPath $coreCopy -Algorithm SHA256).Hash -ne $m.Groups[1].Value) { throw 'Copied core hash mismatch' }
+    if ((Get-FileHash -LiteralPath $coreCopy -Algorithm SHA256).Hash -ne $coreHash) { throw 'Copied core hash mismatch' }
     $exe=Join-Path $out 'CheZhi-LicensedCandidate.exe'
     $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.ServiceProcess.dll','/r:System.Management.dll','/r:System.Security.dll')
     $sources=@('Program.cs','CredentialStore.cs','ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs','licensing/AuthorizationState.cs','licensing/WindowsDeviceKey.cs','licensing/DeviceEnrollment.cs','licensing/NativeLicenseClient.cs','licensing/LicenseCoordinator.cs','licensing/DesktopLicenseGate.cs','licensing/LicenseCardStore.cs','licensing/LicenseRenewalSchedule.cs','licensing/LicenseCardInput.cs','licensing/OfflineLicenseStore.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $_)).Path }
+    if ($coreHash -ne $pin.Value) {
+        $candidateProgram=Join-Path $out 'Program.cs'
+        $generated=$raw.Remove($pin.Index,$pin.Length).Insert($pin.Index,$coreHash)
+        Set-Content -LiteralPath $candidateProgram -Value $generated -Encoding UTF8 -NoNewline
+        $sources[0]=$candidateProgram
+    }
     $arguments=@('/nologo','/target:winexe','/platform:x64','/optimize+',"/out:$exe",('/win32icon:'+(Join-Path $PSScriptRoot 'chezhi.ico')),('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),("/resource:$coreCopy"+',Chezhi.AuthCore'),('/resource:'+(Join-Path $PSScriptRoot 'Licenses.txt')+',Chezhi.Licenses'))
     $defines=@('CHEZHI_LICENSED')
     $updateStamp=$null
@@ -134,7 +168,8 @@ internal static class CandidateTrust {
     if ($updateStamp) { Remove-Item -LiteralPath $updateStamp -Force }
     Remove-Item -LiteralPath $trust,$coreCopy -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($exe+'.config')
-    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sdkSource='0ddc002026dc411f44924fa60a410fdfb2059240';sdkSha256=$SdkSha256;coreSha256=$m.Groups[1].Value;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
+    if (!$HostedSourceFixture -and (Resolve-CleanCandidateSource) -cne $actualSource) { throw 'Candidate checkout changed during the build.' }
+    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sourceCommit=$actualSource;sourceKind=$sourceKind;sdkSourceVerified=$false;sdkExpectedSource='0ddc002026dc411f44924fa60a410fdfb2059240';sdkSha256=$SdkSha256;coreSha256=$coreHash;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }

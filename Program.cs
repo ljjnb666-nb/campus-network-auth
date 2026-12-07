@@ -59,14 +59,16 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--admin-prepare")
         {
 #if CHEZHI_LICENSED
-            // A process-local online grant is not a cross-process proof.
-            // Until the privileged handoff is independently validated,
-            // the licensed candidate must not stop the official service.
+            // Licensed requests require the current user's pending journal operation.
             return 28;
 #else
             return ChangeService(true);
 #endif
         }
+#if CHEZHI_LICENSED && !CHEZHI_LICENSED_TEST && !CHEZHI_LICENSE_UI_TEST
+        if (args.Length == 3 && args[0] == "--admin-prepare")
+            return ChangeService(true, args[1], args[2]);
+#endif
 #if CHEZHI_LICENSED && CHEZHI_LICENSED_TEST
         // The isolated fixture has exactly one test entrypoint.
         // It cannot restore a service, run legacy probes, or open the
@@ -145,6 +147,12 @@ internal static class Program
         try
         {
 #if CHEZHI_VELOPACK
+            if (DesktopUpdateLease.NeedsManualRecoveryDefault())
+            {
+                if (updateNonce == null)
+                    MessageBox.Show("手动安装尚未完成。请重新运行安装包以恢复原安装。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
             if (updateNonce == null && DesktopUpdateLease.NeedsRecoveryDefault())
             {
 #if CHEZHI_DESKTOP_HANDOFF
@@ -364,7 +372,12 @@ internal static class Program
         {
             case ConnectionStates.HandoffDecision.WaitForClient: return "仍检测到天翼或旧认证进程。请在客户端断开并退出；程序不会强制结束进程。";
             case ConnectionStates.HandoffDecision.WaitForService: return "天翼服务正在切换，请等待系统完成后重试。";
-            case ConnectionStates.HandoffDecision.NeedStopService: return "天翼客户端已退出，后台服务仍运行。请授权准备连接。";
+            case ConnectionStates.HandoffDecision.NeedStopService:
+#if CHEZHI_LICENSED
+                return "天翼后台服务仍在运行。点「立即连接」可在管理员确认后停止服务并继续连接。";
+#else
+                return "天翼客户端已退出，后台服务仍运行。请授权准备连接。";
+#endif
             case ConnectionStates.HandoffDecision.NeedStartService: return "天翼服务已停止，需要授权恢复。";
             case ConnectionStates.HandoffDecision.ExistingClient: return "检测到现有天翼或同名认证进程；未重复启动，请检查天翼窗口或托盘。";
             default: return "暂时无法确认天翼服务或进程状态，未执行切换。";
@@ -504,27 +517,69 @@ internal static class Program
         return File.Exists(OfficialExe) ? OfficialExe : null;
     }
 
-    private static bool DirectAdaptersIdle()
+    private enum DirectAdapterState { Idle, Active, Unknown }
+
+    private static DirectAdapterState DirectAdaptersState()
     {
-        using (var query = new ManagementObjectSearcher("SELECT Name, NetConnectionStatus FROM Win32_NetworkAdapter WHERE Name LIKE '%Wi-Fi Direct%'"))
+        try
         {
-            query.Options.Timeout = TimeSpan.FromSeconds(5);
-            using (ManagementObjectCollection rows = query.Get())
+            NetworkInterface[] interfaces = null;
+            var overall = DirectAdapterState.Idle;
+            using (var query = new ManagementObjectSearcher("SELECT Name, InterfaceIndex, NetConnectionStatus FROM Win32_NetworkAdapter WHERE Name LIKE '%Wi-Fi Direct%'"))
             {
-                foreach (ManagementObject row in rows)
+                query.Options.Timeout = TimeSpan.FromSeconds(5);
+                using (ManagementObjectCollection rows = query.Get())
                 {
-                    object status = row["NetConnectionStatus"];
-                    // 保守处理（A09/P6）：适配器存在但状态未知(null)时视为"非空闲"，
-                    // 只有明确断开(0)/媒体断开(7)/硬件不存在(4/5/6)才允许服务切换。
-                    if (status == null) return false;
-                    int s = Convert.ToInt32(status);
-                    if (s == 0 || s == 7 || s == 4 || s == 5 || s == 6) continue;
-                    return false; // 1/2/3/8/9/10/11/12 一律视为可能在使用
+                    foreach (ManagementObject row in rows)
+                    using (row)
+                    {
+                        int? legacy = row["NetConnectionStatus"] == null ? (int?)null : Convert.ToInt32(row["NetConnectionStatus"]);
+                        OperationalStatus? current = null;
+                        if (!legacy.HasValue && row["InterfaceIndex"] != null)
+                        {
+                            if (interfaces == null) interfaces = NetworkInterface.GetAllNetworkInterfaces();
+                            current = MatchingDirectAdapterStatus(interfaces, Convert.ToInt32(row["InterfaceIndex"]), row["Name"] as string);
+                        }
+                        var state = ClassifyDirectAdapter(legacy, current);
+                        if (state == DirectAdapterState.Active) return state;
+                        if (state == DirectAdapterState.Unknown) overall = state;
+                    }
                 }
             }
+            return overall;
         }
-        // 没有任何 Wi-Fi Direct 适配器 (如纯有线台式机) = 不可能开着热点, 视为空闲
-        return true;
+        catch { return DirectAdapterState.Unknown; }
+    }
+
+    private static OperationalStatus? MatchingDirectAdapterStatus(NetworkInterface[] interfaces, int index, string description)
+    {
+        if (index <= 0 || String.IsNullOrEmpty(description)) return null;
+        OperationalStatus? result = null;
+        foreach (var adapter in interfaces)
+        {
+            if (!String.Equals(adapter.Description, description, StringComparison.OrdinalIgnoreCase)) continue;
+            var properties = adapter.GetIPProperties();
+            var ipv4 = properties.GetIPv4Properties();
+            var ipv6 = properties.GetIPv6Properties();
+            if ((ipv4 == null || ipv4.Index != index) && (ipv6 == null || ipv6.Index != index)) continue;
+            if (result.HasValue) return null;
+            result = adapter.OperationalStatus;
+        }
+        return result;
+    }
+
+    private static DirectAdapterState ClassifyDirectAdapter(int? legacy, OperationalStatus? current)
+    {
+        switch (legacy)
+        {
+            case 0: case 4: case 5: case 6: case 7: return DirectAdapterState.Idle;
+            case 1: case 2: case 3: case 8: case 9: case 10: case 11: case 12: return DirectAdapterState.Active;
+            case null:
+                if (current == OperationalStatus.Down || current == OperationalStatus.NotPresent) return DirectAdapterState.Idle;
+                if (current == OperationalStatus.Up) return DirectAdapterState.Active;
+                break;
+        }
+        return DirectAdapterState.Unknown;
     }
 
     private static int ServiceGuard(bool identityOk, int clients, bool directIdle, ServiceControllerStatus state, bool canStop, bool prepare)
@@ -622,16 +677,23 @@ internal static class Program
         catch { return 0; }
     }
 
-    private static int ChangeService(bool prepare)
+    private static int ChangeService(bool prepare, string operation = null, string userSid = null)
     {
 #if CHEZHI_LICENSED
-        if (prepare) return 28;
+        Guid request;
+        if (prepare && (operation == null || !Guid.TryParseExact(operation, "N", out request) || request == Guid.Empty ||
+            String.IsNullOrEmpty(userSid) || userSid.Length > 184)) return 28;
 #endif
         try
         {
-            var principal = new WindowsPrincipal(WindowsIdentity.GetCurrent());
-            if (!principal.IsInRole(WindowsBuiltInRole.Administrator)) return 20;
-            return WithServiceMutationGate(@"Global\CheZhiCampus-ServiceMutation-v1", delegate { return ChangeServiceUnderGate(prepare); });
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                if (!(new WindowsPrincipal(identity)).IsInRole(WindowsBuiltInRole.Administrator)) return 20;
+#if CHEZHI_LICENSED
+                if (prepare && (identity.User == null || userSid != identity.User.Value)) return 29;
+#endif
+            }
+            return WithServiceMutationGate(@"Global\CheZhiCampus-ServiceMutation-v1", () => ChangeServiceUnderGate(prepare, operation));
         }
         catch { return 25; }
     }
@@ -696,12 +758,10 @@ internal static class Program
         return ok;
     }
 
-    private static int ChangeServiceUnderGate(bool prepare)
+    private static int ChangeServiceUnderGate(bool prepare, string operation = null)
     {
 #if CHEZHI_LICENSED
-        // The mutation boundary itself must remain closed even if a future
-        // caller skips the CLI wrapper or the outer mutex entrypoint.
-        if (prepare) return 28;
+        if (prepare && !MatchesServiceStopRequest(operation)) return 28;
 #endif
         try
         {
@@ -711,27 +771,38 @@ internal static class Program
                 return prepare ? 0 : 26;
             }
             string verifiedPath = ServiceExePath();
-            bool identityOk = verifiedPath != null && ServiceIdentity.VerifyExpectedService(verifiedPath);
+            bool identityOk = verifiedPath != null && VerifyServiceMutationIdentity(verifiedPath, prepare);
             int clients = ClientCount();
-            bool directIdle = DirectAdaptersIdle();
+            DirectAdapterState direct = DirectAdaptersState();
             using (var service = new ServiceController(ServiceName))
             {
                 service.Refresh();
                 ServiceControllerStatus current = service.Status;
                 bool canStop = current == ServiceControllerStatus.Running && service.CanStop;
-                int guard = ServiceGuard(identityOk, clients, directIdle, current, canStop, prepare);
+                int guard = ServiceGuard(identityOk, clients, direct == DirectAdapterState.Idle, current, canStop, prepare);
+                if (guard == 23 && direct == DirectAdapterState.Unknown) return 33;
                 if (guard != 0) return guard;
+#if CHEZHI_LICENSED
+                if (prepare && !AuthorizeServiceStop()) return 28;
+#endif
                 // Narrow the external race window without claiming atomic SCM identity binding.
                 if (!String.Equals(verifiedPath, ServiceExePath(), StringComparison.OrdinalIgnoreCase) ||
-                    !ServiceIdentity.VerifyExpectedService(verifiedPath)) return 21;
+                    !VerifyServiceMutationIdentity(verifiedPath, prepare)) return 21;
                 if (ClientCount() != 0) return 22;
-                if (!DirectAdaptersIdle()) return 23;
+                direct = DirectAdaptersState();
+                if (direct != DirectAdapterState.Idle) return direct == DirectAdapterState.Active ? 23 : 33;
                 service.Refresh();
                 if (service.Status != current) return 24;
                 if (prepare)
                 {
                     if (current == ServiceControllerStatus.Stopped) return 0;
+#if CHEZHI_LICENSED
+                    if (!MatchesServiceStopRequest(operation)) return 28;
+                    int stopResult = RequestServiceStop();
+                    if (stopResult != 0) return stopResult;
+#else
                     service.Stop();
+#endif
                     service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
                 }
                 else
@@ -743,8 +814,94 @@ internal static class Program
             }
             return 10; // confirmed change, distinct from idempotent no-op
         }
+        catch (System.ServiceProcess.TimeoutException) { return 31; }
+        catch (Win32Exception error) { return error.NativeErrorCode == 5 ? 32 : 25; }
         catch { return 25; }
     }
+
+    private static bool VerifyServiceMutationIdentity(string servicePath, bool prepare)
+    {
+#if CHEZHI_LICENSED
+        if (prepare) return ServiceIdentity.VerifyExpectedServiceForStop(servicePath);
+#endif
+        return ServiceIdentity.VerifyExpectedService(servicePath);
+    }
+
+#if CHEZHI_LICENSED
+    private static bool MatchesServiceStopRequest(string operation)
+    {
+#if CHEZHI_LICENSE_UI_TEST || CHEZHI_LICENSED_TEST
+        return false;
+#else
+        if (operation == null) return false;
+        var journal = ServiceJournal.Load(ServiceJournal.DefaultPath());
+        return journal.MatchesPendingPrepare(operation, ReadBootSequence(), DateTime.UtcNow);
+#endif
+    }
+
+    private static bool AuthorizeServiceStop()
+    {
+#if CHEZHI_LICENSE_UI_TEST || CHEZHI_LICENSED_TEST
+        return false;
+#else
+        using (var gate = new DesktopLicenseGate()) return gate.HasSavedServiceAuthorization();
+#endif
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeServiceStatus
+    {
+        internal uint Type, State, ControlsAccepted, Win32ExitCode, ServiceExitCode, Checkpoint, WaitHint;
+    }
+
+    private sealed class NativeServiceHandle : Microsoft.Win32.SafeHandles.SafeHandleZeroOrMinusOneIsInvalid
+    {
+        public NativeServiceHandle() : base(true) { }
+        protected override bool ReleaseHandle() { return CloseServiceHandle(handle); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern NativeServiceHandle OpenSCManager(string machine, string database, uint access);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern NativeServiceHandle OpenService(NativeServiceHandle manager, string service, uint access);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CloseServiceHandle(IntPtr handle);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool ControlService(NativeServiceHandle service, uint control, out NativeServiceStatus status);
+
+    private static int RequestServiceStop()
+    {
+        const uint ConnectToScm = 0x0001, StopAccess = 0x0020, ServiceControlStop = 1;
+        using (var manager = OpenSCManager(null, null, ConnectToScm))
+        {
+            if (manager.IsInvalid) return ServiceStopError(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            using (var service = OpenService(manager, ServiceName, StopAccess))
+            {
+                if (service.IsInvalid) return ServiceStopError(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+                NativeServiceStatus status;
+                return ControlService(service, ServiceControlStop, out status) ? 0 :
+                    ServiceStopError(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            }
+        }
+    }
+
+    private static int ServiceStopError(int error)
+    {
+        switch (error)
+        {
+            case 5: return 32;
+            case 1051: return 30;
+            case 1053: return 31;
+            case 1061: return 24;
+            default: return 25;
+        }
+    }
+#endif
 
         private static string ServiceError(int code)
         {
@@ -754,9 +911,14 @@ internal static class Program
                 case 21: return "天翼服务文件路径或数字签名身份未通过验证；未执行切换。请核对官方客户端。";
                 case 26: return "未安装天翼后台服务，请检查官方客户端安装。";
                 case 27: return "另一个服务切换正在执行，或无法确认切换互斥状态；未执行新的服务修改。";
-                case 28: return "管理员准备连接尚未通过授权验收；未执行服务修改。恢复天翼功能不受此限制。";
+                case 28: return "服务切换请求或本机离线授权未通过复验。请联网核验已保存的卡密和离线授权后重试。";
+                case 29: return "管理员确认使用了不同的 Windows 账号。切换需要当前持有离线授权的账号完成提权。";
+                case 30: return "有其他正在运行的服务依赖天翼服务，Windows 拒绝停止。";
+                case 31: return "Windows 未在规定时间内确认服务切换，请核对服务状态后重试。";
+                case 32: return "Windows 拒绝访问天翼服务。请核对该账号的服务控制权限（错误 5）。";
                 case 22: return "仍有天翼客户端或认证进程在运行，请先断开并完全退出。";
-                case 23: return "移动热点或 Wi-Fi Direct 仍在使用（或状态未知），请先关闭热点。";
+                case 23: return "Windows 检测到移动热点或 Wi-Fi Direct 连接仍在使用，请先关闭热点或断开无线投屏。";
+                case 33: return "Windows 未能确认 Wi-Fi Direct 网卡已断开，已暂停天翼服务切换。";
                 case 24: return "天翼服务正在切换中，请稍后再试。";
                 default: return "操作未完成，请检查服务状态后重试。";
             }
@@ -1073,9 +1235,30 @@ internal static class Program
             && ValidateAuthInput("a", "b", 0) != null
             && ValidateAuthInput("a", "b\0", 1) != null
             && OperationPermissionInvariants() && ServiceGateInvariants() && CleanupScopeInvariants() && ServicePathInvariants() && HandoffInvariants() && StateMachineInvariants() && CoreEventInvariants() && ServiceJournal.SelfTest() && BootSequenceInvariants() && ServiceIdentity.NativeLayoutIsValid() && ServiceIdentity.IsKnownPublisher("中数通信息有限公司", "")
+            && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x800B0101)) == "signature_certificate_time_invalid"
+            && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x800B010A)) == "signature_chain_untrusted"
+            && ServiceIdentity.DescribeTrustFailure(unchecked((int)0x80096010)) == "signature_digest_mismatch"
+            && ServiceIdentity.DescribeTrustFailure(null) == "signature_unavailable"
+            && ReviewedServiceStopInvariants()
+            && ClassifyDirectAdapter(null, OperationalStatus.Down) == DirectAdapterState.Idle
+            && ClassifyDirectAdapter(null, OperationalStatus.Up) == DirectAdapterState.Active
+            && ClassifyDirectAdapter(null, null) == DirectAdapterState.Unknown
+            && ClassifyDirectAdapter(null, OperationalStatus.Dormant) == DirectAdapterState.Unknown
+            && ClassifyDirectAdapter(2, OperationalStatus.Down) == DirectAdapterState.Active
             && !ServiceIdentity.IsKnownPublisher("fake telecom", "CN=fake telecom");
         Console.WriteLine(ok ? "LOGIC_PASS" : "LOGIC_FAIL");
         return ok ? 0 : 1;
+    }
+
+    private static bool ReviewedServiceStopInvariants()
+    {
+        const string reviewed = "23B08C4C0CF6BEC198A6DF5C6CF86754BD64260207685F9595B42415B843F97F";
+        const int certificateTime = unchecked((int)0x800B0101);
+        return ServiceIdentity.IsReviewedLegacyStopDigest(certificateTime, reviewed) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(certificateTime, new string('0', 64)) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(unchecked((int)0x80096010), reviewed) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(unchecked((int)0x800B0109), reviewed) &&
+            !ServiceIdentity.IsReviewedLegacyStopDigest(null, reviewed);
     }
 
     // 状态机不变量（7.2）：合法迁移被接受、非法迁移被拒绝；操作结果不改变连接状态；
@@ -1243,7 +1426,9 @@ internal static class Program
             Console.WriteLine("ServiceInstalled=" + ServiceInstalled());
             Console.WriteLine("ServiceIdentity=" + IsExpectedService());
             Console.WriteLine("OtherClients=" + ClientCount());
-            Console.WriteLine("DirectIdle=" + DirectAdaptersIdle());
+            var direct = DirectAdaptersState();
+            Console.WriteLine("DirectIdle=" + (direct == DirectAdapterState.Idle));
+            Console.WriteLine("DirectState=" + direct);
             Console.WriteLine("ConnectAllowed=" + (CheckBeforeConnect() == null));
             return 0;
         }
@@ -1423,7 +1608,7 @@ internal static class Program
     }
 #endif
 
-    internal static async Task CheckOnlineMainWindowFixture(Guid id, string card)
+    internal static async Task CheckOnlineMainWindowFixture(Guid id, string card, string offlineMode)
     {
         string dir = Path.Combine(Path.GetTempPath(), "ChezhiOnlineMainWindow-" + Guid.NewGuid().ToString("N"));
         try
@@ -1439,6 +1624,12 @@ internal static class Program
             using (var reopened = new MainWindow(dir, true, id))
             {
                 reopened.Show();
+                File.WriteAllText(offlineMode, "unavailable");
+                try { await reopened.CheckSavedStartupWithoutNetworkForTest(); }
+                finally { File.Delete(offlineMode); }
+                // Preserve the same window and its native transport backoff.
+                await Task.Delay(5100);
+                await reopened.CheckSavedStartupAutomaticRecoveryForTest();
                 await reopened.CheckSavedStartupAuthorizationForTest();
             }
         }
@@ -2170,8 +2361,7 @@ internal static class Program
             stop.Click += StopClicked;
             retryTimer.Tick += RetryTimerTick;
             remember.CheckedChanged += delegate { if (!remember.Checked && activeTask != null) rememberRevoked = true; };
-            // 系统睡眠/休眠唤醒：不自动重启认证（核心自身的心跳/退避循环会重新确认），
-            // 仅提示状态待确认；用户停止过的会话保持停止
+            // 现有核心负责恢复会话，已确认的网络故障重试等到系统唤醒后继续。
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             // 锁屏即自动遮罩密码（A19/6.2：失焦/锁屏后的密码暴露面收敛）
             SystemEvents.SessionSwitch += OnSessionSwitch;
@@ -2214,28 +2404,8 @@ internal static class Program
                 // Expiry must not wait behind a slow WMI/SCM observation.
                 ExpireNetworkEvidence(evidenceClock.ElapsedMilliseconds);
 #if CHEZHI_LICENSED
-                // An authoritative denial uses the existing graceful core
-                // stop flow. Transport failure alone never stops a session.
-                if (!isSelfTest && !licenseManagementPending && !serviceBusy && !connectCheckPending &&
-                    !stopping && !exitRequested && !powerSuspended)
-                {
-                    int licenseEpoch = taskGeneration;
-                    Process licenseProcess = running;
-                    bool activeSession = activeTask != null && licenseProcess != null &&
-                        !Object.ReferenceEquals(licenseProcess, completedProcess);
-                    bool attempted = await licenseGate.RenewIfDueAsync(activeSession || !authorizationLocked);
-                    if (IsDisposed || Disposing || resourcesDisposed) return;
-                    if (licenseEpoch == taskGeneration && Object.ReferenceEquals(running, licenseProcess) &&
-                        !licenseGate.Allowed && !stopping && (!activeSession || !userStopped) &&
-                        !exitRequested && !serviceBusy && !connectCheckPending)
-                    {
-                        if (!authorizationLocked && licenseGate.RequiresReactivation)
-                            await HandleAuthorizationRejectionAsync();
-                        else if (attempted)
-                            SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), ToneWarn);
-                    }
-                    if (IsDisposed || Disposing || resourcesDisposed) return;
-                }
+                if (!isSelfTest) await RecheckLicenseEvidenceAsync();
+                if (IsDisposed || Disposing || resourcesDisposed) return;
 #endif
                 if (pendingServiceChild != null) await PollTimedOutServiceAsync();
                 else if (!isSelfTest && !serviceBusy && !connectCheckPending && !retryTimer.Enabled && activeTask == null)
@@ -2978,6 +3148,8 @@ internal static class Program
                 Console.WriteLine("APP_LIFECYCLE_PASS cycles=" + completed + " seed=" + seed + " ready_ack_drain=100");
                 if (!await CheckPowerCancellationForTestAsync()) return false;
                 Console.WriteLine("POWER_TRANSITION_PASS active_cycles=20 pending_connect=1 pending_service=1 idle=1");
+                if (!await CheckPowerRetryForTestAsync()) return false;
+                Console.WriteLine("POWER_RETRY_PASS paused_retry=1 suspended_failure=1 duplicate_resume=1 stop=1 unknown_failure=1");
                 if (!await CheckNetworkObservationRaceForTestAsync()) return false;
                 Console.WriteLine("NETWORK_CHANGE_PASS active_cycles=20 burst_per_cycle=32 expiry_boundaries=40 service_wait=1 stale_idle=1");
                 return true;
@@ -3040,6 +3212,57 @@ internal static class Program
             await FlushUiEventsForTest();
             return !powerSuspended && Object.ReferenceEquals(previous, running) && activeTask == null &&
                 !retryTimer.Enabled && connect.Enabled && !stop.Enabled;
+        }
+
+        private async Task<bool> CheckPowerRetryForTestAsync()
+        {
+            var task = new AuthTask("dummy-user", "dummy-pass", 1, false);
+            try
+            {
+                userStopped = false;
+                authFailureSeen = false;
+                retryEligible = true;
+                autoRetryCount = 0;
+                activeTask = task;
+                SetAuthState(ConnectionStates.AuthState.Authenticating, "", ToneInfo);
+                SetAuthState(ConnectionStates.AuthState.Failed, "", ToneWarn);
+                ScheduleAutoRetry();
+                if (!retryTimer.Enabled || autoRetryCount != 1) return false;
+
+                await ApplyPowerTransitionAsync(true);
+                if (retryTimer.Enabled || !Object.ReferenceEquals(activeTask, task) || userStopped) return false;
+                await ApplyPowerTransitionAsync(false);
+                await ApplyPowerTransitionAsync(false);
+                if (!retryTimer.Enabled || retryTimer.Interval != 10000 || autoRetryCount != 1) return false;
+                BeginStop();
+                if (activeTask != null || retryTimer.Enabled || !userStopped) return false;
+
+                userStopped = false;
+                activeTask = task;
+                SetAuthState(ConnectionStates.AuthState.Authenticating, "", ToneInfo);
+                await ApplyPowerTransitionAsync(true);
+                SetAuthState(ConnectionStates.AuthState.Failed, "", ToneWarn);
+                ScheduleAutoRetry();
+                if (retryTimer.Enabled || autoRetryCount != 2 || !Object.ReferenceEquals(activeTask, task)) return false;
+                await ApplyPowerTransitionAsync(false);
+                if (!retryTimer.Enabled || retryTimer.Interval != 40000 || autoRetryCount != 2) return false;
+                BeginStop();
+
+                userStopped = false;
+                retryEligible = false;
+                activeTask = task;
+                await ApplyPowerTransitionAsync(true);
+                ScheduleAutoRetry();
+                await ApplyPowerTransitionAsync(false);
+                return !retryTimer.Enabled && activeTask == null && autoRetryCount == 2;
+            }
+            finally
+            {
+                retryTimer.Stop(); activeTask = null; autoRetryCount = 0; retryEligible = false;
+                powerSuspended = false;
+                state.TrySetAuth(ConnectionStates.AuthState.Idle, "offline power test cleanup");
+                RefreshOperationPermissions();
+            }
         }
 
         private async Task<bool> CheckNetworkObservationRaceForTestAsync()
@@ -3272,14 +3495,63 @@ internal static class Program
             RequireFixture(authorizationLocked && !prepare.Enabled &&
                 restore.Enabled && connect.Text == "激活软件" && !licenseGate.Allowed,
                 "denied authorization did not enter recovery-only mode");
+            string recoveryStatus = status.Text;
+            var priorObserver = observeHandoff;
+            try
+            {
+                observeHandoff = delegate { return new HandoffObservation(ConnectionStates.ServiceState.Running, 1); };
+                await RunPreConnectCheckAsync(false);
+                await RunPreConnectCheckAsync(false, true);
+                RequireFixture(status.Text == recoveryStatus && connect.Text == "激活软件" && restore.Enabled,
+                    "campus network checks replaced the authorization recovery status");
+            }
+            finally { observeHandoff = priorObserver; }
             Console.WriteLine("PASS authoritative denial returned to activation, cancellation kept recovery-only access");
         }
         internal async Task CheckSavedStartupAuthorizationForTest()
         {
-            RequireFixture(await RunAuthorizationEntryAsync(true) && licenseGate.Allowed &&
-                licenseGate.FixtureDialogCount == 0 && !authorizationLocked,
-                "fresh MainWindow failed silent saved-card startup");
-            Console.WriteLine("PASS fresh MainWindow reused verified DPAPI card without activation dialog");
+            int attempts = 0;
+            licenseGate.FixtureUntrustedResponses = 1;
+            licenseGate.FixtureAfterDispatch = delegate { attempts++; };
+            try
+            {
+                RequireFixture(await RunAuthorizationEntryAsync(true) && licenseGate.Allowed &&
+                    licenseGate.FixtureDialogCount == 0 && !authorizationLocked && connect.Text == "立即连接" && attempts == 2 &&
+                    licenseGate.FixtureUntrustedResponses == 0,
+                    "fresh MainWindow did not retry one untrusted response with the saved card");
+            }
+            finally { licenseGate.FixtureAfterDispatch = null; }
+            Console.WriteLine("PASS fresh MainWindow reused verified DPAPI card and retried once without activation dialog");
+            licenseGate.FixtureAutomaticLease = true;
+            licenseGate.FixtureUntrustedResponses = 1;
+            RequireFixture(!await licenseGate.VerifyAsync(this, false) && !licenseGate.Allowed &&
+                licenseGate.Message.Contains("L13"), "failed lease response granted access or lost its diagnostic");
+            RequireFixture(licenseGate.DeferFailedAutomaticLease() &&
+                await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false) &&
+                licenseGate.Allowed && licenseGate.Message.Contains("暂未取得离线授权") &&
+                licenseGate.FixtureDialogCount == 0,
+                "explicit retry did not obtain a new independent online result or overstated offline status");
+            Console.WriteLine("PASS failed automatic lease stayed blocked until explicit independent online verification");
+        }
+
+        internal async Task CheckSavedStartupAutomaticRecoveryForTest()
+        {
+            licenseGate.FixtureSavedRecoveryDue();
+            await RecheckLicenseEvidenceAsync();
+            RequireFixture(!authorizationLocked && licenseGate.Allowed && running == null && corePath == null &&
+                connect.Text == "立即连接" && licenseGate.FixtureDialogCount == 0,
+                "timer did not restore the verified window without dialog or automatic connection");
+            Console.WriteLine("PASS saved-card startup window recovered when the endpoint returned without an interface change");
+        }
+
+        internal async Task CheckSavedStartupWithoutNetworkForTest()
+        {
+            licenseGate.FixtureCancel = true;
+            RequireFixture(!await RunAuthorizationEntryAsync(true) && !licenseGate.Allowed && authorizationLocked &&
+                licenseGate.FixtureDialogCount == 0 && !prepare.Enabled && restore.Enabled &&
+                connect.Text == "重新核验授权" && status.Text.Contains("当前卡密"),
+                "saved card was replaced or protected operations were exposed during a transport outage");
+            Console.WriteLine("PASS saved card survived startup outage without activation dialog or offline admission");
         }
 #endif
 
@@ -4000,6 +4272,43 @@ internal static class Program
                 !licenseGate.Busy;
         }
 
+        private async Task RecheckLicenseEvidenceAsync()
+        {
+            if (licenseManagementPending || serviceBusy || connectCheckPending || stopping ||
+                exitRequested || powerSuspended) return;
+            int licenseEpoch = taskGeneration;
+            Process licenseProcess = running;
+            bool activeSession = activeTask != null && licenseProcess != null &&
+                !Object.ReferenceEquals(licenseProcess, completedProcess);
+            bool attempted = await licenseGate.RenewIfDueAsync(activeSession || !authorizationLocked);
+            if (IsDisposed || Disposing || resourcesDisposed || licenseEpoch != taskGeneration ||
+                !Object.ReferenceEquals(running, licenseProcess) || licenseManagementPending || stopping ||
+                (activeSession && userStopped) || exitRequested || powerSuspended || serviceBusy || connectCheckPending) return;
+
+            if (licenseGate.Allowed)
+            {
+                if (attempted && authorizationLocked)
+                {
+                    // Unlock only after the gate has published fresh verified proof;
+                    // do not reconnect automatically or restore a hidden window.
+                    authorizationLocked = false;
+                    Text = "澈知科技 - 校园网连接";
+                    RefreshOperationPermissions();
+                    SetStatus(licenseGate.Message, ToneOk);
+                }
+                return;
+            }
+            // An authoritative denial uses the graceful core stop flow.
+            // Transport failure alone never stops a session.
+            if (!authorizationLocked && licenseGate.RequiresReactivation)
+                await HandleAuthorizationRejectionAsync();
+            else if (attempted)
+            {
+                RefreshOperationPermissions();
+                SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), ToneWarn);
+            }
+        }
+
         // Own the presentation and management slot until the existing
         // verifier completes. No parallel activation or fresh network start.
         private async Task HandleAuthorizationRejectionAsync()
@@ -4034,7 +4343,20 @@ internal static class Program
             try
             {
                 if (checkSaved)
+                {
                     authorized = await licenseGate.VerifyAsync(this, false);
+                    if (!authorized && licenseGate.CanRetrySavedVerification &&
+                        !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
+                    {
+                        licenseGate.DeferFailedAutomaticLease();
+                        authorized = await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false);
+                    }
+                }
+                if (!authorized && checkSaved && licenseGate.CanRecheckExistingCard)
+                {
+                    licenseGate.ArmSavedCardStartupRecovery();
+                    return false;
+                }
                 if (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     authorized = await licenseGate.VerifyAsync(this, true, true);
                 if (!authorized && !isSelfTest && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
@@ -4045,10 +4367,12 @@ internal static class Program
                     while (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     {
                         var choice = MessageBox.Show(this, licenseGate.Message +
-                            "\n\n是：重新核验当前卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
+                            "\n\n是：重新在线核验当前卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
                             "软件授权未完成", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
                         if (choice == DialogResult.Cancel) break;
-                        authorized = await licenseGate.VerifyAsync(this, choice == DialogResult.No, choice == DialogResult.No);
+                        bool replace = choice == DialogResult.No;
+                        bool requestLease = replace || !licenseGate.DeferFailedAutomaticLease();
+                        authorized = await licenseGate.VerifyAsync(this, replace, replace, requestLease);
                     }
                 }
                 return authorized && licenseGate.Allowed;
@@ -4066,7 +4390,9 @@ internal static class Program
                     {
                         Text = authorizationLocked ? "澈知科技 - 授权恢复" : "澈知科技 - 校园网连接";
                         ShowFromTray();
-                        SetStatus(authorizationLocked ? licenseGate.Message + " 仅可激活软件、恢复天翼、停止或退出。" : licenseGate.Message,
+                        SetStatus(authorizationLocked ? licenseGate.Message + (licenseGate.CanRecheckExistingCard ?
+                            " 恢复互联网连接后，可沿用当前卡密重新核验。" :
+                            " 仅可激活软件、恢复天翼、停止或退出。") : licenseGate.Message,
                             authorizationLocked ? ToneWarn : ToneOk);
                     }
                 }
@@ -4121,19 +4447,23 @@ internal static class Program
 #if CHEZHI_LICENSED
             if (authorizationLocked)
             {
-                connect.Text = "激活软件";
+                connect.Text = licenseGate.CanRecheckExistingCard ? "重新核验授权" : "激活软件";
                 connect.Enabled = !licenseManagementPending && !licenseGate.Busy && !exitRequested && !powerSuspended &&
                     !serviceBusy && !connectCheckPending && !stopping;
                 prepare.Enabled = false;
             }
-            else if (connect.Text == "激活软件")
+            else if (connect.Text == "激活软件" || connect.Text == "重新核验授权")
                 connect.Text = running != null && !Object.ReferenceEquals(running, completedProcess) ? "运行中…" : "立即连接";
             if (licenseManagementPending || licenseGate.Busy)
             {
                 connect.Enabled = false; prepare.Enabled = false;
             }
-            if (trayLicenseActivate != null) trayLicenseActivate.Enabled = !licenseManagementPending && !licenseGate.Busy &&
-                !serviceBusy && !connectCheckPending && !stopping && !exitRequested && !powerSuspended;
+            if (trayLicenseActivate != null)
+            {
+                trayLicenseActivate.Text = licenseGate.CanRecheckExistingCard ? "重新核验授权" : "激活软件";
+                trayLicenseActivate.Enabled = !licenseManagementPending && !licenseGate.Busy &&
+                    !serviceBusy && !connectCheckPending && !stopping && !exitRequested && !powerSuspended;
+            }
             bool manage = !licenseManagementPending && LicenseManagementContextValid();
             if (trayLicenseReplace != null) trayLicenseReplace.Enabled = manage;
             if (trayLicenseForget != null) trayLicenseForget.Enabled = manage;
@@ -4180,9 +4510,18 @@ internal static class Program
             // interface is revealed. Do not duplicate that request here.
 #endif
         }
+        private bool CanShowIdleEnvironmentStatus()
+        {
+#if CHEZHI_LICENSED
+            return !authorizationLocked && !licenseManagementPending;
+#else
+            return true;
+#endif
+        }
+
         private async Task RunPreConnectCheckAsync(bool showMessage, bool quiet = false)
         {
-            if (resourcesDisposed || checkingBlocked || powerSuspended || serviceBusy || connectCheckPending ||
+            if (!CanShowIdleEnvironmentStatus() || resourcesDisposed || checkingBlocked || powerSuspended || serviceBusy || connectCheckPending ||
                 retryTimer.Enabled || activeTask != null || (idleCheckWorker != null && !idleCheckWorker.IsCompleted)) return;
             var cancellation = idleCheckLifetime.Token;
             int generation = taskGeneration;
@@ -4198,7 +4537,7 @@ internal static class Program
                     var timeout = Task.Delay(5000, deadline.Token);
                     if (await Task.WhenAny(worker, timeout) != worker)
                     {
-                        if (!cancellation.IsCancellationRequested &&
+                        if (CanShowIdleEnvironmentStatus() && !cancellation.IsCancellationRequested &&
                             observationEpoch == System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) &&
                             !HandoffCancelled(generation, false) && !serviceBusy && !connectCheckPending && activeTask == null)
                             SetStatus("环境状态检查超时，请稍后重试。", ToneWarn);
@@ -4207,7 +4546,7 @@ internal static class Program
                     deadline.Cancel();
                 }
                 var observation = await worker;
-                if (cancellation.IsCancellationRequested ||
+                if (!CanShowIdleEnvironmentStatus() || cancellation.IsCancellationRequested ||
                     observationEpoch != System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) ||
                     HandoffCancelled(generation, false) || serviceBusy || connectCheckPending ||
                     (running != null && !Object.ReferenceEquals(running, completedProcess))) return;
@@ -4245,7 +4584,7 @@ internal static class Program
             }
             catch
             {
-                if (!cancellation.IsCancellationRequested &&
+                if (CanShowIdleEnvironmentStatus() && !cancellation.IsCancellationRequested &&
                     observationEpoch == System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) &&
                     !HandoffCancelled(generation, false) && !serviceBusy && !connectCheckPending && activeTask == null)
                     SetHandoff(ConnectionStates.HandoffState.Blocked, "环境状态检查失败，请稍后重试。", ToneWarn);
@@ -4494,15 +4833,25 @@ internal static class Program
 
         // Only an explicit network probe exhaustion event permits automatic recovery.
         // Unknown failures, rejected credentials and arbitrary crashes require manual action.
-        private void ScheduleAutoRetry(int exitCode)
+        private void ScheduleAutoRetry()
         {
-            if (userStopped || exitRequested || powerSuspended || stopping || activeTask == null ||
+            if (userStopped || exitRequested || stopping || activeTask == null ||
                 !retryEligible || authFailureSeen || autoRetryCount >= 2) { activeTask = null; return; }
             autoRetryCount++;
+            if (powerSuspended)
+            {
+                SetAuthState(ConnectionStates.AuthState.RetryScheduled, "系统休眠期间网络连接中断，唤醒后将自动重试。", ToneWarn);
+                return;
+            }
+            ArmAutoRetry();
+        }
+
+        private void ArmAutoRetry()
+        {
             int delay = autoRetryCount == 1 ? 10000 : 40000;
             retryTimer.Stop(); retryTimer.Interval = delay; retryTimer.Start();
             RefreshOperationPermissions();
-            SetAuthState(ConnectionStates.AuthState.RetryScheduled, "网络探测失败（退出码 " + exitCode + "），" + (delay / 1000) + " 秒后重试（第 " + autoRetryCount + "/2 次）。", ToneWarn, true);
+            SetAuthState(ConnectionStates.AuthState.RetryScheduled, "网络连接中断，" + (delay / 1000) + " 秒后自动重试（第 " + autoRetryCount + "/2 次）。", ToneWarn, true);
         }
 
         private async void RetryTimerTick(object sender, EventArgs e)
@@ -4585,7 +4934,7 @@ internal static class Program
                     if (IsDisposed || Disposing || resourcesDisposed) return;
                     lastIdleObservation = null;
 #if CHEZHI_LICENSED
-                    licenseGate.Invalidate(recheckWhenIdle: true);
+                    licenseGate.Invalidate(recheckWhenIdle: true, networkChange: true);
 #endif
                     InvalidateNetworkEvidence("检测到网络接口变化，当前可达性待重新确认。");
                     // Do not start/restart a core, change a service or revoke an authorized handoff.
@@ -4618,7 +4967,7 @@ internal static class Program
 
         private async Task ApplyPowerTransitionAsync(bool suspended)
         {
-            if (IsDisposed || Disposing || resourcesDisposed) return;
+            if (IsDisposed || Disposing || resourcesDisposed || powerSuspended == suspended) return;
             bool checkIdleEnvironment = false;
             powerSuspended = suspended;
 #if CHEZHI_LICENSED
@@ -4637,7 +4986,17 @@ internal static class Program
                 RefreshOperationPermissions();
                 return;
             }
-            if (connectCheckPending || retryTimer.Enabled)
+            if (!connectCheckPending && activeTask != null && !userStopped && !exitRequested &&
+                state.Auth == ConnectionStates.AuthState.RetryScheduled)
+            {
+                if (suspended)
+                {
+                    retryTimer.Stop();
+                    SetStatus("系统即将休眠，唤醒后继续自动重试。", ToneWarn);
+                }
+                else ArmAutoRetry();
+            }
+            else if (connectCheckPending)
             {
                 userStopped = true; activeTask = null; retryTimer.Stop();
                 state.SetHandoff(ConnectionStates.HandoffState.None);
@@ -4681,6 +5040,9 @@ internal static class Program
                 Version v = Assembly.GetExecutingAssembly().GetName().Version;
                 sb.AppendLine("程序版本: " + (v == null ? "?" : v.ToString()));
                 sb.AppendLine("认证状态: " + state.Auth + "  核心进程: " + state.Core + "  网络: " + state.Network + "  服务: " + state.Service + "  切换: " + state.Handoff);
+#if CHEZHI_LICENSED
+                sb.AppendLine(licenseGate.DiagnosticSummary);
+#endif
                 sb.AppendLine("自动恢复: 重试 " + autoRetryCount + "/2, 用户已停止=" + userStopped + ", 本轮曾见网络=" + runSawProgress);
                 sb.AppendLine();
                 sb.AppendLine("== 非法状态迁移记录（应恒为空） ==");
@@ -4874,7 +5236,7 @@ internal static class Program
             {
                 state.Failure = retryEligible ? ConnectionStates.FailureKind.Network : ConnectionStates.FailureKind.Runtime;
                 SetAuthState(ConnectionStates.AuthState.Failed, (retryEligible ? "网络探测失败" : "认证核心运行中断") + "（退出码 " + code + "），服务器会话状态未知。", ToneFail);
-                ScheduleAutoRetry(code);
+                ScheduleAutoRetry();
             }
             else
             {
@@ -5145,6 +5507,9 @@ internal static class Program
                 case "unquoted_service_path": return "服务路径含空格但未加引号，存在启动歧义；请使用官方安装程序修复";
                 case "file_missing": return "文件不存在";
                 case "signature_untrusted": return "签名信任验证失败";
+                case "signature_certificate_time_invalid": return "天翼签名证书或时间戳不在有效期内（0x800B0101），请核对系统时间并向校园网运营方获取有效签名版本";
+                case "signature_chain_untrusted": return "Windows 无法建立受信任的天翼签名证书链";
+                case "signature_digest_mismatch": return "天翼文件内容与数字签名不匹配";
                 case "publisher_not_allowlisted": return "发布者尚未确认";
                 case "signature_unavailable": return "无法读取数字签名";
                 default: return "身份检查异常";
@@ -5237,13 +5602,6 @@ internal static class Program
                 }
                 if (decision != ConnectionStates.HandoffDecision.NeedStopService && decision != ConnectionStates.HandoffDecision.NeedStartService)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, HandoffMessage(decision), ToneWarn); return false; }
-#if CHEZHI_LICENSED
-                if (forPrepare)
-                {
-                    SetHandoff(ConnectionStates.HandoffState.Blocked, "授权候选版尚未验收管理员服务切换，暂不停止天翼后台服务。恢复天翼仍可用。", ToneWarn);
-                    return false;
-                }
-#endif
                 string instructions = forPrepare
                     ? "天翼客户端已退出，但后台服务仍运行。请确认已断开天翼并关闭移动热点。继续将请求管理员权限停止后台服务。" +
                         (fromConnect ? " 准备成功后将自动继续本次认证。" : "")
@@ -5273,6 +5631,14 @@ internal static class Program
                 // Re-observe after the asynchronous license exchange.
                 if (forPrepare)
                 {
+                    bool validated = await licenseGate.VerifyServiceAuthorizationAsync();
+                    if (HandoffCancelled(generation, fromConnect)) return false;
+                    if (!validated)
+                    {
+                        SetHandoff(ConnectionStates.HandoffState.Blocked,
+                            "切换天翼服务需要当前卡密的有效离线授权。请联网核验并保存当前卡密后重试。", ToneWarn);
+                        return false;
+                    }
                     observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
                     if (HandoffCancelled(generation, fromConnect) || observation.Decide(intent) != decision || !licenseGate.Allowed)
                         return false;
@@ -5281,7 +5647,15 @@ internal static class Program
                 journal.Begin(forPrepare ? "prepare" : "restore", before, boot.Ticks, boot.Sequence);
                 state.SetService(ConnectionStates.ServiceState.Transitioning);
                 SetHandoff(forPrepare ? ConnectionStates.HandoffState.Preparing : ConnectionStates.HandoffState.Restoring, "请在弹出的管理员确认窗口中操作……", ToneBusy, true);
-                var info = new ProcessStartInfo { FileName = Application.ExecutablePath, Arguments = forPrepare ? "--admin-prepare" : "--admin-restore", UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+                string arguments = forPrepare ? "--admin-prepare" : "--admin-restore";
+#if CHEZHI_LICENSED
+                if (forPrepare)
+                {
+                    using (var identity = WindowsIdentity.GetCurrent())
+                        arguments += " " + journal.OperationId + " " + identity.User.Value;
+                }
+#endif
+                var info = new ProcessStartInfo { FileName = Application.ExecutablePath, Arguments = arguments, UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
                 Process child = Process.Start(info);
                 if (child == null) throw new InvalidOperationException();
                 started = true;
