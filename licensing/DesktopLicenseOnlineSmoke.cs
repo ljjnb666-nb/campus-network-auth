@@ -78,6 +78,19 @@ internal static class DesktopLicenseOnlineSmoke
         using(RegistryKey record=Registry.CurrentUser.OpenSubKey(enrollment.FixturePath))
             Check(record==null,label);
     }
+    private static void CheckTpmPolicy()
+    {
+        Check(DesktopLicenseGate.ChooseFirstUsePolicy(delegate{return true;})==DeviceKeyPolicy.TpmRequired,
+            "available TPM not selected");
+        Check(DesktopLicenseGate.ChooseFirstUsePolicy(delegate{return false;})==DeviceKeyPolicy.Software,
+            "unavailable TPM did not select non-exportable software provider");
+        foreach(uint code in new uint[]{0x80090029,0x80090030,0x80280007,0x8028400F,0x80290405})
+            Check(DesktopLicenseGate.IsTpmUnavailable(unchecked((int)code)),"known compatibility status rejected");
+        foreach(uint code in new uint[]{0x80070005,0x80090010,0x80090016,0x80090020,0x80290407,0x8029041B})
+            Check(!DesktopLicenseGate.IsTpmUnavailable(unchecked((int)code)),"failure incorrectly allowed software fallback");
+        Console.WriteLine("PASS TPM preference, compatibility-only fallback, no downgrade on authorization/integrity errors");
+    }
+
     private static async Task Run(Form owner,Guid id)
     {
         var enrollment=DeviceEnrollment.Fixture(id);
@@ -139,6 +152,7 @@ internal static class DesktopLicenseOnlineSmoke
             Guid originalSlot=enrollment.FixtureSlot();
             gate.FixtureCard=FixtureCard;gate.FixtureRemember=true;
             gate.FixtureConfirmFirst=false;
+            gate.FixtureTpmAvailable=delegate{throw new InvalidOperationException("existing identity must not probe TPM");};
             Check(await gate.VerifyAsync(owner,true)&&gate.Allowed&&gate.FixtureConfirmationCount==0,
                 "existing identity prompted to enroll instead of reopening");
             Check(enrollment.FixtureSlot()==originalSlot,"activation replaced the existing device");
@@ -848,6 +862,7 @@ internal static class DesktopLicenseOnlineSmoke
                 owner.Shown+=async delegate{
                     try
                     {
+                        CheckTpmPolicy();
                         await Run(owner,id);
                         await RunLifecycle(owner,id);
                         await RunFirstUseExport(owner);
