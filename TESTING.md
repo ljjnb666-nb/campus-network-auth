@@ -188,3 +188,9 @@ NATIVE_INPUT_PASS cases=19：独立真实 native 子进程 --ephemeral-check，�
 ## 原生 GET/POST 资源边界回归
 
 NATIVE_NET_RESOURCE_PASS：实际嵌入核心的独立 --self-test-net-resources 模式，直接测试回调乘法溢出、空指针/空输入、1MiB 精确边界、分配失败注入后旧缓冲完整、重复释放、合法响应头；请求头构造第二项分配失败注入及正常链表，重试条件覆盖连接失败/未连接超时/写失败/取消/已收到响应或已连接。GET/POST 检查 setopt/getinfo、构造失败拒绝请求、备用解析链表均保留至 easy cleanup、传输失败清除残缺响应。测试不发网络请求；未覆盖所有 libcurl 内部 OOM、探测 multi 路径、真实网络与所有线程竞态。新CI待验证。
+# Windows 移动热点 DNS 验收
+
+- 运行 `powershell.exe -NoProfile -File .\scripts\Test-HotspotDnsRecovery.ps1` 验证故障判定。它使用模拟响应，无需管理员权限。
+- 在 Windows 打开以太网上联的移动热点后，运行 `powershell.exe -NoProfile -File .\scripts\Repair-HotspotDns.ps1`。正常时应返回 `healthy`。
+- 经维护授权后，可在管理员 Windows PowerShell 运行 `scripts\Install-HotspotDnsMonitor.ps1`。监控在该管理员登录期间每两分钟检查一次。连续两次只有热点 DNS 失效时才尝试恢复，失败期间只尝试一次，且两次恢复尝试至少间隔 30 分钟。恢复会短时断开热点设备。结果写入 Windows 应用程序日志，来源为 `CheZhiHotspotDns`。
+- 实机验收需从 iPad 使用自动 DNS 连热点，验证故障后的 DNS 解析与 Safari 网页恢复，并复查电脑原有联网。使用 `Install-HotspotDnsMonitor.ps1 -Uninstall` 可停用监控。

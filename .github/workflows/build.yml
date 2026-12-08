@@ -27,6 +27,10 @@ jobs:
         shell: pwsh
         run: ./scripts/Test-LicensedCandidateCompile.ps1
 
+      - name: Windows hotspot DNS recovery policy
+        shell: powershell
+        run: ./scripts/Test-HotspotDnsRecovery.ps1
+
       - name: Windows DPAPI license card store regression
         shell: pwsh
         run: |
