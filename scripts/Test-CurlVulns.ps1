@@ -122,8 +122,16 @@ Invoke-RangeTests
 if ($SelfTest) { exit 0 }
 
 function Read-AdvisoryFeed([string]$url, [bool]$allowEmpty) {
-    $raw = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 30).Content
-    if ($raw -is [byte[]]) { $raw = [Text.Encoding]::UTF8.GetString($raw) }
+    # curl.se returned 404 for the global feed through Invoke-WebRequest while
+    # curl.exe retrieved the same documented HTTPS URL on the same machine.
+    $download = [IO.Path]::GetTempFileName()
+    try {
+        & curl.exe --disable --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 30 --retry 2 --output $download -- $url
+        if ($LASTEXITCODE -ne 0) { throw "Advisory download failed (curl exit $LASTEXITCODE): $url" }
+        $raw = [IO.File]::ReadAllText($download, [Text.Encoding]::UTF8)
+    } finally {
+        Remove-Item -LiteralPath $download
+    }
     $trimmed = ([string]$raw).Trim()
     if (-not $trimmed.StartsWith('[') -or -not $trimmed.EndsWith(']')) { throw "Expected JSON array: $url" }
     $items = @(ConvertFrom-Json $trimmed | Where-Object { $null -ne $_ })
@@ -139,7 +147,6 @@ function Read-AdvisoryFeed([string]$url, [bool]$allowEmpty) {
 }
 
 [void](Compare-Release $Version $Version)
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $vulns = @(Read-AdvisoryFeed $VulnUrl $false)
 $affected = @($vulns | Where-Object { Test-EntryAffected $_ $Version })
 $official = @(Read-AdvisoryFeed "https://curl.se/docs/vuln-$Version.json" $true)
