@@ -28,15 +28,34 @@ if ($Uninstall) {
 $repairPath = Join-Path $PSScriptRoot 'Repair-HotspotDns.ps1'
 . $repairPath
 $context = Get-HotspotDnsContext
-if (-not $context -or -not $context.Ssid -or -not (Test-HotspotDns $context.Gateway)) {
-    throw 'A healthy Windows hotspot with an Ethernet uplink must be active for enrollment.'
+if (-not $context -or -not $context.Ssid -or (-not $existing -and -not (Test-HotspotDns $context.Gateway))) {
+    throw 'A Windows hotspot with an Ethernet uplink must be active, and healthy at first enrollment.'
 }
 $repairSource = Get-Content -LiteralPath $repairPath -Raw
 $ssidBytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($context.Ssid))
 $command = "& {`r`n$repairSource`r`n} -Monitor -ExpectedSsid ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$ssidBytes'))) -ExpectedUplink '$($context.Uplink)'"
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$action = New-ScheduledTaskAction -Execute $windowsPowerShell -Argument "-NoProfile -NonInteractive -EncodedCommand $encoded"
+$launcherSource = Join-Path $PSScriptRoot 'HotspotDnsMonitorLauncher.cs'
+$launcherHash = (Get-FileHash -LiteralPath $launcherSource -Algorithm SHA256).Hash
+$launcherDirectory = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'CheZhiCampus Hotspot DNS Recovery'
+if (-not (Test-Path -LiteralPath $launcherDirectory)) { New-Item -Path $launcherDirectory -ItemType Directory | Out-Null }
+$launcherFolder = Get-Item -LiteralPath $launcherDirectory
+if (-not $launcherFolder.PSIsContainer -or ($launcherFolder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'The launcher directory must be a normal local directory in Program Files.'
+}
+$launcher = Join-Path $launcherDirectory "HotspotDnsLauncher-$launcherHash.exe"
+if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+    $compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    $staged = Join-Path $launcherDirectory ("launcher-" + [guid]::NewGuid().ToString('N') + '.exe')
+    try {
+        & $compiler /nologo /target:winexe /out:$staged $launcherSource
+        if ($LASTEXITCODE -ne 0) { throw 'Could not compile the windowless hotspot launcher.' }
+        Move-Item -LiteralPath $staged -Destination $launcher
+    } finally {
+        if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged }
+    }
+}
+$action = New-ScheduledTaskAction -Execute $launcher -Argument $encoded
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2)
 $runAs = New-ScheduledTaskPrincipal -UserId $identity.User.Value -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

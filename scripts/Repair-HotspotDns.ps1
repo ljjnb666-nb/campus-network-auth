@@ -9,13 +9,9 @@ function Test-HotspotDns {
     param([string]$Server)
     foreach ($domain in @('www.baidu.com', 'www.apple.com.cn')) {
         $query = @{ Name = $domain; Type = 'A'; DnsOnly = $true; NoHostsFile = $true
-                    QuickTimeout = $true; ErrorAction = 'Stop' }
+                    QuickTimeout = $true; ErrorAction = 'SilentlyContinue' }
         if ($Server) { $query.Server = $Server }
-        try {
-            if (Resolve-DnsName @query | Where-Object IPAddress) { return $true }
-        } catch {
-            if ($_.Exception -isnot [Microsoft.Management.Infrastructure.CimException]) { throw }
-        }
+        if (Resolve-DnsName @query | Where-Object IPAddress) { return $true }
     }
     return $false
 }
@@ -85,8 +81,15 @@ function Restart-HotspotDns {
         if ($Manager.TetheringOperationalState -ne 'Off') { throw 'The hotspot did not stop.' }
         foreach ($name in @('icssvc', 'SharedAccess')) {
             $service = Get-Service -Name $name
-            if ($service.Status -eq 'Running') { $service.Stop() }
-            $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(10))
+            if ($service.Status -ne 'Stopped') {
+                $sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
+                & $sc stop $name | Out-Null
+                if ($LASTEXITCODE -ne 0 -and (Get-Service $name).Status -ne 'Stopped') {
+                    throw "Windows refused to stop $name (sc.exe exit $LASTEXITCODE)."
+                }
+                try { $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20)) }
+                catch { throw "Timed out stopping $name." }
+            }
         }
     } finally {
         # Restore both services even if one step fails. The upstream adapter is
@@ -94,7 +97,7 @@ function Restart-HotspotDns {
         foreach ($name in @('SharedAccess', 'icssvc')) {
             try {
                 $service = Get-Service -Name $name
-                if ($service.Status -eq 'Stopped') { $service.Start() }
+                if ($service.Status -ne 'Running') { Start-Service -Name $name }
                 $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(10))
             } catch { Write-Warning "Could not restore Windows service $name." }
         }

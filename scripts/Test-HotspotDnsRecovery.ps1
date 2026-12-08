@@ -2,6 +2,14 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Repair-HotspotDns.ps1')
 
 function Start-Sleep {}
+function Resolve-DnsName {
+    [CmdletBinding()]
+    param($Name, $Type, $Server, [switch]$DnsOnly, [switch]$NoHostsFile, [switch]$QuickTimeout)
+    Write-Error 'Simulated Windows DNS transport failure.'
+}
+if (Test-HotspotDns '192.168.137.1') { throw 'A Windows DNS transport error must count as an unavailable resolver.' }
+Remove-Item Function:\Resolve-DnsName
+
 function Test-HotspotDns {
     param([string]$Server)
     $queue = $script:upstreamResponses
@@ -71,4 +79,25 @@ foreach ($unused in 1..3) { $script:gatewayResponses.Enqueue($false) }
 if ((Invoke-HotspotDnsCheck -AllowRepair -Automatic) -ne 'hotspot-dns-still-unavailable') {
     throw 'Service restart alone must not confirm recovery.'
 }
-Write-Output 'HOTSPOT_DNS_RECOVERY_PASS 11/11'
+Write-Output 'HOTSPOT_DNS_RECOVERY_PASS 12/12'
+
+$testDirectory = Join-Path ([IO.Path]::GetTempPath()) ('chezhi-hotspot-launcher-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($testDirectory)
+$launcher = Join-Path $testDirectory 'launcher.exe'
+try {
+    $compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    & $compiler /nologo /target:winexe /out:$launcher (Join-Path $PSScriptRoot 'HotspotDnsMonitorLauncher.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the hotspot launcher.' }
+    $image = [IO.File]::ReadAllBytes($launcher)
+    $header = [BitConverter]::ToInt32($image, 0x3c)
+    if ([BitConverter]::ToUInt16($image, $header + 24 + 68) -ne 2) {
+        throw 'The hotspot task launcher must use the Windows GUI subsystem.'
+    }
+    $command = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('exit 23'))
+    $launched = Start-Process -FilePath $launcher -ArgumentList $command -Wait -PassThru
+    if ($launched.ExitCode -ne 23) { throw 'The hotspot launcher did not report the child exit code.' }
+    Write-Output 'HOTSPOT_DNS_WINDOWLESS_LAUNCHER_PASS'
+} finally {
+    if (Test-Path -LiteralPath $launcher) { Remove-Item -LiteralPath $launcher }
+    [IO.Directory]::Delete($testDirectory, $false)
+}
