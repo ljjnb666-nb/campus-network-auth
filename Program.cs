@@ -1648,6 +1648,7 @@ internal static class Program
             {
                 first.Show(); Application.DoEvents();
                 if (!first.CheckAdaptiveLayoutForTest()) return 1;
+                if (!first.CheckNetworkMetricsForTest()) return 1;
                 if (!first.CheckHandoffCancellationForTest()) return 1;
                 if (!first.CheckOperationProjectionForTest()) return 1;
                 if (!first.CheckCredentialSaveOrderingForTest()) return 1;
@@ -1957,6 +1958,14 @@ internal static class Program
         private readonly ToolTip tips = new ToolTip();
         private readonly Timer animTimer = new Timer();
         private readonly Timer evidenceTimer = new Timer();
+        private readonly Timer metricsTimer = new Timer();
+        private readonly Label downloadRate = CreateMetricLabel("下行");
+        private readonly Label uploadRate = CreateMetricLabel("上行");
+        private readonly Label gatewayLatency = CreateMetricLabel("网关延迟");
+        private LinkSample previousLinkSample;
+        private bool samplingLink;
+        private int metricsGeneration;
+        private long lastGatewayProbe;
         private readonly StatusDot dot = new StatusDot();
         private readonly StatusPill statusPill = new StatusPill();
         private readonly StatusCard statusCard = new StatusCard();
@@ -1997,7 +2006,7 @@ internal static class Program
             // actual font/control metrics, including Windows accessibility text scaling.
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(600, 626);
+            ClientSize = new Size(600, 688);
             MinimumSize = new Size(500, 430);
             BackColor = FormBgColor;
             Font = new Font("Microsoft YaHei UI", 9F);
@@ -2005,7 +2014,7 @@ internal static class Program
 
             var root = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(20, 16, 20, 14), BackColor = FormBgColor };
             scrollRoot = root;
-            var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 9, Margin = Padding.Empty, Padding = Padding.Empty, BackColor = FormBgColor, Height = 580 };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 11, Margin = Padding.Empty, Padding = Padding.Empty, BackColor = FormBgColor, Height = 642 };
             mainLayout = layout;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52)); // Header
@@ -2015,6 +2024,8 @@ internal static class Program
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 88)); // Tool Card
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 10)); // Spacer
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46)); // Status Card
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 10)); // Spacer
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 50)); // Network metrics
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 10)); // Spacer
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24)); // Footer
 
@@ -2154,6 +2165,19 @@ internal static class Program
             statusCard.SetTone(ToneInfo);
             layout.Controls.Add(statusCard, 0, 6);
 
+            var metricRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+                Margin = Padding.Empty, BackColor = CardBgColor };
+            foreach (Label metric in new[] { downloadRate, uploadRate, gatewayLatency })
+            {
+                metricRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3F));
+                metricRow.Controls.Add(metric, metricRow.ColumnStyles.Count - 1, 0);
+            }
+            metricRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.Controls.Add(metricRow, 0, 8);
+            tips.SetToolTip(downloadRate, "当前默认网卡每秒接收的数据量");
+            tips.SetToolTip(uploadRate, "当前默认网卡每秒发送的数据量");
+            tips.SetToolTip(gatewayLatency, "到当前 IPv4 默认网关的往返时间。网关不回应时显示“—”。");
+
             // Footer
             var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, Padding = new Padding(4, 0, 4, 0), BackColor = FormBgColor };
             footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -2162,7 +2186,7 @@ internal static class Program
             var about = new LinkLabel { Text = "使用说明与开源许可", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, LinkColor = Color.FromArgb(37, 99, 235), ActiveLinkColor = Color.FromArgb(29, 78, 216), LinkBehavior = LinkBehavior.HoverUnderline, BackColor = FormBgColor };
             var exit = new LinkLabel { Text = "退出程序", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, LinkColor = Color.FromArgb(100, 116, 139), ActiveLinkColor = Color.FromArgb(220, 38, 38), LinkBehavior = LinkBehavior.HoverUnderline, BackColor = FormBgColor };
             footer.Controls.Add(about, 0, 0); footer.Controls.Add(exit, 1, 0);
-            layout.Controls.Add(footer, 0, 8);
+            layout.Controls.Add(footer, 0, 10);
 
             root.Controls.Add(layout);
             Controls.Add(root);
@@ -2244,11 +2268,12 @@ internal static class Program
                         layout.RowStyles[6].Height = Math.Max(px(52), MeasureWrapped(g, status.Text, status.Font,
                             Math.Max(px(80), available - statusRow.Padding.Horizontal - px(36))) + px(18) + statusCard.Margin.Vertical);
                         footer.ColumnStyles[1].Width = MeasureLine(g, exit.Text, exit.Font).Width + px(16);
-                        layout.RowStyles[8].Height = Math.Max(px(30), Math.Max(
+                        layout.RowStyles[8].Height = Math.Max(px(48), 2 * MeasureLine(g, "网关延迟", gatewayLatency.Font).Height + px(10));
+                        layout.RowStyles[10].Height = Math.Max(px(30), Math.Max(
                             MeasureWrapped(g, about.Text, about.Font, Math.Max(1, available - footer.Padding.Horizontal -
                                 (int)footer.ColumnStyles[1].Width - about.Margin.Horizontal)),
                             MeasureWrapped(g, exit.Text, exit.Font, Math.Max(1, (int)footer.ColumnStyles[1].Width - exit.Margin.Horizontal))) + px(12));
-                        for (int i = 1; i < 8; i += 2) layout.RowStyles[i].Height = px(12);
+                        for (int i = 1; i < 10; i += 2) layout.RowStyles[i].Height = px(12);
                         int total = 0;
                         foreach (RowStyle style in layout.RowStyles) total += (int)Math.Ceiling(style.Height);
                         layout.Height = total;
@@ -2412,6 +2437,16 @@ internal static class Program
                     await RunPreConnectCheckAsync(false, true);
             };
             evidenceTimer.Start();
+            if (!isSelfTest)
+            {
+                metricsTimer.Interval = 1000;
+                metricsTimer.Tick += async delegate { await RefreshLinkMetricsAsync(); };
+                VisibleChanged += delegate {
+                    if (resourcesDisposed) return;
+                    if (Visible) metricsTimer.Start();
+                    else { metricsTimer.Stop(); ResetLinkMetrics(); }
+                };
+            }
             timer.Interval = 1000;
             timer.Tick += delegate {
                 if (stopping && running != null && !running.HasExited && grace.Elapsed.TotalSeconds >= 100)
@@ -2442,6 +2477,7 @@ internal static class Program
                     UnsubscribeNetworkChanges();
                     timer.Stop(); animTimer.Stop(); retryTimer.Stop(); evidenceTimer.Stop();
                     timer.Dispose(); animTimer.Dispose(); retryTimer.Dispose(); evidenceTimer.Dispose();
+                    metricsTimer.Dispose();
                     password.Clear(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); tips.Dispose();
                     if (running != null) DisposeCoreProcess(running);
                     if (pendingServiceChild != null) pendingServiceChild.Dispose();
@@ -2449,6 +2485,118 @@ internal static class Program
                 }
             }
             finally { base.Dispose(disposing); }
+        }
+
+        private static Label CreateMetricLabel(string caption)
+        {
+            return new Label { Dock = DockStyle.Fill, Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleCenter,
+                Text = caption + "\r\n—", ForeColor = Color.FromArgb(51, 65, 85) };
+        }
+
+        private sealed class LinkSample
+        {
+            internal string Route;
+            internal long Timestamp, Received, Sent;
+            internal bool ProbedGateway;
+            internal long? LatencyMs;
+        }
+
+        [System.Runtime.InteropServices.DllImport("iphlpapi.dll")]
+        private static extern uint GetBestInterface(uint destination, out uint index);
+
+        private static LinkSample ReadDefaultLink(string previousRoute, bool probeGateway)
+        {
+            try
+            {
+                uint index;
+                if (GetBestInterface(0, out index) != 0) return null;
+                foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (adapter.OperationalStatus != OperationalStatus.Up || !adapter.Supports(NetworkInterfaceComponent.IPv4)) continue;
+                    IPInterfaceProperties properties = adapter.GetIPProperties();
+                    IPv4InterfaceProperties ipv4 = properties.GetIPv4Properties();
+                    if (ipv4 == null || ipv4.Index != index) continue;
+                    var gateway = properties.GatewayAddresses.Select(item => item.Address).FirstOrDefault(address =>
+                        address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                        !address.Equals(System.Net.IPAddress.Any));
+                    IPInterfaceStatistics counters = adapter.GetIPStatistics();
+                    var sample = new LinkSample { Route = adapter.Id + "|" + gateway, Timestamp = Stopwatch.GetTimestamp(),
+                        Received = counters.BytesReceived, Sent = counters.BytesSent };
+                    sample.ProbedGateway = probeGateway || sample.Route != previousRoute;
+                    if (sample.ProbedGateway && gateway != null)
+                    {
+                        try
+                        {
+                            using (var ping = new Ping())
+                            {
+                                PingReply reply = ping.Send(gateway, 650);
+                                if (reply.Status == IPStatus.Success) sample.LatencyMs = reply.RoundtripTime;
+                            }
+                        }
+                        catch (PingException) { }
+                    }
+                    return sample;
+                }
+            }
+            catch (NetworkInformationException) { }
+            return null;
+        }
+
+        private static string FormatRate(long before, long after, double seconds)
+        {
+            if (before < 0 || after < before || seconds <= 0 || seconds > 5) return "—";
+            double rate = (after - before) / seconds;
+            string[] units = { "B/s", "KB/s", "MB/s", "GB/s", "TB/s" };
+            int unit = 0;
+            while (rate >= 1000 && unit < units.Length - 1) { rate /= 1000; unit++; }
+            return rate.ToString(unit == 0 ? "0" : "0.0") + " " + units[unit];
+        }
+
+        internal bool CheckNetworkMetricsForTest()
+        {
+            bool ok = FormatRate(1000, 3000, 2) == 1.0.ToString("0.0") + " KB/s" &&
+                FormatRate(1000, 1000, 1) == "0 B/s" && FormatRate(1000, 10, 1) == "—" &&
+                FormatRate(1000, 3000, 0) == "—" && FormatRate(1000, 3000, 6) == "—" &&
+                downloadRate.Text == "下行\r\n—" && uploadRate.Text == "上行\r\n—" &&
+                gatewayLatency.Text == "网关延迟\r\n—" && !metricsTimer.Enabled;
+            if (ok) Console.WriteLine("NETWORK_METRICS_PASS");
+            return ok;
+        }
+
+        private void ResetLinkMetrics()
+        {
+            metricsGeneration++;
+            previousLinkSample = null;
+            lastGatewayProbe = 0;
+            downloadRate.Text = "下行\r\n—";
+            uploadRate.Text = "上行\r\n—";
+            gatewayLatency.Text = "网关延迟\r\n—";
+        }
+
+        private async Task RefreshLinkMetricsAsync()
+        {
+            if (samplingLink || resourcesDisposed || !Visible || powerSuspended) return;
+            samplingLink = true;
+            int generation = metricsGeneration;
+            var previous = previousLinkSample;
+            bool probe = evidenceClock.ElapsedMilliseconds - lastGatewayProbe >= 5000;
+            try
+            {
+                LinkSample current = await Task.Run(() => ReadDefaultLink(previous == null ? null : previous.Route, probe));
+                if (resourcesDisposed || generation != metricsGeneration || powerSuspended) return;
+                if (current == null) { ResetLinkMetrics(); return; }
+                bool sameRoute = previous != null && previous.Route == current.Route;
+                double seconds = sameRoute ? (current.Timestamp - previous.Timestamp) / (double)Stopwatch.Frequency : 0;
+                downloadRate.Text = "下行\r\n" + (sameRoute ? FormatRate(previous.Received, current.Received, seconds) : "—");
+                uploadRate.Text = "上行\r\n" + (sameRoute ? FormatRate(previous.Sent, current.Sent, seconds) : "—");
+                if (current.ProbedGateway)
+                {
+                    lastGatewayProbe = evidenceClock.ElapsedMilliseconds;
+                    gatewayLatency.Text = "网关延迟\r\n" + (current.LatencyMs.HasValue ? current.LatencyMs.Value + " ms" : "—");
+                }
+                previousLinkSample = current;
+            }
+            finally { samplingLink = false; }
         }
 
         private static Size MeasureLine(Graphics graphics, string value, Font font)
@@ -2632,7 +2780,8 @@ internal static class Program
         {
             // Scroll only through the existing native WinForms scroll container.
             // No control is clicked and no real network or service action is executed.
-            var targets = new List<Control> { account, password, reveal, channel, remember, connect, stop, save, prepare, restore, hotspot };
+            var targets = new List<Control> { account, password, reveal, channel, remember, connect, stop, save, prepare,
+                restore, hotspot, downloadRate, uploadRate, gatewayLatency };
             targets.AddRange(Descendants(mainLayout).Where(c => c is LinkLabel));
             scrollRoot.AutoScrollPosition = Point.Empty;
             foreach (Control target in targets)
@@ -2651,7 +2800,7 @@ internal static class Program
                 }
             }
             scrollRoot.AutoScrollPosition = Point.Empty;
-            return targets.Count == 13;
+            return targets.Count == 16;
         }
 
         internal async Task<bool> CheckUiStressForTestAsync()
@@ -3558,7 +3707,8 @@ internal static class Program
         internal bool CheckDisposedResourcesForTest()
         {
             return IsDisposed && resourcesDisposed && !timer.Enabled && !animTimer.Enabled &&
-                !retryTimer.Enabled && !evidenceTimer.Enabled && !addressEventsSubscribed && !availabilityEventsSubscribed;
+                !retryTimer.Enabled && !evidenceTimer.Enabled && !metricsTimer.Enabled &&
+                !addressEventsSubscribed && !availabilityEventsSubscribed;
         }
 
         internal bool CheckTrayAndSaveForTest()
