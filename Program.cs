@@ -1655,6 +1655,7 @@ internal static class Program
             {
                 first.Show(); Application.DoEvents();
                 if (!first.CheckAdaptiveLayoutForTest()) return 1;
+                first.ShowPreferences(); // Offline layout check only; never persist preferences.
                 if (!first.CheckNetworkMetricsForTest()) return 1;
                 using (var recovery = new MainWindow(dir, true))
                 {
@@ -6399,7 +6400,9 @@ internal static class Program
         private static CheckBox Option(FlowLayoutPanel body,string label,bool value)
         {
             var check = new CheckBox { AutoSize=true, Text=label, Checked=value, Margin=new Padding(0,8,0,8) };
-            body.Controls.Add(check); return check;
+            body.Controls.Add(check);
+            body.ClientSizeChanged += delegate { check.MaximumSize=new Size(Math.Max(220,body.ClientSize.Width-body.Padding.Horizontal-25),0); };
+            return check;
         }
         private static Label Paragraph(FlowLayoutPanel body,string text)
         {
@@ -6409,14 +6412,56 @@ internal static class Program
             body.ClientSizeChanged += delegate { label.MaximumSize=new Size(Math.Max(220,body.ClientSize.Width-body.Padding.Horizontal-25),0); };
             return label;
         }
-        private void ShowPreferences()
+        private static void CheckSettingsLayout(Form dialog, FlowLayoutPanel body, Button apply)
+        {
+            dialog.Show();
+            int cases=0;
+            foreach (float scale in new float[] { 1F, 1.5F, 2F })
+            {
+                Font original=dialog.Font;
+                using (var font=new Font(original.FontFamily, original.Size*scale, original.Style))
+                {
+                    dialog.Font=font;
+                    foreach (var size in new[] { new Size(535,480), new Size(360,300), new Size(720,620) })
+                    {
+                        dialog.ClientSize=size;
+                        Application.DoEvents();
+                        Rectangle before=apply.Parent.RectangleToScreen(apply.Bounds);
+                        foreach (int position in new[] { 0, body.VerticalScroll.Maximum })
+                        {
+                            body.AutoScrollPosition=new Point(0,position);
+                            Application.DoEvents();
+                            var bounds=apply.Parent.RectangleToScreen(apply.Bounds);
+                            if (!apply.Visible || !apply.Enabled || bounds!=before ||
+                                !dialog.RectangleToScreen(dialog.ClientRectangle).Contains(bounds) ||
+                                !apply.Parent.RectangleToScreen(apply.Parent.ClientRectangle).Contains(bounds) ||
+                                bounds.Top<body.RectangleToScreen(body.ClientRectangle).Bottom ||
+                                (position>0 && body.Controls[body.Controls.Count-2].Bottom>body.ClientSize.Height) ||
+                                bounds.Height<apply.GetPreferredSize(Size.Empty).Height || body.Height<=0)
+                            {
+                                Console.WriteLine("SETTINGS_LAYOUT_FAIL case={0} scale={1} scroll={2} client={3} body={4} last={5} before={6} save={7} preferred={8} footer={9}",
+                                    cases,scale,position,dialog.ClientSize,body.ClientRectangle,body.Controls[body.Controls.Count-2].Bounds,
+                                    before,bounds,apply.GetPreferredSize(Size.Empty),apply.Parent.ClientRectangle);
+                                throw new InvalidOperationException("Settings save control clipped or scrolled.");
+                            }
+                            cases++;
+                        }
+                    }
+                    dialog.Font=original;
+                }
+            }
+            dialog.Hide();
+            Console.WriteLine("SETTINGS_SAVE_VISIBLE_PASS cases="+cases);
+        }
+
+        internal void ShowPreferences()
         {
             FlowLayoutPanel body;
             using (var dialog=DetailPanel("设置与授权",out body))
             {
                 Paragraph(body,"澈知科技  " + BuildLabel).ForeColor=ToneBusy;
                 bool startup=false;
-                try { startup=LoginEnabled(); } catch (Exception) { }
+                try { if (!isSelfTest) startup=LoginEnabled(); } catch (Exception) { }
                 var login=Option(body,"登录 Windows 后启动澈知",startup);
                 var auto=Option(body,"启动后使用已保存的账号自动连接",autoConnect);
                 var retry=Option(body,"网络探测失败后自动重试（最多两次）",reconnect);
@@ -6424,18 +6469,39 @@ internal static class Program
                 var latency=Option(body,"显示公网延迟（联网时每 5 秒探测 223.5.5.5）",publicPing);
                 Paragraph(body,"自动连接仍需通过软件授权。需要切换天翼服务时会等待你确认。关闭公网延迟后只测本地网关。");
 #if CHEZHI_LICENSED
-                Paragraph(body,licenseGate.DisplaySummary);
-                var change=PanelButton("更换卡密");
-                change.Enabled=LicenseManagementContextValid() && !licenseManagementPending;
-                change.DialogResult=DialogResult.Retry;
-                body.Controls.Add(change);
-                var offline=PanelButton("核对离线授权有效期");
-                offline.Enabled=change.Enabled;
-                offline.DialogResult=DialogResult.Yes;
-                body.Controls.Add(offline);
+                string summary=isSelfTest ? null : licenseGate.DisplaySummary;
+                bool canManage=!isSelfTest && LicenseManagementContextValid() && !licenseManagementPending;
+#else
+                string summary=null;
+                bool canManage=false;
 #endif
+                if (isSelfTest)
+                    summary="在线核验已通过。卡密实际有效期：永久有效。\r\n离线授权至 2026-12-19 12:18（剩余约 163 小时 36 分钟）";
+                if (summary!=null)
+                {
+                    Paragraph(body,summary);
+                    var change=PanelButton("更换卡密");
+                    change.Enabled=canManage;
+                    change.DialogResult=DialogResult.Retry;
+                    body.Controls.Add(change);
+                    var offline=PanelButton("核对离线授权有效期");
+                    offline.Enabled=change.Enabled;
+                    offline.DialogResult=DialogResult.Yes;
+                    body.Controls.Add(offline);
+                }
+                // Recalculate the scroll range after wrapped controls finish resizing.
+                body.Controls.Add(new Panel { Size=new Size(1,body.Padding.Bottom+10), Margin=Padding.Empty });
+                body.ClientSizeChanged += delegate {
+                    if (body.IsHandleCreated && !body.Disposing)
+                        body.BeginInvoke((MethodInvoker)delegate { if (!body.IsDisposed) body.PerformLayout(); });
+                };
                 var apply=PanelButton("保存设置");
-                apply.DialogResult=DialogResult.OK; body.Controls.Add(apply);
+                apply.DialogResult=DialogResult.OK;
+                var footer=new FlowLayoutPanel { Dock=DockStyle.Bottom, AutoSize=true,
+                    AutoSizeMode=AutoSizeMode.GrowAndShrink, WrapContents=false, Padding=new Padding(20,4,12,6) };
+                footer.Controls.Add(apply);
+                dialog.Controls.Add(footer);
+                if (isSelfTest) { CheckSettingsLayout(dialog,body,apply); return; }
                 var result=dialog.ShowDialog(this);
 #if CHEZHI_LICENSED
                 if (result==DialogResult.Yes) { CheckOfflineFromSettings(); return; }
