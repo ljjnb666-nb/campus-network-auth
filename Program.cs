@@ -1901,7 +1901,7 @@ internal static class Program
         private readonly TextBox account = new TextBox();
         private readonly TextBox password = new TextBox();
         private readonly AdaptiveDeviceCombo channel = new AdaptiveDeviceCombo();
-        private readonly CheckBox remember = new CheckBox();
+        private readonly CheckBox remember = new PreferenceSwitch();
         private readonly ModernButton connect = new ModernButton();
         private readonly ModernButton stop = new ModernButton();
         private readonly ModernButton save = new ModernButton();
@@ -2118,26 +2118,26 @@ internal static class Program
 
             // Password field
             password.UseSystemPasswordChar = true; password.BorderStyle = BorderStyle.None; password.Font = new Font("Microsoft YaHei UI", 10F); password.Anchor = AnchorStyles.Left | AnchorStyles.Right; password.Margin = new Padding(0, 0, 4, 0); password.BackColor = CardBgColor;
-            reveal.Text = "显示"; reveal.Kind = ButtonKind.Normal; reveal.CornerRadius = 4; reveal.Font = new Font("Microsoft YaHei UI", 8.5F); reveal.Dock = DockStyle.Fill; reveal.Margin = new Padding(2, 2, 4, 2);
+            reveal.Text = "显示"; reveal.Kind = ButtonKind.Inline; reveal.CornerRadius = 8; reveal.Font = new Font("Microsoft YaHei UI", 8.5F); reveal.Dock = DockStyle.Fill; reveal.Margin = new Padding(2, 1, 0, 1);
             var passInner = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = CardBgColor };
             passInner.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             passInner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             passInner.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
             passInner.Controls.Add(password, 0, 0); passInner.Controls.Add(reveal, 1, 0);
-            var passwordBox = new InputContainer(passInner) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(10, 2, 2, 2), BackColor = CardBgColor };
+            var passwordBox = new InputContainer(passInner) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(10, 3, 8, 3), BackColor = CardBgColor };
             AddField(authLayout, "密码", passwordBox, 2);
 
             // Channel field
             // Keep native selection, keyboard and accessibility semantics. The fixed
             // owner-drawn items have a measured height instead of OS default metrics.
-            channel.Font = new Font("Microsoft YaHei UI", 9.5F);
+            channel.Font = account.Font;
             channel.Items.AddRange(new object[] { "Windows", "Linux", "Android", "iOS", "macOS" }); channel.SelectedIndex = 0;
-            var channelBox = new InputContainer(channel) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(6, 4, 6, 4), BackColor = CardBgColor };
+            var channelBox = new InputContainer(channel) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(10, 4, 10, 4), BackColor = CardBgColor };
             AddField(authLayout, "设备类型", channelBox, 3);
 
             // 记住账号密码：仅用户明确勾选后才持久化（连接成功后写入）；默认不勾选。
             // 勾选状态与本地已有记录保持一致；取消勾选不会删除已有记录（用托盘菜单清除）。
-            remember.Text = "记住账号密码（仅当前 Windows 用户可读）";
+            remember.Text = "记住账号和密码（仅当前 Windows 用户可读）";
             remember.AutoSize = false; remember.Dock = DockStyle.Fill; remember.Margin = Padding.Empty;
             remember.ForeColor = Color.FromArgb(71, 85, 105); remember.BackColor = CardBgColor;
             remember.TextAlign = ContentAlignment.MiddleLeft; remember.Cursor = Cursors.Hand;
@@ -2317,7 +2317,7 @@ internal static class Program
                             Math.Max(password.PreferredHeight + passwordBox.Padding.Vertical + px(8),
                             Math.Max(channel.PreferredHeight, channel.Height) + channelBox.Padding.Vertical)) + px(10));
                         passInner.ColumnStyles[1].Width = Math.Max(px(62), MeasureLine(g, "隐藏", reveal.Font).Width + px(20));
-                        int rememberHeight = Math.Max(px(32), MeasureWrapped(g, remember.Text, remember.Font, Math.Max(px(60), innerWidth - px(28))) + px(12));
+                        int rememberHeight = Math.Max(px(32), MeasureWrapped(g, remember.Text, remember.Font, Math.Max(px(60), innerWidth - px(62))) + px(12));
                         int actionButtonHeight = Math.Max(px(48), Math.Max(MeasureLine(g, "立即连接", connect.Font).Height,
                             Math.Max(MeasureLine(g, "正在停止…", stop.Font).Height, MeasureLine(g, "保存账号", save.Font).Height)) + px(20));
                         int actionHeight = ReflowButtonGroup(actionGrid, new[] { connect, stop, save },
@@ -3139,7 +3139,7 @@ internal static class Program
         private sealed class SpeedReading : Control
         {
             private readonly bool upload;
-            private readonly Font number=new Font("Segoe UI",18,FontStyle.Bold);
+            private readonly Font compactFont=new Font("Microsoft YaHei UI",10,FontStyle.Bold);
             internal SpeedReading(bool up)
             {
                 upload=up;
@@ -3147,11 +3147,11 @@ internal static class Program
                 ResizeRedraw=true;
                 Text="—";
                 AccessibleName=up ? "上传速度" : "下载速度";
-                Font=new Font("Microsoft YaHei UI",11);
+                Font=new Font("Microsoft YaHei UI",13,FontStyle.Bold);
             }
             protected override void Dispose(bool disposing)
             {
-                if(disposing) number.Dispose();
+                if(disposing) compactFont.Dispose();
                 base.Dispose(disposing);
             }
             protected override void OnTextChanged(EventArgs e)
@@ -3162,13 +3162,16 @@ internal static class Program
             {
                 Graphics g=e.Graphics;
                 string caption=upload ? "上传 " : "下载 ";
-                int label=TextRenderer.MeasureText(g,caption,Font).Width;
-                int value=TextRenderer.MeasureText(g,Text,number).Width;
+                // Both columns use the same width budget, independent of the live rates.
+                Font face=TextRenderer.MeasureText(g,"下载 ",Font).Width+
+                    TextRenderer.MeasureText(g,"1000.0 MB/s",Font).Width <= Width ? Font : compactFont;
+                int label=TextRenderer.MeasureText(g,caption,face).Width;
+                int value=TextRenderer.MeasureText(g,Text,face).Width;
                 int x=Math.Max(0,(Width-label-value)/2);
                 const TextFormatFlags flags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine;
-                TextRenderer.DrawText(g,caption,Font,new Rectangle(x,0,label,Height),ForeColor,flags);
+                TextRenderer.DrawText(g,caption,face,new Rectangle(x,0,label,Height),ForeColor,flags);
                 x+=label;
-                TextRenderer.DrawText(g,Text,value>Width-x ? Font : number,new Rectangle(x,0,Math.Max(1,Width-x),Height),
+                TextRenderer.DrawText(g,Text,face,new Rectangle(x,0,Math.Max(1,Width-x),Height),
                     Color.FromArgb(23,30,54),flags);
             }
         }
@@ -3976,7 +3979,7 @@ internal static class Program
                     }
                     var check = c as CheckBox;
                     if (check != null && check.Height < MeasureWrapped(g, check.Text, check.Font,
-                        Math.Max(1, check.ClientSize.Width - (int)(28 * g.DpiX / 96F))))
+                        Math.Max(1, check.ClientSize.Width - (int)((check is PreferenceSwitch ? 62 : 28) * g.DpiX / 96F))))
                     { Console.WriteLine("UI_LAYOUT_CHECKBOX_CLIPPED"); return false; }
                     var button = c as ModernButton;
                     if (button != null && (MeasureLine(g, button.Text, button.Font).Width > button.ClientSize.Width || MeasureLine(g, button.Text, button.Font).Height > button.ClientSize.Height))
@@ -4944,7 +4947,7 @@ internal static class Program
             layout.Controls.Add(rowTable, 0, row);
         }
 
-        private enum ButtonKind { Primary, Normal, Danger, DangerFilled }
+        private enum ButtonKind { Primary, Normal, Inline, Danger, DangerFilled }
 
         private static GraphicsPath CreateRoundedPath(Rectangle rect, int radius)
         {
@@ -5023,6 +5026,13 @@ internal static class Program
                 {
                     switch (kind)
                     {
+                        case ButtonKind.Inline:
+                            back = isPressed ? Color.FromArgb(220,233,255) :
+                                isHovered || (Focused && ShowFocusCues) ? Color.FromArgb(235,242,255) : parentColor;
+                            border = back;
+                            drawBorder = false;
+                            text = ToneBusy;
+                            break;
                         case ButtonKind.Primary:
                             back = isPressed ? Color.FromArgb(23, 78, 174) : (isHovered ? Color.FromArgb(43, 114, 238) : Color.FromArgb(55, 128, 251));
                             border = back;
@@ -5096,7 +5106,13 @@ internal static class Program
             {
                 FormattingEnabled = true;
                 DropDownStyle = ComboBoxStyle.DropDownList;
-                FlatStyle = FlatStyle.Standard;
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                Cursor = Cursors.Hand;
+                BackColor = CardBgColor;
+                SelectedIndexChanged += delegate { Invalidate(); };
+                DropDown += delegate { Invalidate(); };
+                DropDownClosed += delegate { Invalidate(); };
                 DrawMode = DrawMode.OwnerDrawFixed;
                 AccessibleName = "设备类型";
                 MaxDropDownItems = 5;
@@ -5120,19 +5136,36 @@ internal static class Program
                 return SendMessage(Handle, CB_GETITEMHEIGHT, new IntPtr(index), IntPtr.Zero).ToInt32();
             }
 
+            // Paint the closed face without the native inner frame. Keep the
+            // ComboBox window for selection, keyboard navigation and accessibility.
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.Clear(BackColor);
+                float scale = g.DpiX / 96f;
+                var area = new Rectangle(0,0,Math.Max(1,Width-(int)(25*scale)),Height);
+                TextRenderer.DrawText(g,Text,Font,area,Enabled ? ForeColor : SystemColors.GrayText,
+                    TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float x=Width-9*scale, y=Height/2f, dy=(DroppedDown ? -2 : 2)*scale;
+                using (var pen = new Pen(Focused ? ToneBusy : Color.FromArgb(90,106,134),1.6f*scale))
+                {
+                    pen.StartCap=pen.EndCap=LineCap.Round;
+                    pen.LineJoin=LineJoin.Round;
+                    g.DrawLines(pen,new[]{new PointF(x-4*scale,y-dy),new PointF(x,y+dy),new PointF(x+4*scale,y-dy)});
+                }
+            }
+
             protected override void OnDrawItem(DrawItemEventArgs e)
             {
-                e.DrawBackground();
-                if (e.Index >= 0 && e.Index < Items.Count)
-                {
-                    Rectangle area = e.Bounds;
-                    int inset = Math.Max(2, (int)Math.Ceiling(4 * e.Graphics.DpiX / 96F));
-                    area.Inflate(-inset, 0);
-                    Color color = Enabled ? e.ForeColor : SystemColors.GrayText;
-                    TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font, area, color,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                }
-                e.DrawFocusRectangle();
+                if (e.Index < 0 || e.Index >= Items.Count) return;
+                bool selected=(e.State & DrawItemState.Selected)!=0;
+                using(var fill=new SolidBrush(selected ? Color.FromArgb(230,239,255) : CardBgColor))
+                    e.Graphics.FillRectangle(fill,e.Bounds);
+                Rectangle area=e.Bounds;
+                area.Inflate(-(int)Math.Ceiling(8*e.Graphics.DpiX/96),0);
+                TextRenderer.DrawText(e.Graphics,GetItemText(Items[e.Index]),Font,area,
+                    selected ? ToneBusy : ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
                 base.OnDrawItem(e);
             }
         }
@@ -5188,7 +5221,7 @@ internal static class Program
                 e.Graphics.Clear(parentColor);
 
                 var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-                using (var path = CreateRoundedPath(rect, 6))
+                using (var path = CreateRoundedPath(rect, (int)Math.Round(10 * e.Graphics.DpiX / 96f)))
                 {
                     using (var brush = new SolidBrush(CardBgColor)) e.Graphics.FillPath(brush, path);
 
@@ -5196,7 +5229,7 @@ internal static class Program
                     float penWidth = 1f;
                     if (isFocused) { border = Color.FromArgb(30, 96, 213); penWidth = 1.5f; }
                     else if (isHovered) { border = Color.FromArgb(148, 163, 184); }
-                    else { border = Color.FromArgb(209, 213, 219); }
+                    else { border = Color.FromArgb(216, 225, 242); }
 
                     using (var pen = new Pen(border, penWidth)) e.Graphics.DrawPath(pen, path);
                 }
@@ -7325,6 +7358,13 @@ internal static class Program
                 g.SmoothingMode=SmoothingMode.AntiAlias;
                 int h=(int)Math.Ceiling(25*g.DpiY/96),w=h*7/4;
                 int x=Width-w-3,y=(Height-h)/2;
+                if (!String.IsNullOrEmpty(Text))
+                {
+                    int width=Math.Max(1,x-(int)Math.Ceiling(10*g.DpiX/96));
+                    int lines=MeasureWrapped(g,Text,Font,width);
+                    TextRenderer.DrawText(g,Text,Font,new Rectangle(0,Math.Max(0,(Height-lines)/2),width,lines),
+                        Enabled ? ForeColor : SystemColors.GrayText,TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix);
+                }
                 using(var track=CreateRoundedPath(new Rectangle(x,y,w,h),h/2))
                 using(var fill=new SolidBrush(Checked ? Color.FromArgb(46,201,95) : Color.FromArgb(205,212,226)))
                     g.FillPath(fill,track);
