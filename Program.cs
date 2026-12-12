@@ -1949,7 +1949,7 @@ internal static class Program
         private readonly DesktopLicenseGate licenseGate = new DesktopLicenseGate();
 #endif
         private bool licenseManagementPending, authorizationLocked;
-        private ToolStripMenuItem offlineActions;
+        private Action refreshLicensePage;
         private ToolStripItem trayLicenseReplace, trayLicenseForget, trayLicenseActivate;
 #endif
         private Icon appIcon;
@@ -2421,7 +2421,7 @@ internal static class Program
                 ShowFromTray();
                 MessageBox.Show(this, licenseGate.Message, "软件授权", MessageBoxButtons.OK, MessageBoxIcon.Information);
             });
-            var offlineLicense = offlineActions = new ToolStripMenuItem("离线授权");
+            var offlineLicense = new ToolStripMenuItem("离线授权");
             offlineLicense.DropDownItems.Add("导出离线申请", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(0); });
             offlineLicense.DropDownItems.Add("导入离线授权", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(1); });
             offlineLicense.DropDownItems.Add("检查已保存的离线授权", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(2); });
@@ -2545,6 +2545,7 @@ internal static class Program
 #if CHEZHI_LICENSED
                 if (!isSelfTest) await RecheckLicenseEvidenceAsync();
                 if (IsDisposed || Disposing || resourcesDisposed) return;
+                if (refreshLicensePage != null) refreshLicensePage();
 #endif
                 if (pendingServiceChild != null) await PollTimedOutServiceAsync();
                 else if (!isSelfTest && !serviceBusy && !connectCheckPending && !retryTimer.Enabled && activeTask == null)
@@ -3547,6 +3548,9 @@ internal static class Program
 
         private void ClearDetail()
         {
+#if CHEZHI_LICENSED
+            refreshLicensePage=null;
+#endif
             detail.Hide();
             while(detail.Controls.Count>0) detail.Controls[0].Dispose();
         }
@@ -3593,15 +3597,42 @@ internal static class Program
         }
 
 #if CHEZHI_LICENSED
-        private Button LicenseAction(ToolStripItem target,string caption)
+        private Button LicenseAction(string caption, Func<Task> execute)
         {
-            var button=PageButton(caption,delegate {
-                Navigate(Workspace.Home);
-                RefreshOperationPermissions();
-                if(target.Enabled) target.PerformClick();
+            return PageButton(caption, async delegate {
+                if (resourcesDisposed || IsDisposed || Disposing || exitRequested || powerSuspended) return;
+                if (!licenseManagementPending && LicenseManagementContextValid())
+                {
+                    await execute();
+                    return;
+                }
+
+                var intent = CurrentPermissions().Stop;
+                if (!licenseManagementPending && !licenseGate.Busy && !stopping &&
+                    (intent == ConnectionStates.StopIntent.StopCore ||
+                     intent == ConnectionStates.StopIntent.CancelConnection ||
+                     intent == ConnectionStates.StopIntent.CancelRetry))
+                {
+#if CHEZHI_LICENSED_TEST
+                    // Simulate declining the stop prompt without interrupting a real session.
+                    if (isSelfTest && licenseClickProbe != null) { licenseClickProbe("confirm:" + caption); return; }
+#endif
+                    int generation = taskGeneration;
+                    string prompt = "“" + caption + "”需要先停止校园网认证，网络和热点可能中断。\n" +
+                        "停止后，请在此页再次点击“" + caption + "”。\n\n现在停止认证吗？";
+                    if (MessageBox.Show(this, prompt, "软件授权", MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes &&
+                        !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended &&
+                        !licenseManagementPending && !licenseGate.Busy && generation == taskGeneration &&
+                        CurrentPermissions().Stop == intent)
+                        StopClicked(stop, EventArgs.Empty);
+                    return;
+                }
+                MessageBox.Show(this, stopping ? "正在停止认证，请在停止后重试。" :
+                    serviceBusy ? "正在切换系统服务，请稍后重试。" :
+                    licenseManagementPending || licenseGate.Busy ? "正在处理授权，请稍后重试。" :
+                    "连接状态正在变化，请稍后重试。", "软件授权", MessageBoxButtons.OK, MessageBoxIcon.Information);
             });
-            button.Enabled=target.Enabled;
-            return button;
         }
 #endif
         private void ShowLicenseCenter()
@@ -3611,19 +3642,28 @@ internal static class Program
 #if CHEZHI_LICENSED
             RefreshOperationPermissions();
             var online=new PageGroup(body,"本机授权",ToneBusy,true);
-            online.Add("\uEA18","授权状态",licenseGate.DisplaySummary ?? licenseGate.Message,LicenseAction(trayLicenseActivate,"激活软件"));
+            var activate=PageButton(trayLicenseActivate.Text,async delegate { await RunAuthorizationEntryAsync(true); });
+            var summary=online.Add("\uEA18","授权状态",licenseGate.DisplaySummary ?? licenseGate.Message,activate);
             var cards=new PageGroup(body,"卡密管理",Violet);
-            cards.Add("\uE8D7","更换卡密","使用新卡密重新验证这台电脑。",LicenseAction(trayLicenseReplace,"更换卡密"));
-            cards.Add("\uE74D","清除保存记录","移除本机保存的卡密，保留设备身份。",LicenseAction(trayLicenseForget,"清除卡密"));
+            cards.Add("\uE8D7","更换卡密","使用新卡密重新验证这台电脑。",LicenseAction("更换卡密",() => ManageLicenseAsync(false)));
+            cards.Add("\uE74D","清除保存记录","移除本机保存的卡密，保留设备身份。",LicenseAction("清除卡密",() => ManageLicenseAsync(true)));
             var offline=new PageGroup(body,"离线授权",Teal);
-            offline.Add("\uE898","导出设备申请","通过可联网的设备将申请文件交给客服。",LicenseAction(offlineActions.DropDownItems[0],"导出申请"));
-            offline.Add("\uE896","导入授权文件","在发起申请的电脑上导入客服签发的文件。",LicenseAction(offlineActions.DropDownItems[1],"导入文件"));
-            offline.Add("\uE823","检查有效期","离线授权只验证软件使用权，校园网需单独认证。",LicenseAction(offlineActions.DropDownItems[2],"检查授权"));
-            offline.Add("\uE73E","核对卡密","确认卡密与已保存的离线授权一致。",LicenseAction(offlineActions.DropDownItems[3],"核对卡密"));
+            offline.Add("\uE898","导出设备申请","通过可联网的设备将申请文件交给客服。",LicenseAction("导出申请",() => ManageOfflineLicenseAsync(0)));
+            offline.Add("\uE896","导入授权文件","在发起申请的电脑上导入客服签发的文件。",LicenseAction("导入文件",() => ManageOfflineLicenseAsync(1)));
+            offline.Add("\uE823","检查有效期","离线授权只验证软件使用权，校园网需单独认证。",LicenseAction("检查授权",() => ManageOfflineLicenseAsync(2)));
+            offline.Add("\uE73E","核对卡密","确认卡密与已保存的离线授权一致。",LicenseAction("核对卡密",() => ManageOfflineLicenseAsync(3)));
 #else
             new PageGroup(body,"本机授权",ToneBusy,true).Add("\uEA18","当前构建未启用卡密授权","请使用授权版客户端管理卡密和离线授权。");
 #endif
             ShowDetail(dialog,4);
+#if CHEZHI_LICENSED
+            refreshLicensePage=delegate {
+                activate.Text=trayLicenseActivate.Text;
+                activate.Enabled=trayLicenseActivate.Enabled && !loadingCredentials;
+                summary.Text=licenseGate.DisplaySummary ?? licenseGate.Message;
+            };
+            refreshLicensePage();
+#endif
         }
 
 
@@ -4522,11 +4562,55 @@ internal static class Program
         }
 
 #if CHEZHI_LICENSED && CHEZHI_LICENSED_TEST
+        private Action<string> licenseClickProbe;
+
+        private bool CheckLicensePageForTest()
+        {
+            bool previousStopped = userStopped;
+            userStopped = false;
+            connectCheckPending = true;
+            RefreshOperationPermissions();
+            navigation[4].PerformClick();
+            string observed = null;
+            licenseClickProbe = delegate(string action) { observed = action; };
+            try
+            {
+                string[] captions = { "更换卡密", "清除卡密", "导出申请", "导入文件", "检查授权", "核对卡密" };
+                string[] expected = { "replace", "forget", "offline0", "offline1", "offline2", "offline3" };
+                if (trayLicenseReplace.Enabled || trayLicenseForget.Enabled) return false;
+                foreach (string caption in captions)
+                {
+                    Descendants(detail).OfType<Button>().Single(b => b.Text == caption).PerformClick();
+                    if (observed != "confirm:" + caption || userStopped || !navigation[4].Selected) return false;
+                }
+                connectCheckPending = false;
+                RefreshOperationPermissions();
+                for (int i = 0; i < captions.Length; i++)
+                {
+                    var button = Descendants(detail).OfType<Button>().Single(b => b.Text == captions[i]);
+                    observed = null;
+                    button.PerformClick();
+                    if (observed != expected[i] || !detail.Visible || !navigation[4].Selected || home.Visible)
+                        return false;
+                }
+                return true;
+            }
+            finally
+            {
+                licenseClickProbe = null;
+                connectCheckPending = false;
+                userStopped = previousStopped;
+                RefreshOperationPermissions();
+                Navigate(Workspace.Home);
+            }
+        }
+
         internal bool CheckLicensedBoundaryForTest()
         {
             if (!isSelfTest || licenseGate.Allowed || licenseGate.Busy ||
                 !CurrentPermissions().CanSwitch || !restore.Enabled) return false;
             if (!LicenseManagementContextValid()) return false;
+            if (!CheckLicensePageForTest() || refreshLicensePage != null) return false;
             licenseManagementPending = true;
             RefreshOperationPermissions();
             if (connect.Enabled || prepare.Enabled || !restore.Enabled ||
@@ -5597,6 +5681,9 @@ internal static class Program
         private async Task ManageOfflineLicenseAsync(int action)
         {
             if (licenseManagementPending || !LicenseManagementContextValid()) return;
+#if CHEZHI_LICENSED_TEST
+            if (isSelfTest && licenseClickProbe != null) { licenseClickProbe("offline" + action); return; }
+#endif
             licenseManagementPending = true;
             RefreshOperationPermissions();
             try { await licenseGate.ManageOfflineAsync(this, action); }
@@ -5610,6 +5697,9 @@ internal static class Program
         private async Task ManageLicenseAsync(bool forget)
         {
             if (licenseManagementPending || !LicenseManagementContextValid()) return;
+#if CHEZHI_LICENSED_TEST
+            if (isSelfTest && licenseClickProbe != null) { licenseClickProbe(forget ? "forget" : "replace"); return; }
+#endif
             licenseManagementPending = true;
             int generation = ++taskGeneration;
             RefreshOperationPermissions();
@@ -5683,6 +5773,10 @@ internal static class Program
             if (trayStop != null) { trayStop.Enabled = stop.Enabled; trayStop.Text = stop.Text; }
             if (trayRecover != null) trayRecover.Enabled = rights.CanRecover;
             if (recoverEntry != null) recoverEntry.Enabled=rights.CanRecover;
+#if CHEZHI_LICENSED
+            if (refreshLicensePage != null && !resourcesDisposed && !IsDisposed && !Disposing)
+                refreshLicensePage();
+#endif
         }
 
         private void StyleStopArmed(bool armed)
