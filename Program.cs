@@ -2040,7 +2040,7 @@ internal static class Program
 #endif
             Text = "澈知科技 - 校园网连接";
             try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            if (appIcon != null) Icon = appIcon;
+            ShowIcon = false;
             StartPosition = FormStartPosition.CenterScreen;
             // All initial dimensions are authored at 96 DPI. Reflow also measures
             // actual font/control metrics, including Windows accessibility text scaling.
@@ -2073,12 +2073,10 @@ internal static class Program
 
             // Header: three independent columns. Real labels replace fixed-pixel
             // text drawing, so the title and subtitle cannot overlap.
-            var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty, BackColor = FormBgColor };
+            var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = FormBgColor };
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 54));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
-            var badge = new HeaderPanel { Dock = DockStyle.Fill, Margin = Padding.Empty };
             var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty, BackColor = FormBgColor };
             heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             heading.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
@@ -2089,7 +2087,7 @@ internal static class Program
             statusPill.Anchor = AnchorStyles.None;
             statusPill.Margin = Padding.Empty;
             statusPill.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
-            header.Controls.Add(badge, 0, 0); header.Controls.Add(heading, 1, 0); header.Controls.Add(statusPill, 2, 0);
+            header.Controls.Add(heading, 0, 0); header.Controls.Add(statusPill, 1, 0);
             layout.Controls.Add(header, 0, 0);
 
             // Auth Card
@@ -2221,7 +2219,7 @@ internal static class Program
             dashboard.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
             dashboard.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             downloadRate.ForeColor = ToneBusy; uploadRate.ForeColor = Color.FromArgb(135,75,240);
-            totals.Text = "在线 —    ·    今日 ↓ —   ↑ —    ·    热点待检查";
+            totals.Text = "在线 —    ·    今日下载 —   上传 —    ·    热点待检查";
             dashboard.Controls.Add(metricRow,0,0); dashboard.Controls.Add(graph,0,1); dashboard.Controls.Add(totals,0,2);
             layout.Controls.Add(dashboard, 0, 8);
             tips.SetToolTip(graph,"最近 60 秒 · 蓝色为下行，紫色为上行。切换网卡后重置。");
@@ -2252,22 +2250,22 @@ internal static class Program
             // Keep the complete operation view and its scroll targets unchanged.
             var accountHelp=SupportArea();
             var hotspotHelp=SupportArea();
-            var security=new PageGroup(accountHelp,"",Violet);
+            var security=new PageGroup(accountHelp,"");
             var storeAccount=PageButton("保存账号",SaveAccountClicked,true);
             save.EnabledChanged+=delegate { storeAccount.Enabled=save.Enabled; };
-            security.Add("\uE74E","保存登录信息","使用当前 Windows 用户加密保存。仅本次使用可跳过。",storeAccount);
-            security.Add("\uE72E","清除本机记录","取消勾选不会清除记录。清除后不影响当前连接。",
+            security.Add("保存登录信息","使用当前 Windows 用户加密保存。仅本次使用可跳过。",storeAccount);
+            security.Add("清除本机记录","取消勾选不会清除记录。清除后不影响当前连接。",
                 PageButton("清除记录",ForgetCredentials));
-            var sharing=new PageGroup(hotspotHelp,"",ToneBusy,true);
-            hotspotReading=sharing.Add("\uE88A","Windows 移动热点",hotspotSummary);
-            var recovery=new PageGroup(hotspotHelp,"",Teal);
-            recovery.Add("\uE701","开启热点前","电脑联网后再开启共享，请遵守校园网使用规则。");
-            recovery.Add("\uE72C","切回天翼","先关闭移动热点并停止认证，再选择上方的“恢复天翼”。");
+            var sharing=new PageGroup(hotspotHelp,"",true);
+            hotspotReading=sharing.Add("Windows 移动热点",hotspotSummary);
+            var recovery=new PageGroup(hotspotHelp,"");
+            recovery.Add("开启热点前","电脑联网后再开启共享，请遵守校园网使用规则。");
+            recovery.Add("切回天翼","先关闭移动热点并停止认证，再选择上方的“恢复天翼”。");
             recoverEntry=PageButton("核对操作",delegate {
                 RefreshOperationPermissions();
                 if(trayRecover!=null && trayRecover.Enabled) trayRecover.PerformClick();
             });
-            recovery.Add("\uE823","核对服务状态","若服务切换被意外打断，请先核对上次操作。",recoverEntry);
+            recovery.Add("核对服务状态","若服务切换被意外打断，请先核对上次操作。",recoverEntry);
             root.Controls.Add(accountHelp);
             root.Controls.Add(hotspotHelp);
             root.Controls.Add(layout);
@@ -2302,10 +2300,9 @@ internal static class Program
                         }
 
                         int pillWidth = Math.Max(px(116), Math.Max(MeasureLine(g, "已联网", statusPill.Font).Width, MeasureLine(g, "等待天翼退出", statusPill.Font).Width) + px(36));
-                        header.ColumnStyles[0].Width = px(56);
-                        header.ColumnStyles[2].Width = pillWidth + px(8);
+                        header.ColumnStyles[1].Width = pillWidth + px(8);
                         statusPill.Size = new Size(pillWidth, Math.Max(px(30), MeasureLine(g, "已联网", statusPill.Font).Height + px(8)));
-                        int headingWidth = Math.Max(px(80), available - px(56) - pillWidth - px(8));
+                        int headingWidth = Math.Max(px(80), available - pillWidth - px(8));
                         int titleHeight = MeasureWrapped(g, headingTitle.Text, headingTitle.Font, headingWidth) + px(5);
                         int subHeight = MeasureWrapped(g, headingSub.Text, headingSub.Font, headingWidth) + px(5);
                         heading.RowStyles[0].Height = titleHeight; heading.RowStyles[1].Height = subHeight;
@@ -2358,7 +2355,7 @@ internal static class Program
                         graph.Visible = chartEnabled;
                         dashboard.RowStyles[1].Height = chartEnabled ? px(42) : 0;
                         layout.RowStyles[8].Height = dashboard.RowStyles[0].Height + dashboard.RowStyles[1].Height +
-                            MeasureWrapped(g, "在线 100:59:59    ·    今日 ↓ 999.9 GB   ↑ 999.9 GB    ·    热点状态未知",totals.Font,available) + px(14);
+                            MeasureWrapped(g, "在线 100:59:59    ·    今日下载 999.9 GB   上传 999.9 GB    ·    热点状态未知",totals.Font,available) + px(14);
                         layout.RowStyles[10].Height = Math.Max(px(30), Math.Max(
                             MeasureWrapped(g, about.Text, about.Font, Math.Max(1, available - footer.Padding.Horizontal -
                                 (int)(footer.ColumnStyles[1].Width+footer.ColumnStyles[2].Width+footer.ColumnStyles[3].Width) - about.Margin.Horizontal)),
@@ -2989,8 +2986,8 @@ internal static class Program
             uploadRate.Text = "上行\r\n—";
             gatewayLatency.Text = (publicPing ? "公网延迟" : "网关延迟")+"\r\n—";
             sessionTime.Text="—"; hotspotValue.Text="待检查";
-            daily.Text="今日   ↓ "+Bytes(downToday)+"    ↑ "+Bytes(upToday);
-            totals.Text = "在线 —    ·    今日 ↓ " + Bytes(downToday)+"   ↑ "+Bytes(upToday)+"    ·    热点待检查";
+            daily.Text="今日下载  "+Bytes(downToday)+"    上传 "+Bytes(upToday);
+            totals.Text = "在线 —    ·    今日下载 " + Bytes(downToday)+"   上传 "+Bytes(upToday)+"    ·    热点待检查";
         }
 
         private long lastTrafficPoll;
@@ -3051,8 +3048,8 @@ internal static class Program
                 TimeSpan elapsed = onlineClock.Elapsed;
                 string time = collectingSession ? ((int)elapsed.TotalHours).ToString("00")+elapsed.ToString(@"\:mm\:ss") : "—";
                 sessionTime.Text=time; hotspotValue.Text=hotspotSummary.Replace("热点","").Trim();
-                daily.Text="今日   ↓ "+Bytes(downToday)+"    ↑ "+Bytes(upToday);
-                totals.Text = "在线 " + time + "    ·    今日 ↓ " + Bytes(downToday) + "   ↑ " + Bytes(upToday) + "    ·    " + hotspotSummary;
+                daily.Text="今日下载  "+Bytes(downToday)+"    上传 "+Bytes(upToday);
+                totals.Text = "在线 " + time + "    ·    今日下载 " + Bytes(downToday) + "   上传 " + Bytes(upToday) + "    ·    " + hotspotSummary;
                 if (current.ProbedGateway)
                 {
                     lastGatewayProbe = evidenceClock.ElapsedMilliseconds;
@@ -3133,12 +3130,11 @@ internal static class Program
         private readonly Panel detail=new Panel {Dock=DockStyle.Fill,Visible=false,BackColor=FormBgColor};
         private readonly Panel rail = new Panel { Dock=DockStyle.Left, AutoScroll=false, BackColor=Color.FromArgb(218,224,255) };
         private readonly ModernButton mainAction = new ModernButton { CornerRadius=18 };
-        private readonly HeaderPanel networkBadge=new HeaderPanel {Dock=DockStyle.None, Large=true};
         private readonly Label connectionTitle = HomeLabel("",17,true);
         private readonly Label connectionDetail = HomeLabel("",10,false);
         private readonly Label sessionTime = HomeLabel("—",14,true);
         private readonly Label latency = HomeLabel("—",14,true);
-        private readonly Label latencyTitle = HomeLabel("∿  网关延迟",9,false);
+        private readonly Label latencyTitle = HomeLabel("网关延迟",9,false);
         private readonly Label hotspotValue = HomeLabel("待检查",13,true);
         private sealed class SpeedReading : Control
         {
@@ -3165,20 +3161,12 @@ internal static class Program
             protected override void OnPaint(PaintEventArgs e)
             {
                 Graphics g=e.Graphics;
-                g.SmoothingMode=SmoothingMode.AntiAlias;
-                int size=(int)(34*g.DpiX/96);
                 string caption=upload ? "上传 " : "下载 ";
                 int label=TextRenderer.MeasureText(g,caption,Font).Width;
                 int value=TextRenderer.MeasureText(g,Text,number).Width;
-                int x=Math.Max(0,(Width-label-value-size-8)/2);
-                int y=(Height-size)/2;
-                using(var path=CreateRoundedPath(new Rectangle(x,y,size,size),size/3))
-                using(var fill=new SolidBrush(upload ? Color.FromArgb(241,234,255) : Color.FromArgb(226,239,255)))
-                    g.FillPath(fill,path);
+                int x=Math.Max(0,(Width-label-value)/2);
                 const TextFormatFlags flags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine;
-                TextRenderer.DrawText(g,upload ? "↑" : "↓",number,new Rectangle(x,y,size,size),ForeColor,flags|TextFormatFlags.HorizontalCenter);
-                x+=size+8;
-                TextRenderer.DrawText(g,caption,Font,new Rectangle(x,0,label,Height),Color.FromArgb(50,58,86),flags);
+                TextRenderer.DrawText(g,caption,Font,new Rectangle(x,0,label,Height),ForeColor,flags);
                 x+=label;
                 TextRenderer.DrawText(g,Text,value>Width-x ? Font : number,new Rectangle(x,0,Math.Max(1,Width-x),Height),
                     Color.FromArgb(23,30,54),flags);
@@ -3282,11 +3270,10 @@ internal static class Program
             trayMenu.Items.Insert(trayMenu.Items.Count-1,new ToolStripMenuItem("全部操作",null,delegate {ShowFromTray(); Navigate(Workspace.All);}));
             connectionCard=new ModernCard {BackColor=Color.FromArgb(237,244,255)};
             speedCard=new ModernCard {BackColor=Color.White};
-            var wifi=networkBadge;
             var flowRule=new Panel {BackColor=Color.FromArgb(232,235,245)};
             speedCard.Controls.Add(flowRule);
-            var duration=HomeLabel("◷  在线时长",9,false);
-            var hotspotTitle=HomeLabel("◎  移动热点",9,false);
+            var duration=HomeLabel("在线时长",9,false);
+            var hotspotTitle=HomeLabel("移动热点",9,false);
             var splitOne=new Panel {BackColor=Color.FromArgb(217,226,243)};
             var splitTwo=new Panel {BackColor=splitOne.BackColor};
             connectionCard.Controls.AddRange(new Control[]{splitOne,splitTwo});
@@ -3306,7 +3293,7 @@ internal static class Program
                 ConnectClicked(connect,EventArgs.Empty);
             };
             home.Controls.AddRange(new Control[]{pageTitle,connectionCard,speedCard});
-            connectionCard.Controls.AddRange(new Control[]{wifi,connectionTitle,connectionDetail,mainAction,rule,
+            connectionCard.Controls.AddRange(new Control[]{connectionTitle,connectionDetail,mainAction,rule,
                 duration,sessionTime,latencyTitle,latency,hotspotTitle,hotspotValue});
             speedCard.Controls.AddRange(new Control[]{chartTitle,chartPeriod,received,sent,daily});
             chartPeriod.TextAlign=ContentAlignment.MiddleRight;
@@ -3319,7 +3306,7 @@ internal static class Program
             status.TextChanged+=delegate { connectionDetail.Text=status.Text; PlaceHome(); };
             connectionDetail.Text=status.Text;
             gatewayLatency.TextChanged+=delegate {
-                latencyTitle.Text=publicPing ? "∿  公网延迟" : "∿  网关延迟";
+                latencyTitle.Text=publicPing ? "公网延迟" : "网关延迟";
                 latency.Text=gatewayLatency.Text.Split('\n').Last();
             };
             downloadRate.TextChanged+=delegate { received.Text=downloadRate.Text.Split('\n').Last(); };
@@ -3327,18 +3314,17 @@ internal static class Program
             arrangeCards=delegate(Graphics graphics,Func<int,int> px,int w,int header) {
                 bool compact=w<px(525) || home.ClientSize.Height<px(440);
                 int pad=px(compact ? 14 : 24), gap=px(compact ? 9 : 14), inner=w-2*pad;
-                int icon=px(compact ? 46 : 68), left=pad+icon+gap;
+                int left=pad;
                 bool narrow=inner<px(410);
                 int action=Math.Max(px(110),MeasureLine(graphics,mainAction.Text,mainAction.Font).Width+px(40)), textWidth=w-left-pad-(narrow ? 0 : action+gap);
                 int titleHeight=Math.Max(px(35),MeasureWrapped(graphics,connectionTitle.Text,connectionTitle.Font,Math.Max(1,textWidth))+px(3));
                 int detailHeight=Math.Max(px(22),MeasureWrapped(graphics,connectionDetail.Text,connectionDetail.Font,Math.Max(1,textWidth))+px(4));
                 int extra=narrow ? 0 : Math.Max(0,Math.Min(px(10),(home.ClientSize.Height-px(640))/6));
                 int start=pad+extra;
-                int top=start+Math.Max(icon,titleHeight+detailHeight);
-                wifi.SetBounds(pad,start,icon,icon);
+                int top=start+titleHeight+detailHeight;
                 connectionTitle.SetBounds(left,start,textWidth,titleHeight);
                 connectionDetail.SetBounds(left,start+titleHeight,textWidth,detailHeight);
-                mainAction.SetBounds(narrow ? pad : w-pad-action,narrow ? top+gap : start+px(10),narrow ? inner : action,px(44));
+                mainAction.SetBounds(narrow ? pad : w-pad-action,narrow ? top+gap : start+(top-start-px(44))/2,narrow ? inner : action,px(44));
                 if(narrow) top+=gap+px(44);
                 top+=px(compact ? 10 : 24)+extra; rule.SetBounds(pad,top,inner,1); top+=gap+extra/2;
                 int col=inner/3;
@@ -3641,19 +3627,19 @@ internal static class Program
             var dialog=DetailPanel("软件授权",out body);
 #if CHEZHI_LICENSED
             RefreshOperationPermissions();
-            var online=new PageGroup(body,"本机授权",ToneBusy,true);
+            var online=new PageGroup(body,"本机授权",true);
             var activate=PageButton(trayLicenseActivate.Text,async delegate { await RunAuthorizationEntryAsync(true); });
-            var summary=online.Add("\uEA18","授权状态",licenseGate.DisplaySummary ?? licenseGate.Message,activate);
-            var cards=new PageGroup(body,"卡密管理",Violet);
-            cards.Add("\uE8D7","更换卡密","使用新卡密重新验证这台电脑。",LicenseAction("更换卡密",() => ManageLicenseAsync(false)));
-            cards.Add("\uE74D","清除保存记录","移除本机保存的卡密，保留设备身份。",LicenseAction("清除卡密",() => ManageLicenseAsync(true)));
-            var offline=new PageGroup(body,"离线授权",Teal);
-            offline.Add("\uE898","导出设备申请","通过可联网的设备将申请文件交给客服。",LicenseAction("导出申请",() => ManageOfflineLicenseAsync(0)));
-            offline.Add("\uE896","导入授权文件","在发起申请的电脑上导入客服签发的文件。",LicenseAction("导入文件",() => ManageOfflineLicenseAsync(1)));
-            offline.Add("\uE823","检查有效期","离线授权只验证软件使用权，校园网需单独认证。",LicenseAction("检查授权",() => ManageOfflineLicenseAsync(2)));
-            offline.Add("\uE73E","核对卡密","确认卡密与已保存的离线授权一致。",LicenseAction("核对卡密",() => ManageOfflineLicenseAsync(3)));
+            var summary=online.Add("授权状态",licenseGate.DisplaySummary ?? licenseGate.Message,activate);
+            var cards=new PageGroup(body,"卡密管理");
+            cards.Add("更换卡密","使用新卡密重新验证这台电脑。",LicenseAction("更换卡密",() => ManageLicenseAsync(false)));
+            cards.Add("清除保存记录","移除本机保存的卡密，保留设备身份。",LicenseAction("清除卡密",() => ManageLicenseAsync(true)));
+            var offline=new PageGroup(body,"离线授权");
+            offline.Add("导出设备申请","通过可联网的设备将申请文件交给客服。",LicenseAction("导出申请",() => ManageOfflineLicenseAsync(0)));
+            offline.Add("导入授权文件","在发起申请的电脑上导入客服签发的文件。",LicenseAction("导入文件",() => ManageOfflineLicenseAsync(1)));
+            offline.Add("检查有效期","离线授权只验证软件使用权，校园网需单独认证。",LicenseAction("检查授权",() => ManageOfflineLicenseAsync(2)));
+            offline.Add("核对卡密","确认卡密与已保存的离线授权一致。",LicenseAction("核对卡密",() => ManageOfflineLicenseAsync(3)));
 #else
-            new PageGroup(body,"本机授权",ToneBusy,true).Add("\uEA18","当前构建未启用卡密授权","请使用授权版客户端管理卡密和离线授权。");
+            new PageGroup(body,"本机授权",true).Add("当前构建未启用卡密授权","请使用授权版客户端管理卡密和离线授权。");
 #endif
             ShowDetail(dialog,4);
 #if CHEZHI_LICENSED
@@ -5328,8 +5314,6 @@ internal static class Program
 
         private sealed class HeaderPanel : Panel
         {
-            internal Color Indicator=ToneInfo;
-            internal bool Large;
             public HeaderPanel()
             {
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -5344,7 +5328,7 @@ internal static class Program
                 Color parentColor = Parent != null && Parent.BackColor != Color.Transparent ? Parent.BackColor : FormBgColor;
                 e.Graphics.Clear(parentColor);
 
-                int badgeSize = Math.Min(Math.Min(Width, Height) - 2, (int)Math.Round((Large ? 66 : 44) * e.Graphics.DpiY / 96F));
+                int badgeSize = Math.Min(Math.Min(Width, Height) - 2, (int)Math.Round(44 * e.Graphics.DpiY / 96F));
                 if (badgeSize < 12) return;
                 float scale = badgeSize / 42F;
                 int badgeY = (Height - badgeSize) / 2;
@@ -5360,15 +5344,6 @@ internal static class Program
                     using (var dotBrush = new SolidBrush(Color.White)) e.Graphics.FillEllipse(dotBrush, cx - 2 * scale, cy - 2 * scale, 4 * scale, 4 * scale);
                     e.Graphics.DrawArc(pen, cx - 7 * scale, cy - 7 * scale, 14 * scale, 14 * scale, 215, 110);
                     e.Graphics.DrawArc(pen, cx - 13 * scale, cy - 13 * scale, 26 * scale, 26 * scale, 215, 110);
-                }
-                if(Large)
-                {
-                    using(var edge=new SolidBrush(parentColor))
-                    using(var dot=new SolidBrush(Indicator))
-                    {
-                        e.Graphics.FillEllipse(edge,30*scale,30*scale,14*scale,14*scale);
-                        e.Graphics.FillEllipse(dot,32*scale,32*scale,10*scale,10*scale);
-                    }
                 }
 
             }
@@ -5496,8 +5471,6 @@ internal static class Program
             statusPill.UpdateStatus(state.PillText, pillColor);
             railState.Text=state.PillText;
             railIndicator.ForeColor=pillColor;
-            networkBadge.Indicator=pillColor;
-            networkBadge.Invalidate();
             connectionTitle.Text=state.PillText;
             connectionTitle.ForeColor=pillColor==ToneFail || pillColor==ToneWarn ? pillColor : Color.FromArgb(23,30,54);
         }
@@ -7176,23 +7149,21 @@ internal static class Program
         {
             private sealed class Entry
             {
-                internal Label Title, Description, Symbol;
+                internal Label Title, Description;
                 internal Control Action;
                 internal int Top;
             }
             private readonly List<Entry> rows=new List<Entry>();
             private readonly Label heading;
             private bool arranging;
-            private readonly Color accent;
             private readonly bool hero;
             private readonly bool pair;
 
-            internal PageGroup(FlowLayoutPanel body,string title,Color color,bool featured=false,bool pairColumns=false)
+            internal PageGroup(FlowLayoutPanel body,string title,bool featured=false,bool pairColumns=false)
             {
                 DoubleBuffered=true;
                 ResizeRedraw=true;
                 hero=featured; pair=pairColumns;
-                accent=color;
                 Margin=new Padding(2,1,2,10);
                 BackColor=featured ? Color.FromArgb(235,242,255) : Color.White;
                 heading=HomeLabel(title,featured ? 16 : 11,true);
@@ -7211,17 +7182,14 @@ internal static class Program
                 Arrange();
             }
 
-            internal Label Add(string glyph,string title,string description,Control action=null)
+            internal Label Add(string title,string description,Control action=null)
             {
                 var entry=new Entry {
                     Title=HomeLabel(title,10,true),Description=HomeLabel(description,9,false),
-                    Symbol=new Label { Text=glyph,Font=new Font("Segoe MDL2 Assets",14),
-                        TextAlign=ContentAlignment.MiddleCenter,ForeColor=accent,
-                        BackColor=Color.FromArgb(231+accent.R/12,231+accent.G/12,231+accent.B/12) },
                     Action=action
                 };
                 rows.Add(entry);
-                Controls.AddRange(new Control[]{entry.Symbol,entry.Title,entry.Description});
+                Controls.AddRange(new Control[]{entry.Title,entry.Description});
                 if(action!=null)
                 {
                     action.AutoSize=false;
@@ -7258,11 +7226,8 @@ internal static class Program
                         foreach(var row in rows)
                         {
                             row.Top=y;
-                            int symbol=px(33);
-                            bool hasIcon=width>px(270);
-                            int origin=pad+(columns && row!=rows[0] ? cell+gap : 0);
-                            int left=origin+(hasIcon ? symbol+gap : 0);
-                            int right=origin+cell;
+                            int left=pad+(columns && row!=rows[0] ? cell+gap : 0);
+                            int right=left+cell;
                             var button=row.Action;
                             int actionWidth=button==null ? 0 : button is CheckBox ? px(52) :
                                 Math.Min(width,Math.Max(px(88),MeasureLine(g,button.Text,button.Font).Width+px(28)));
@@ -7276,11 +7241,7 @@ internal static class Program
                                     MeasureWrapped(g,row.Description.Text,row.Description.Font,measuredWidth))+px(4);
                             int ah=button==null ? 0 : Math.Max(px(35),button.Font.Height+px(12));
                             int breathing=Math.Min(px(16),Math.Max(0,(Parent.ClientSize.Height-px(525))/10));
-                            int h=Math.Max(th+dh,stack ? symbol : Math.Max(symbol,ah))+px(14)+breathing;
-                            row.Symbol.Visible=hasIcon;
-                            row.Symbol.SetBounds(origin,y+(h-symbol)/2,symbol,symbol);
-                            using(var path=CreateRoundedPath(new Rectangle(0,0,symbol,symbol),px(10)))
-                                row.Symbol.Region=new Region(path);
+                            int h=Math.Max(th+dh,stack ? 0 : ah)+px(14)+breathing;
                             int top=y+(h-th-dh)/2;
                             row.Title.SetBounds(left,top,textWidth,th);
                             row.Description.SetBounds(left,top+th,textWidth,dh);
@@ -7317,8 +7278,6 @@ internal static class Program
             }
         }
 
-        private static readonly Color Violet=Color.FromArgb(127,83,230);
-        private static readonly Color Teal=Color.FromArgb(0,145,134);
 
         private static ModernButton PageButton(string caption,Action click,bool primary=false)
         {
@@ -7375,10 +7334,10 @@ internal static class Program
             }
         }
 
-        private static CheckBox Option(PageGroup group,string icon,string title,string hint,bool value)
+        private static CheckBox Option(PageGroup group,string title,string hint,bool value)
         {
             var check=new PreferenceSwitch { AccessibleName=title, Checked=value };
-            group.Add(icon,title,hint,check);
+            group.Add(title,hint,check);
             return check;
         }
 
@@ -7433,13 +7392,13 @@ internal static class Program
 
             bool startup=false;
             try { if (!isSelfTest) startup=LoginEnabled(); } catch (Exception) { }
-            var startupGroup=new PageGroup(body,"启动与连接",ToneBusy);
-            var login=Option(startupGroup,"\uE7F4","登录时启动","登录 Windows 后打开澈知。",startup);
-            var auto=Option(startupGroup,"\uE701","自动连接","启动后使用已保存的账号。切换服务仍需确认。",autoConnect);
-            var retry=Option(startupGroup,"\uE72C","断线重试","网络探测失败后最多重试两次。",reconnect);
-            var display=new PageGroup(body,"网络显示",Violet);
-            var chart=Option(display,"\uE9D9","实时网速","在主页显示最近 60 秒的上传和下载曲线。",chartEnabled);
-            var latency=Option(display,"\uE774","公网延迟","联网时每 5 秒探测 223.5.5.5，关闭后显示网关延迟。",publicPing);
+            var startupGroup=new PageGroup(body,"启动与连接");
+            var login=Option(startupGroup,"登录时启动","登录 Windows 后打开澈知。",startup);
+            var auto=Option(startupGroup,"自动连接","启动后使用已保存的账号。切换服务仍需确认。",autoConnect);
+            var retry=Option(startupGroup,"断线重试","网络探测失败后最多重试两次。",reconnect);
+            var display=new PageGroup(body,"网络显示");
+            var chart=Option(display,"实时网速","在主页显示最近 60 秒的上传和下载曲线。",chartEnabled);
+            var latency=Option(display,"公网延迟","联网时每 5 秒探测 223.5.5.5，关闭后显示网关延迟。",publicPing);
 #if CHEZHI_LICENSED
             string summary=isSelfTest ? null : licenseGate.DisplaySummary;
 #else
@@ -7449,8 +7408,8 @@ internal static class Program
                 summary="在线核验已通过。卡密实际有效期：永久有效。\r\n离线授权至 2026-12-19 12:18（剩余约 163 小时 36 分钟）";
             if(!String.IsNullOrEmpty(summary))
             {
-                var authorization=new PageGroup(body,"",Teal);
-                authorization.Add("\uEA18","自动连接所需授权",summary);
+                var authorization=new PageGroup(body,"");
+                authorization.Add("自动连接所需授权",summary);
             }
             // Recalculate the scroll range after wrapped controls finish resizing.
             body.Controls.Add(new Panel { Size=new Size(1,body.Padding.Bottom+10), Margin=Padding.Empty });
@@ -7541,17 +7500,17 @@ internal static class Program
             FlowLayoutPanel body;
             var dialog=DetailPanel("网络诊断与流量",out body);
             var test=PanelButton("重新检测");
-            var overview=new PageGroup(body,"",ToneBusy,true);
-            var statusLine=overview.Add("\uE701","校园网连接",state.PillText,test);
-            var traffic=new PageGroup(body,"流量统计",Violet,false,true);
-            traffic.Add("\uE9D9","本次连接","下载  "+Bytes(downSession)+"      上传  "+Bytes(upSession));
-            traffic.Add("\uE823","今日累计","下载  "+Bytes(downToday)+"      上传  "+Bytes(upToday));
+            var overview=new PageGroup(body,"",true);
+            var statusLine=overview.Add("校园网连接",state.PillText,test);
+            var traffic=new PageGroup(body,"流量统计",false,true);
+            traffic.Add("本次连接","下载  "+Bytes(downSession)+"      上传  "+Bytes(upSession));
+            traffic.Add("今日累计","下载  "+Bytes(downToday)+"      上传  "+Bytes(upToday));
             tips.SetToolTip(traffic,"按默认网卡估算，包含其他应用。休眠或切换网卡时可能少计。");
-            var checks=new PageGroup(body,"检测结果",Teal);
-            var adapter=checks.Add("\uE968","网卡与网关","等待检测");
-            var dns=checks.Add("\uE774","电脑 DNS","等待检测");
-            var sharing=checks.Add("\uE88A","移动热点","等待检测");
-            checks.Add("\uE9F9","诊断报告","导出前可预览脱敏内容。",PageButton("预览报告",delegate { ExportDiagnostics(); }));
+            var checks=new PageGroup(body,"检测结果");
+            var adapter=checks.Add("网卡与网关","等待检测");
+            var dns=checks.Add("电脑 DNS","等待检测");
+            var sharing=checks.Add("移动热点","等待检测");
+            checks.Add("诊断报告","导出前可预览脱敏内容。",PageButton("预览报告",delegate { ExportDiagnostics(); }));
             test.Click+=async delegate {
                 test.Enabled=false;
                 adapter.Text=dns.Text=sharing.Text="正在检测…";
@@ -7576,20 +7535,20 @@ internal static class Program
         {
             FlowLayoutPanel body;
             var page=DetailPanel("关于澈知",out body);
-            var intro=new PageGroup(body,"澈知科技",ToneBusy,true);
-            intro.Add("\uE701","校园网客户端",BuildLabel+"   ·   构建 "+SourceRevision);
-            var support=new PageGroup(body,"帮助与维护",Violet);
+            var intro=new PageGroup(body,"澈知科技",true);
+            intro.Add("校园网客户端",BuildLabel+"   ·   构建 "+SourceRevision);
+            var support=new PageGroup(body,"帮助与维护");
 #if CHEZHI_UPDATE_PREVIEW
             foreach(ToolStripItem entry in trayMenu.Items)
             {
                 if(entry.Text!="检查更新") continue;
                 var target=entry;
-                support.Add("\uE72C","软件更新","查看当前版本与可用的更新信息。",PageButton("检查更新",delegate { target.PerformClick(); }));
+                support.Add("软件更新","查看当前版本与可用的更新信息。",PageButton("检查更新",delegate { target.PerformClick(); }));
             }
 #endif
-            support.Add("\uE82D","使用指南与许可","了解首次连接、服务恢复和第三方组件许可。",PageButton("阅读说明",ShowAbout));
-            var app=new PageGroup(body,"",Teal);
-            app.Add("\uE7E8","退出澈知","退出会停止认证。只想收起窗口，请点击右上角的关闭按钮。",PageButton("退出程序",delegate { exitRequested=true; Close(); }));
+            support.Add("使用指南与许可","了解首次连接、服务恢复和第三方组件许可。",PageButton("阅读说明",ShowAbout));
+            var app=new PageGroup(body,"");
+            app.Add("退出澈知","退出会停止认证。只想收起窗口，请点击右上角的关闭按钮。",PageButton("退出程序",delegate { exitRequested=true; Close(); }));
             ShowDetail(page,6);
         }
 
