@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -3255,6 +3255,22 @@ internal static class Program
             {
                 Func<int,int> px=n=>(int)Math.Ceiling(n*g.DpiX/96f);
                 bool compact=ClientSize.Width<px(810);
+                bool horizontal=ClientSize.Width<px(640);
+                rail.Dock=horizontal ? DockStyle.Top : DockStyle.Left;
+                if(horizontal)
+                {
+                    rail.Height=px(50);
+                    rail.Controls[0].Visible=rail.Controls[1].Visible=false;
+                    int slot=rail.ClientSize.Width/navigation.Length;
+                    for(int i=0;i<navigation.Length;i++)
+                    {
+                        navigation[i].Compact=true;
+                        navigation[i].SetBounds(i*slot+2,px(3),slot-4,px(42));
+                        navigation[i].Invalidate();
+                    }
+                    return;
+                }
+                rail.Controls[0].Visible=true;
                 rail.Width=px(compact ? 64 : 192);
                 rail.Controls[0].SetBounds(px(11),px(20),px(48),px(48));
                 rail.Controls[1].Visible=!compact;
