@@ -288,14 +288,14 @@ internal sealed class CredentialStore
         }
     }
 
-    internal void Save(SavedCredential value)
+    internal void Save(SavedCredential value, Func<bool> stillRequested = null)
     {
         Validate(value);
         using (PinDirectories(true))
-        using (AcquireLease()) SaveRecord(value);
+        using (AcquireLease()) SaveRecord(value, stillRequested);
     }
 
-    private void SaveRecord(SavedCredential value)
+    private void SaveRecord(SavedCredential value, Func<bool> stillRequested)
     {
         // Never replace an unknown, corrupted, or undecryptable existing record.
         bool replacing = LoadRecord() != null;
@@ -314,6 +314,7 @@ internal sealed class CredentialStore
                 output.Write(cipher, 0, cipher.Length);
                 output.Flush(true);
             }
+            if (stillRequested != null && !stillRequested()) return;
             if (replacing) { RejectReparsePoint(filePath); File.Replace(temp, filePath, null); }
             else File.Move(temp, filePath);
             created = false;

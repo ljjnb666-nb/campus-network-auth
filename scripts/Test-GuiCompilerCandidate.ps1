@@ -151,7 +151,7 @@ try {
             @{ name='resources'; arguments='--self-test-resources'; markers=@('^CORE_INTEGRITY_HANDLE_PASS$','^CORE_RESOURCE_PASS$') },
             @{ name='ui'; arguments='--self-test-ui'; markers=@('^UI_LAYOUT_MATRIX_PASS cases=36(?: |$)','^UI_DISPOSE_PASS$','^UI_TRAY_PASS$') },
             @{ name='app-lifecycle'; arguments='--self-test-app-lifecycle'; markers=@('^APP_LIFECYCLE_PASS cycles=100(?: |$)') },
-            @{ name='ui-stress'; arguments='--self-test-ui-stress'; markers=@('^UI_SCROLL_PASS checks=715(?: |$)','^UI_STRESS_PASS warmup=10 measured=100(?: |$)') },
+            @{ name='ui-stress'; arguments='--self-test-ui-stress'; markers=@('^UI_SCROLL_PASS checks=1045(?: |$)','^UI_STRESS_PASS warmup=10 measured=100(?: |$)') },
             @{ name='signature'; arguments=('--self-test-signature "' + $fixture + '"'); markers=@('^SIGNATURE_PASS$') }
         )
         if ($tests.Count -ne $report.offlineSuite.expectedCount) { throw 'Candidate test count mismatch' }

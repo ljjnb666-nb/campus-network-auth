@@ -23,6 +23,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private OfflineCheck offlineAdmission;
     // Display-only metadata, published only after the current online attempt is admitted.
     private LicenseMetadata verifiedOnlineDisplay;
+    private long verifiedGrantDisplayUntil;
     private readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
     private readonly LicenseRenewalSchedule renewal=new LicenseRenewalSchedule();
 #if CHEZHI_LICENSE_UI_TEST
@@ -265,7 +266,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     internal void Invalidate(bool recheckWhenIdle=false,bool networkChange=false)
     {
         System.Threading.Interlocked.Increment(ref generation);
-        offlineAdmission=null;verifiedOnlineDisplay=null;
+        offlineAdmission=null;verifiedOnlineDisplay=null;verifiedGrantDisplayUntil=0;
         // Status messages from a previous verified context are no longer current.
         localMessage=null;
         renewal.Invalidate(clock.ElapsedMilliseconds,recheckWhenIdle);
@@ -332,7 +333,7 @@ internal sealed class DesktopLicenseGate : IDisposable
     private void Reset()
     {
         if(coordinator!=null){coordinator.Dispose();coordinator=null;}
-        activated=false;automaticLeaseVerificationFailed=false;offlineAdmission=null;verifiedOnlineDisplay=null;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
+        activated=false;automaticLeaseVerificationFailed=false;offlineAdmission=null;verifiedOnlineDisplay=null;verifiedGrantDisplayUntil=0;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
     }
     private void ClearPendingSave()
     {
@@ -382,6 +383,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         internal OfflineLicenseStore Store;
         internal OfflineLicenseStore.RevalidationCheckpoint Checkpoint;
         internal LicenseMetadata Claims;
+        internal long CommittedExpiry;
         internal OfflineGrantState State;
         internal long LastUtc,Deadline;
         internal ulong MinimumRevision;
@@ -479,7 +481,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                 try
                 {
                     if(next==null||next.Revision<initial.Revision)throw new InvalidDataException("Lease revision rollback.");
-                    offline.Store.CommitAutomaticGrant(sdk,key,pending,next,raw);
+                    offline.CommittedExpiry=offline.Store.CommitAutomaticGrant(sdk,key,pending,next,raw).ExpiresAt;
                     result=next;return LicenseStatus.Ok;
                 }
                 catch(Exception)
@@ -509,7 +511,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         LicenseCoordinator current=coordinator;
         if(current==null)return false;
         automaticLeaseVerificationFailed=false;
-        offlineAdmission=null;verifiedOnlineDisplay=null;
+        offlineAdmission=null;verifiedOnlineDisplay=null;verifiedGrantDisplayUntil=0;
         OfflineCheck offline;
         try{offline=await CaptureOfflineCheckAsync();}
         catch(Exception error)
@@ -654,7 +656,13 @@ internal sealed class DesktopLicenseGate : IDisposable
             }
         }
         if(closed||epoch!=generation||current!=coordinator||!Allowed)return false;
-        if(ok&&OnlineAllowed)verifiedOnlineDisplay=display;
+        if(ok&&OnlineAllowed)
+        {
+            verifiedOnlineDisplay=display;
+            if(offline!=null)
+                verifiedGrantDisplayUntil=offline.CommittedExpiry!=0?offline.CommittedExpiry:
+                    (offline.Claims!=null&&display!=null&&offline.Claims.Revision==display.Revision?offline.Claims.ExpiresAt:0);
+        }
         activated=true;localMessage=null;
         await SaveAfterSuccessAsync(epoch);
         if(!closed&&epoch==generation&&ok&&localMessage==null&&clockRecovery)
@@ -1057,6 +1065,24 @@ internal sealed class DesktopLicenseGate : IDisposable
                 case AuthorizationPhase.Expired:return "本次在线授权需刷新，请重新联网验证；不代表卡密已到期。";
                 default:return localMessage??"尚未取得有效在线授权，请重试。";
             }
+        }
+    }
+    private static string GrantTime(long expires)
+    {
+        long left=expires-DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if(left<=0)return "上次离线授权已到期，请联网核验。";
+        return "离线授权至 "+LocalExpiry(expires)+"（剩余约 "+(left/3600)+" 小时 "+(left%3600/60)+" 分钟）";
+    }
+    internal string DisplaySummary
+    {
+        get
+        {
+            if (busy) return "授权核验中…";
+            if (Access==DesktopAuthorizationAccess.Offline)
+                return PaidExpiryMessage(offlineAdmission.Claims)+"\r\n"+GrantTime(offlineAdmission.Claims.ExpiresAt);
+            if (!OnlineAllowed) return Message;
+            return "在线核验已通过。"+PaidExpiryMessage(verifiedOnlineDisplay)+
+                "\r\n"+(verifiedGrantDisplayUntil>0?GrantTime(verifiedGrantDisplayUntil):"当前没有已确认的离线有效期，请核对离线授权。");
         }
     }
     internal string DiagnosticSummary
