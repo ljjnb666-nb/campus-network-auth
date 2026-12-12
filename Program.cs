@@ -2912,7 +2912,12 @@ internal static class Program
             {
                 LinkSample current = await Task.Run(() => ReadDefaultLink(previous, probe, remote));
                 if (resourcesDisposed || generation != metricsGeneration || powerSuspended) return;
-                if (current == null) { ResetLinkMetrics(); return; }
+                if (current == null) { ResetLinkMetrics(); trafficBaseline=null; return; }
+                if (previous != null && previous.Route != current.Route && !current.ProbedGateway)
+                {
+                    gatewayLatency.Text=(publicPing ? "公网延迟" : "网关延迟")+"\r\n—";
+                    lastGatewayProbe=-5000;
+                }
                 current.InSession = collectingSession;
                 RecordTraffic(current);
                 bool sameRoute = previous != null && previous.Route == current.Route;
@@ -3198,6 +3203,7 @@ internal static class Program
                         if (!await CheckScrollReachabilityForTestAsync(stage)) return false;
                         scrollChecks += 19;
                     }
+                    graph.Push(cycle % 11, cycle % 7);
                     // Exercise actual drawing, not only geometry. The bitmap is owned
                     // by this iteration and disposed before sampling.
                     using (var bitmap = new Bitmap(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height)))
@@ -3396,7 +3402,7 @@ internal static class Program
                 var saved = credentials.Load();
                 bool ok = saved != null && saved.Username == "new-user" && saved.Password == "new-password";
                 // The commit guard must preserve the previous encrypted record on revocation.
-                credentials.Save(new SavedCredential { Username="cancelled", Password="cancelled", Channel=1 }, () => false);
+                credentials.Save(DummyCredential(Path.GetDirectoryName(credentials.FilePath)), () => false);
                 var preserved = credentials.Load();
                 ok = ok && preserved!=null && preserved.Username=="new-user" && preserved.Password=="new-password";
                 Console.WriteLine(ok ? "CREDENTIAL_ORDER_PASS" : "CREDENTIAL_ORDER_FAIL");
@@ -4924,6 +4930,7 @@ internal static class Program
                 if (MessageBox.Show(this, prompt, "软件授权", MessageBoxButtons.YesNo,
                     forget ? MessageBoxIcon.Warning : MessageBoxIcon.Information) != DialogResult.Yes) return;
                 if (generation != taskGeneration || !LicenseManagementContextValid()) return;
+                SetStatus(forget ? "正在清除本机卡密…" : "正在核验新卡密…", ToneBusy,true);
                 bool ok = forget ? await licenseGate.ForgetAsync() : await licenseGate.VerifyAsync(this, true, true);
                 if (!resourcesDisposed && !IsDisposed && !Disposing && !exitRequested &&
                     !powerSuspended && generation == taskGeneration)
@@ -5567,7 +5574,7 @@ internal static class Program
                 var sb = new StringBuilder();
                 sb.AppendLine("澈知科技诊断信息（脱敏，不含凭据）");
                 sb.AppendLine("生成时间(UTC): " + DateTime.UtcNow.ToString("o"));
-                sb.AppendLine("程序版本: " + BuildLabel);
+                sb.AppendLine("程序版本: " + BuildLabel + " · 提交 " + SourceRevision);
                 sb.AppendLine("认证状态: " + state.Auth + "  核心进程: " + state.Core + "  网络: " + state.Network + "  服务: " + state.Service + "  切换: " + state.Handoff);
 #if CHEZHI_LICENSED
                 sb.AppendLine(licenseGate.DiagnosticSummary);
@@ -5727,6 +5734,8 @@ internal static class Program
                 }
                 if (token == "auth_start")
                 {
+                    EndCounting();
+                    state.SetNetwork(ConnectionStates.NetworkState.Unknown);
                     var next = state.Auth == ConnectionStates.AuthState.Authenticated || state.Auth == ConnectionStates.AuthState.AuthenticatedBySession
                         ? ConnectionStates.AuthState.Reauthenticating : ConnectionStates.AuthState.Authenticating;
                     SetAuthState(next, "正在认证……", ToneBusy, true);
@@ -5763,6 +5772,7 @@ internal static class Program
                 else if (token == "online")
                 {
                     StartCounting();
+                    if (measureFirstOnline) { MarkStage("首次可达"); measureFirstOnline = false; }
                     lastNetworkEvidence = receivedAt;
                     runSawProgress = true; connect.Text = "运行中…";
                     state.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
@@ -6329,6 +6339,15 @@ internal static class Program
             }
         }
 
+        private static string SourceRevision
+        {
+            get
+            {
+                var metadata = Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(AssemblyMetadataAttribute),false).Cast<AssemblyMetadataAttribute>().FirstOrDefault(item => item.Key=="SourceCommit");
+                return metadata!=null && metadata.Value!=null && metadata.Value.Length==40 ?
+                    metadata.Value.Substring(0,10) : "未标记";
+            }
+        }
         private static string BuildLabel
         {
             get
@@ -6529,7 +6548,7 @@ internal static class Program
 
         private void ShowAbout()
         {
-            string text = "澈知科技 " + BuildLabel + "\r\n\r\n使用指南\r\n\r\n【首次连接】\r\n1. 在天翼客户端里断开并完全退出，关闭移动热点；\r\n2. 输入校园网账号和密码，点击“立即连接”；\r\n3. 如提示天翼后台服务仍在运行，按提示确认管理员操作，程序会继续连接；\r\n4. 连接成功后，到 Windows 设置开启移动热点即可共享。\r\n\r\n【状态说明】\r\n· “正在等待接入校园网”：还没检测到校园网，请检查网线/Wi-Fi；\r\n· “网络已连通（沿用先前会话）”：上次登录的会话仍在有效期，可直接上网；\r\n  程序会保持运行，该会话失效后自动用你保存的账号重新认证；\r\n· “连接成功”：本程序已完成认证并持续保持在线。\r\n\r\n【日常使用】\r\n· 关闭窗口＝最小化到托盘继续运行，双击托盘图标可重新打开；\r\n· 退出请用托盘菜单的“退出程序”；\r\n· 想换回官方客户端：先关热点、停止认证，再点“恢复天翼”；\r\n· 电脑重启后可直接点击“立即连接”。如需单独切换服务，可使用“准备连接”。\r\n\r\n【账号安全】\r\n· 账号密码用当前 Windows 用户加密保存，仅本人可读取；\r\n· 输入框右侧“显示”可查看密码，托盘菜单可删除保存记录；\r\n· 运行期间凭据仍会短暂存在于内存中。\r\n\r\n【风险须知】\r\n认证协议为明文 HTTP，密码的加密密钥内嵌于所有客户端中——同一校园网内的窃听者抓到登录报文即可还原密码。请勿在其它场合复用本密码。\r\n\r\n———— 以下为第三方组件许可 ————\r\n\r\n";
+            string text = "澈知科技 " + BuildLabel + " · 提交 " + SourceRevision + "\r\n\r\n使用指南\r\n\r\n【首次连接】\r\n1. 在天翼客户端里断开并完全退出，关闭移动热点；\r\n2. 输入校园网账号和密码，点击“立即连接”；\r\n3. 如提示天翼后台服务仍在运行，按提示确认管理员操作，程序会继续连接；\r\n4. 连接成功后，到 Windows 设置开启移动热点即可共享。\r\n\r\n【状态说明】\r\n· “正在等待接入校园网”：还没检测到校园网，请检查网线/Wi-Fi；\r\n· “网络已连通（沿用先前会话）”：上次登录的会话仍在有效期，可直接上网；\r\n  程序会保持运行，该会话失效后自动用你保存的账号重新认证；\r\n· “连接成功”：本程序已完成认证并持续保持在线。\r\n\r\n【日常使用】\r\n· 关闭窗口＝最小化到托盘继续运行，双击托盘图标可重新打开；\r\n· 退出请用托盘菜单的“退出程序”；\r\n· 想换回官方客户端：先关热点、停止认证，再点“恢复天翼”；\r\n· 电脑重启后可直接点击“立即连接”。如需单独切换服务，可使用“准备连接”。\r\n\r\n【账号安全】\r\n· 账号密码用当前 Windows 用户加密保存，仅本人可读取；\r\n· 输入框右侧“显示”可查看密码，托盘菜单可删除保存记录；\r\n· 运行期间凭据仍会短暂存在于内存中。\r\n\r\n【风险须知】\r\n认证协议为明文 HTTP，密码的加密密钥内嵌于所有客户端中——同一校园网内的窃听者抓到登录报文即可还原密码。请勿在其它场合复用本密码。\r\n\r\n———— 以下为第三方组件许可 ————\r\n\r\n";
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(LicenseResource))
             using (var reader = s == null ? null : new StreamReader(s, Encoding.UTF8))
             {
