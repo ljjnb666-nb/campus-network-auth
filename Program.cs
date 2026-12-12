@@ -127,7 +127,7 @@ internal static class Program
             {
                 if (updateNonce != null) return 1;
                 if (!SignalExistingWindow(eventName))
-                    MessageBox.Show("澈知科技已在运行，请到系统托盘双击图标打开。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    DialogUI.Show("澈知科技已在运行，请到系统托盘双击图标打开。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
             }
 #if CHEZHI_VELOPACK
@@ -137,7 +137,7 @@ internal static class Program
             {
                 if (!(e is IOException || e is UnauthorizedAccessException || e is System.Security.SecurityException || e is System.ComponentModel.Win32Exception)) throw;
                 if (updateNonce != null) return 1;
-                MessageBox.Show("无法验证更新目录权限，请检查 Windows 用户配置。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                DialogUI.Show("无法验证更新目录权限，请检查 Windows 用户配置。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
             if (updateLease == null)
@@ -157,7 +157,7 @@ internal static class Program
             if (DesktopUpdateLease.NeedsManualRecoveryDefault())
             {
                 if (updateNonce == null)
-                    MessageBox.Show("手动安装尚未完成。请重新运行安装包以恢复原安装。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    DialogUI.Show("手动安装尚未完成。请重新运行安装包以恢复原安装。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
             if (updateNonce == null && DesktopUpdateLease.NeedsRecoveryDefault())
@@ -201,7 +201,7 @@ internal static class Program
         catch (Exception)
         {
             if (updateNonce != null) return 1;
-            MessageBox.Show("程序初始化失败，请确认临时文件目录可用后重试。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            DialogUI.Show("程序初始化失败，请确认临时文件目录可用后重试。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
         finally { CleanupCore(); }
@@ -1893,6 +1893,131 @@ internal static class Program
         }
     }
 
+    internal static class DialogUI
+    {
+        internal static Button ActionButton(string caption, bool primary=false, DialogResult result=DialogResult.None)
+        {
+            return new MainWindow.ModernButton {
+                Text=caption, DialogResult=result, CornerRadius=10,
+                Kind=primary ? MainWindow.ButtonKind.Primary : MainWindow.ButtonKind.Normal,
+                Size=new Size(104,38), Margin=new Padding(8,0,0,4)
+            };
+        }
+
+        internal static CheckBox RememberSwitch()
+        {
+            return new MainWindow.PreferenceSwitch { Dock=DockStyle.Top, Height=40, BackColor=Color.White };
+        }
+
+        internal static Control CardField(TextBox input)
+        {
+            input.BorderStyle=BorderStyle.None;
+            input.Font=new Font("Microsoft YaHei UI",11F);
+            input.AccessibleName="授权卡密";
+            return new MainWindow.InputContainer(input) {
+                Dock=DockStyle.Top, Height=46, Padding=new Padding(12,4,12,4), Margin=new Padding(0,6,0,6) };
+        }
+
+        // Keep the scroll style fixed while WinForms creates the native window.
+        // RichEdit shows its vertical scroll bar only when the content overflows.
+        internal static RichTextBox Reading(string value)
+        {
+            return new RichTextBox {
+                DetectUrls=false, ReadOnly=true, Multiline=true, BorderStyle=BorderStyle.None,
+                BackColor=Color.White, ForeColor=Color.FromArgb(50,62,90), Dock=DockStyle.Fill,
+                ScrollBars=RichTextBoxScrollBars.Vertical, WordWrap=true, TabStop=false,
+                Margin=Padding.Empty, Text=value ?? "" };
+        }
+
+        internal static void Frame(Form form, string heading, int width, int height, Control content, params Button[] actions)
+        {
+            form.SuspendLayout();
+            form.AutoScaleDimensions=new SizeF(96,96);
+            form.AutoScaleMode=AutoScaleMode.Dpi;
+            form.Text="澈知科技";
+            form.AccessibleName=heading;
+            form.ShowIcon=false;
+            form.ShowInTaskbar=false;
+            form.MinimizeBox=form.MaximizeBox=false;
+            form.StartPosition=FormStartPosition.CenterParent;
+            form.Font=new Font("Microsoft YaHei UI",10F);
+            form.BackColor=Color.FromArgb(247,248,255);
+            form.ForeColor=Color.FromArgb(23,30,54);
+            form.ClientSize=new Size(width,height);
+            form.Padding=new Padding(20,12,20,16);
+            var title=new Label { Text=heading, Dock=DockStyle.Top, Height=46, TextAlign=ContentAlignment.MiddleLeft,
+                Font=new Font("Microsoft YaHei UI",14F,FontStyle.Bold), AutoEllipsis=true };
+            var footer=new FlowLayoutPanel { Dock=DockStyle.Bottom, FlowDirection=FlowDirection.RightToLeft,
+                AutoSize=true, AutoSizeMode=AutoSizeMode.GrowAndShrink, Padding=new Padding(0,14,0,0) };
+            foreach(Button button in actions) footer.Controls.Add(button);
+            var card=new MainWindow.ModernCard { Dock=DockStyle.Fill, Padding=new Padding(18), BackColor=Color.White };
+            content.Dock=DockStyle.Fill;
+            card.Controls.Add(content);
+            form.Controls.Add(card);
+            form.Controls.Add(footer);
+            form.Controls.Add(title);
+            form.ResumeLayout(true);
+            form.Load+=delegate {
+                Size limit=Screen.FromControl(form).WorkingArea.Size;
+                form.Size=new Size(Math.Min(limit.Width,form.Width),Math.Min(limit.Height,form.Height));
+                form.MinimumSize=new Size((int)(form.Width*0.9),(int)(form.Height*0.9));
+            };
+        }
+
+        internal static DialogResult Show(string text,string title,MessageBoxButtons buttons,MessageBoxIcon icon)
+        {
+            return Show(null,text,title,buttons,icon);
+        }
+
+        internal static DialogResult Show(IWin32Window owner,string text,string title,MessageBoxButtons buttons,
+            MessageBoxIcon icon,MessageBoxDefaultButton defaultButton=MessageBoxDefaultButton.Button1,string confirm=null)
+        {
+            bool yesNo=buttons==MessageBoxButtons.YesNo;
+            bool choice=yesNo || buttons==MessageBoxButtons.OKCancel;
+            bool warning=icon==MessageBoxIcon.Warning || icon==MessageBoxIcon.Error;
+            using(var form=new Form())
+            {
+                var accept=ActionButton(confirm ?? (choice ? "继续" : "确定"),true,yesNo ? DialogResult.Yes : DialogResult.OK);
+                if(warning && choice) ((MainWindow.ModernButton)accept).Kind=MainWindow.ButtonKind.DangerFilled;
+                var cancel=choice ? ActionButton("取消",false,yesNo ? DialogResult.No : DialogResult.Cancel) : accept;
+                var body=Reading(text);
+                using(var font=new Font("Microsoft YaHei UI",10F))
+                using(var g=Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    int lines=TextRenderer.MeasureText(g,body.Text,font,new Size((int)(365*g.DpiX/96),Int32.MaxValue),
+                        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl).Height;
+                    int h=Math.Max(195,Math.Min(470,170+(int)Math.Ceiling(lines*96/g.DpiY)));
+                    body.TabStop=h==470;
+                    Frame(form,title,478,h,body,choice ? new[]{accept,cancel} : new[]{accept});
+                }
+                if(owner==null) { form.StartPosition=FormStartPosition.CenterScreen; form.ShowInTaskbar=true; }
+                form.FormBorderStyle=FormBorderStyle.FixedDialog;
+                form.CancelButton=cancel;
+                form.AcceptButton=defaultButton==MessageBoxDefaultButton.Button2 || (choice && warning) ? cancel : accept;
+                form.ActiveControl=(Control)form.AcceptButton;
+                form.Shown+=delegate { ((Control)form.AcceptButton).Focus(); };
+                var result=form.ShowDialog(owner);
+                return result==DialogResult.Cancel ? cancel.DialogResult : result;
+            }
+        }
+
+        internal static DialogResult Document(IWin32Window owner,string heading,string text,bool save)
+        {
+            using(var form=new Form())
+            {
+                var close=ActionButton(save ? "取消" : "关闭",!save,DialogResult.Cancel);
+                var actions=save ? new[]{ActionButton("保存诊断文件",true,DialogResult.OK),close} : new[]{close};
+                var body=Reading(text);
+                body.TabStop=true;
+                Frame(form,heading,save ? 620 : 720,save ? 480 : 580,body,actions);
+                form.CancelButton=close;
+                form.Shown+=delegate { body.Select(0,0); };
+                return form.ShowDialog(owner);
+            }
+        }
+    }
+
+
     private sealed class MainWindow : Form
     {
         private static readonly Color FormBgColor = Color.FromArgb(247, 248, 255);
@@ -2416,7 +2541,7 @@ internal static class Program
 #if CHEZHI_LICENSED
             trayMenu.Items.Add("查看授权状态", null, delegate {
                 ShowFromTray();
-                MessageBox.Show(this, licenseGate.Message, "软件授权", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                DialogUI.Show(this, licenseGate.Message, "软件授权", MessageBoxButtons.OK, MessageBoxIcon.Information);
             });
             var offlineLicense = new ToolStripMenuItem("离线授权");
             offlineLicense.DropDownItems.Add("导出离线申请", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(0); });
@@ -3609,15 +3734,15 @@ internal static class Program
                     int generation = taskGeneration;
                     string prompt = "“" + caption + "”需要先停止校园网认证，网络和热点可能中断。\n" +
                         "停止后，请在此页再次点击“" + caption + "”。\n\n现在停止认证吗？";
-                    if (MessageBox.Show(this, prompt, "软件授权", MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes &&
+                    if (DialogUI.Show(this, prompt, "软件授权", MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2,"停止认证") == DialogResult.Yes &&
                         !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended &&
                         !licenseManagementPending && !licenseGate.Busy && generation == taskGeneration &&
                         CurrentPermissions().Stop == intent)
                         StopClicked(stop, EventArgs.Empty);
                     return;
                 }
-                MessageBox.Show(this, stopping ? "正在停止认证，请在停止后重试。" :
+                DialogUI.Show(this, stopping ? "正在停止认证，请在停止后重试。" :
                     serviceBusy ? "正在切换系统服务，请稍后重试。" :
                     licenseManagementPending || licenseGate.Busy ? "正在处理授权，请稍后重试。" :
                     "连接状态正在变化，请稍后重试。", "软件授权", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -4873,13 +4998,13 @@ internal static class Program
             if (account.Text.Length == 0 || password.Text.Length == 0)
             {
                 SetStatus("请输入校园网账号和密码。", ToneWarn);
-                if (announce && !isSelfTest) MessageBox.Show(this, status.Text, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (announce && !isSelfTest) DialogUI.Show(this, status.Text, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return false;
             }
             if (credentials == null)
             {
                 SetStatus("无法访问 Windows 用户配置目录，未保存账号。", ToneFail);
-                if (announce && !isSelfTest) MessageBox.Show(this, status.Text, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (announce && !isSelfTest) DialogUI.Show(this, status.Text, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
             try
@@ -4900,7 +5025,7 @@ internal static class Program
             }
             catch (CredentialStoreBusyException) { SetStatus("保存的账号正在被另一个操作使用，请稍后重试保存。", ToneWarn); }
             catch { SetStatus("加密保存失败，原有记录未改动。", ToneFail); }
-            if (announce && !isSelfTest) MessageBox.Show(this, status.Text, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (announce && !isSelfTest) DialogUI.Show(this, status.Text, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
 
@@ -4915,7 +5040,7 @@ internal static class Program
         private async void ForgetCredentials()
         {
             if (credentials == null) { SetStatus("无法访问已保存的账号。", ToneWarn); return; }
-            if (MessageBox.Show(this, "确定删除已保存的账号和密码？（不影响当前连接）", "清除已保存账号", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            if (DialogUI.Show(this, "确定删除已保存的账号和密码？（不影响当前连接）", "清除已保存账号", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, confirm:"清除账号") != DialogResult.Yes) return;
             try
             {
                 rememberRevoked = true;
@@ -4947,7 +5072,7 @@ internal static class Program
             layout.Controls.Add(rowTable, 0, row);
         }
 
-        private enum ButtonKind { Primary, Normal, Inline, Danger, DangerFilled }
+        internal enum ButtonKind { Primary, Normal, Inline, Danger, DangerFilled }
 
         private static GraphicsPath CreateRoundedPath(Rectangle rect, int radius)
         {
@@ -4973,7 +5098,7 @@ internal static class Program
             return path;
         }
 
-        private sealed class ModernButton : Button
+        internal sealed class ModernButton : Button
         {
             private bool isHovered;
             private bool isPressed;
@@ -5072,7 +5197,7 @@ internal static class Program
             }
         }
 
-        private sealed class ModernCard : Panel
+        internal sealed class ModernCard : Panel
         {
             public ModernCard()
             {
@@ -5170,7 +5295,7 @@ internal static class Program
             }
         }
 
-        private sealed class InputContainer : Panel
+        internal sealed class InputContainer : Panel
         {
             private bool isFocused;
             private bool isHovered;
@@ -5713,8 +5838,8 @@ internal static class Program
             {
                 string prompt = forget ? "仅清除本地卡密，不解绑服务器或删除设备密钥。确定？" :
                     licenseGate.Message + "\n\n是否输入或更换授权卡密？";
-                if (MessageBox.Show(this, prompt, "软件授权", MessageBoxButtons.YesNo,
-                    forget ? MessageBoxIcon.Warning : MessageBoxIcon.Information) != DialogResult.Yes) return;
+                if (DialogUI.Show(this, prompt, "软件授权", MessageBoxButtons.YesNo,
+                    forget ? MessageBoxIcon.Warning : MessageBoxIcon.Information, confirm:forget ? "清除卡密" : "更换卡密") != DialogResult.Yes) return;
                 if (generation != taskGeneration || !LicenseManagementContextValid()) return;
                 SetStatus(forget ? "正在清除本机卡密…" : "正在核验新卡密…", ToneBusy,true);
                 bool ok = forget ? await licenseGate.ForgetAsync() : await licenseGate.VerifyAsync(this, true, true);
@@ -5879,7 +6004,7 @@ internal static class Program
                     string blocked = HandoffMessage(decision);
                     SetHandoff(decision == ConnectionStates.HandoffDecision.NeedStopService ?
                         ConnectionStates.HandoffState.PreparationRequired : ConnectionStates.HandoffState.Blocked, blocked, ToneWarn);
-                    if (showMessage) MessageBox.Show(this, blocked, "暂不能连接", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (showMessage) DialogUI.Show(this, blocked, "暂不能连接", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 else if (!showMessage)
                 {
@@ -5962,7 +6087,7 @@ internal static class Program
                         "尚未确认完整重启或服务仍未稳定。请先保存工作，通过 Windows 的重启功能重启后再核对。", ToneWarn);
                     return;
                 }
-                if (MessageBox.Show(this, "已检测到新的 Windows 启动代次，当前天翼服务状态为 " + actual +
+                if (DialogUI.Show(this, "已检测到新的 Windows 启动代次，当前天翼服务状态为 " + actual +
                     "。是否将上次事务记录为结果未知的中断？不会启动/停止服务或自动连接；若服务原本运行，将保留恢复责任。",
                     "核对遗留事务", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
                 BootEvidence latestBoot = await Task.Run((Func<BootEvidence>)ReadBootEvidence);
@@ -6390,16 +6515,10 @@ internal static class Program
                 sb.AppendLine("== 环境 ==");
                 sb.AppendLine("OS: " + Environment.OSVersion.VersionString);
                 using (var g = CreateGraphics()) { sb.AppendLine("DPI: " + g.DpiX); }
-                using (var preview = new Form { Text="诊断预览 · 仅保存到本机", StartPosition=FormStartPosition.CenterParent, Size=new Size(600,470) })
-                {
-                    var content = new TextBox { Multiline=true, ReadOnly=true, Dock=DockStyle.Fill, ScrollBars=ScrollBars.Vertical, Text=sb.ToString() };
-                    var confirm = new Button { Text="保存诊断文件", Dock=DockStyle.Bottom, Height=42, DialogResult=DialogResult.OK };
-                    preview.Controls.Add(content); preview.Controls.Add(confirm);
-                    if (preview.ShowDialog(this)!=DialogResult.OK) return;
-                }
+                if (DialogUI.Document(this,"诊断预览 · 仅保存到本机",sb.ToString(),true)!=DialogResult.OK) return;
                 File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
                 SetStatus("诊断信息已导出：" + file, ToneOk);
-                MessageBox.Show(this, "诊断信息已导出（不含账号密码）：\r\n" + file, "导出诊断", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                DialogUI.Show(this, "诊断信息已导出（不含账号密码）：\r\n" + file, "导出诊断", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex) { SetStatus("诊断导出失败：" + ex.GetType().Name, ToneFail); }
         }
@@ -6427,12 +6546,12 @@ internal static class Program
             catch (CredentialStoreBusyException)
             {
                 if (resourcesDisposed) return;
-                MessageBox.Show(this, "连接成功。另一个操作正在使用保存的账号，请稍后手动保存。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                DialogUI.Show(this, "连接成功。另一个操作正在使用保存的账号，请稍后手动保存。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             catch
             {
                 if (resourcesDisposed) return;
-                MessageBox.Show(this, "连接成功，但账号密码未能加密保存（可能是本地记录损坏或目录不可写）。\r\n本次连接不受影响；如需保存请先用托盘菜单“清除已保存账号”。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                DialogUI.Show(this, "连接成功，但账号密码未能加密保存（可能是本地记录损坏或目录不可写）。\r\n本次连接不受影响；如需保存请先用托盘菜单“清除已保存账号”。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -6649,7 +6768,7 @@ internal static class Program
             if (intent == ConnectionStates.StopIntent.None) return;
             if (intent != ConnectionStates.StopIntent.ForceCore) { try { BeginStop(); } catch { SetStatus("停止请求发送失败，窗口将保持开启。", ToneFail); } return; }
             Process target = running;
-            if (MessageBox.Show(this, "强制结束可能让服务器会话多保留一会儿，确定立即结束认证进程？", "强制结束", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            if (DialogUI.Show(this, "强制结束可能让服务器会话多保留一会儿，确定立即结束认证进程？", "强制结束", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, confirm:"强制结束") != DialogResult.Yes) return;
             try { if (stopping && target != null && Object.ReferenceEquals(running, target) && !target.HasExited) target.Kill(); }
             catch { SetStatus("结束失败，请保持窗口开启稍后再试。", ToneFail); }
         }
@@ -6826,7 +6945,7 @@ internal static class Program
             if (serviceBusy) { e.Cancel = true; exitRequested = false; RefreshOperationPermissions(); SetStatus("正在处理服务操作，请稍候……", ToneWarn, true); return; }
             if (running == null || running.HasExited) { userStopped = true; taskGeneration++; retryTimer.Stop(); activeTask = null; return; }
             e.Cancel = true;
-            if (!stopping && MessageBox.Show(this, "退出将断开校园网认证，共享的热点也会断网。确定退出？", "退出澈知科技", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { exitRequested = false; RefreshOperationPermissions(); return; }
+            if (!stopping && DialogUI.Show(this, "退出将断开校园网认证，共享的热点也会断网。确定退出？", "退出澈知科技", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, confirm:"退出") != DialogResult.Yes) { exitRequested = false; RefreshOperationPermissions(); return; }
             // 核心可能在确认框期间已自行退出 (确认框会泵消息): 此时无需再等待, 直接放行关闭
             if (running.HasExited) { stopping = false; e.Cancel = false; return; }
             userStopped = true; retryTimer.Stop(); // 确认退出=停止意图：取消待执行的自动重试
@@ -6862,8 +6981,8 @@ internal static class Program
                     return;
                 }
                 SetStatus("天翼后台服务已停止，存在尚未确认的恢复责任。", ToneWarn);
-                if (MessageBox.Show(this, "检测到上次操作可能停止了原本运行的天翼服务。是否恢复？（需要管理员确认）",
-                    "恢复天翼服务", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                if (DialogUI.Show(this, "检测到上次操作可能停止了原本运行的天翼服务。是否恢复？（需要管理员确认）",
+                    "恢复天翼服务", MessageBoxButtons.YesNo, MessageBoxIcon.Question, confirm:"恢复服务") == DialogResult.Yes)
                     if (!HandoffCancelled(generation, false) && activeTask == null) await RunServiceAction(false);
             }
             catch { if (!IsDisposed) SetStatus("无法读取服务恢复记录，请手动核对。", ToneWarn); }
@@ -6966,7 +7085,7 @@ internal static class Program
                 { SetHandoff(ConnectionStates.HandoffState.OfficialRunning, HandoffMessage(decision), ToneInfo); return true; }
                 if (decision == ConnectionStates.HandoffDecision.LaunchClient)
                 {
-                    if (MessageBox.Show(this, "无需切换后台服务，是否打开官方天翼客户端？", "恢复天翼",
+                    if (DialogUI.Show(this, "无需切换后台服务，是否打开官方天翼客户端？", "恢复天翼",
                         MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
                     { SetHandoff(ConnectionStates.HandoffState.None, "已取消打开天翼客户端。", ToneInfo); return false; }
                     return await LaunchOfficialAsync(generation);
@@ -6977,7 +7096,7 @@ internal static class Program
                     ? "天翼客户端已退出，但后台服务仍运行。请确认已断开天翼并关闭移动热点。继续将请求管理员权限停止后台服务。" +
                         (fromConnect ? " 准备成功后将自动继续本次认证。" : "")
                     : "请确认已停止澈知认证并关闭移动热点。继续将请求管理员权限启动天翼后台服务，然后打开官方客户端。";
-                if (MessageBox.Show(this, instructions, forPrepare ? "准备连接" : "恢复天翼",
+                if (DialogUI.Show(this, instructions, forPrepare ? "准备连接" : "恢复天翼",
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
                 { SetHandoff(ConnectionStates.HandoffState.None, "已取消服务切换。", ToneInfo); return false; }
                 observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
@@ -7344,7 +7463,7 @@ internal static class Program
             window.Controls.Add(body);
             return window;
         }
-        private sealed class PreferenceSwitch : CheckBox
+        internal sealed class PreferenceSwitch : CheckBox
         {
             internal PreferenceSwitch()
             {
@@ -7478,7 +7597,7 @@ internal static class Program
                     if (!reconnect && state.Auth==ConnectionStates.AuthState.RetryScheduled) BeginStop();
                     ResetLinkMetrics(); Navigate(Workspace.Home);
                 }
-                catch (Exception) { MessageBox.Show(this,"部分设置未能保存，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
+                catch (Exception) { DialogUI.Show(this,"部分设置未能保存，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
             };
             ShowDetail(dialog,5);
         }
@@ -7600,37 +7719,7 @@ internal static class Program
             {
                 if (reader != null) text += reader.ReadToEnd(); // 资源缺失时仅显示使用指南
             }
-            using (var dialog = new Form {
-                Text = "使用说明与开源许可",
-                Size = new Size(720, 580),
-                StartPosition = FormStartPosition.CenterParent,
-                BackColor = FormBgColor,
-                Font = new Font("Microsoft YaHei UI", 9F),
-                ShowIcon = false,
-                MinimizeBox = false,
-                MaximizeBox = false
-            })
-            {
-                var card = new ModernCard { Dock = DockStyle.Fill, Padding = new Padding(16), Margin = new Padding(16), BackColor = CardBgColor };
-                var root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16), BackColor = FormBgColor };
-                var closeBtn = new ModernButton { Text = "关闭", Kind = ButtonKind.Primary, Size = new Size(100, 36), Dock = DockStyle.Right, CornerRadius = 6 };
-                closeBtn.Click += delegate { dialog.Close(); };
-                var bottom = new Panel { Dock = DockStyle.Bottom, Height = 44, Padding = new Padding(0, 8, 0, 0), BackColor = FormBgColor };
-                bottom.Controls.Add(closeBtn);
-
-                var box = new TextBox {
-                    Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
-                    WordWrap = true, Dock = DockStyle.Fill, Text = text,
-                    Font = new Font("Microsoft YaHei UI", 9F),
-                    BackColor = CardBgColor, BorderStyle = BorderStyle.None
-                };
-                card.Controls.Add(box);
-                root.Controls.Add(card);
-                root.Controls.Add(bottom);
-                dialog.Controls.Add(root);
-                dialog.Shown += delegate { box.SelectionStart = 0; box.SelectionLength = 0; };
-                dialog.ShowDialog(this);
-            }
+            DialogUI.Document(this,"使用说明与开源许可",text,false);
         }
     }
 }
