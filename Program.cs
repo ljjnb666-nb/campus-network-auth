@@ -1410,7 +1410,7 @@ internal static class Program
         ok &= m.TrySetAuth(ConnectionStates.AuthState.WaitingForNetwork, "wait");
         ok &= m.TrySetAuth(ConnectionStates.AuthState.AuthenticatedBySession, "online");
         m.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
-        ok &= m.PillText == "已联网·会话";
+        ok &= m.PillText == "已联网";
         m.SetNetwork(ConnectionStates.NetworkState.Unknown);
         ok &= m.PillText == "网络待确认";
 
@@ -2277,10 +2277,10 @@ internal static class Program
                                 rowTable.ColumnStyles[0].Width = labelWidth;
                         }
 
-                        int pillWidth = Math.Max(px(116), Math.Max(MeasureLine(g, "已联网·会话", statusPill.Font).Width, MeasureLine(g, "等待天翼退出", statusPill.Font).Width) + px(36));
+                        int pillWidth = Math.Max(px(116), Math.Max(MeasureLine(g, "已联网", statusPill.Font).Width, MeasureLine(g, "等待天翼退出", statusPill.Font).Width) + px(36));
                         header.ColumnStyles[0].Width = px(56);
                         header.ColumnStyles[2].Width = pillWidth + px(8);
-                        statusPill.Size = new Size(pillWidth, Math.Max(px(30), MeasureLine(g, "已联网·会话", statusPill.Font).Height + px(8)));
+                        statusPill.Size = new Size(pillWidth, Math.Max(px(30), MeasureLine(g, "已联网", statusPill.Font).Height + px(8)));
                         int headingWidth = Math.Max(px(80), available - px(56) - pillWidth - px(8));
                         int titleHeight = MeasureWrapped(g, headingTitle.Text, headingTitle.Font, headingWidth) + px(5);
                         int subHeight = MeasureWrapped(g, headingSub.Text, headingSub.Font, headingWidth) + px(5);
@@ -2823,12 +2823,17 @@ internal static class Program
                     if (state.Auth != ConnectionStates.AuthState.Authenticated || !status.Text.Contains("互联网可达"))
                     { Console.WriteLine("RECOVERY_LOST_AUTH"); return false; }
                     send("network_required"); send("network_online");
-                    if (state.Auth != ConnectionStates.AuthState.AuthenticatedBySession) return false;
+                    const string expectedSession = "网络连接正常，已自动沿用现有校园网会话。";
+                    if (state.Auth != ConnectionStates.AuthState.AuthenticatedBySession ||
+                        state.PillText != "已联网" || status.Text != expectedSession) return false;
                     ExpireNetworkEvidence(lastNetworkEvidence + NetworkEvidenceTtlMs);
                     if (state.Network != ConnectionStates.NetworkState.Unknown) return false;
                     send("network_online");
                     if (state.Network != ConnectionStates.NetworkState.InternetAvailable ||
-                        !status.Text.Contains("已连通") || status.Text.Contains("待确认")) return false;
+                        state.PillText != "已联网" || status.Text != expectedSession) return false;
+                    send("network_required"); send("online");
+                    if (state.Auth != ConnectionStates.AuthState.AuthenticatedBySession ||
+                        state.PillText != "已联网" || status.Text != expectedSession) return false;
                     SetStatus("保存失败", ToneFail); send("network_online");
                     if (status.Text != "保存失败") return false;
                     long before = heartbeatCount; int count = coreEvents.Count;
@@ -5664,6 +5669,8 @@ internal static class Program
             if (coreEvents.Count > 200) coreEvents.RemoveRange(0, coreEvents.Count - 200);
         }
 
+        private const string SessionOnlineMessage = "网络连接正常，已自动沿用现有校园网会话。";
+
         private void OnCoreStatus(Process sender, string token)
         {
             if (IsDisposed || !IsHandleCreated) return;
@@ -5712,9 +5719,9 @@ internal static class Program
                     if (recovered && state.Auth == ConnectionStates.AuthState.Authenticated)
                         SetStatus("认证成功，互联网可达。", ToneOk);
                     else if (recovered && state.Auth == ConnectionStates.AuthState.AuthenticatedBySession)
-                        SetStatus("网络已连通，正在沿用已有会话。本次输入的账号尚未验证。", ToneOk);
+                        SetStatus(SessionOnlineMessage, ToneOk);
                     else if (state.Auth == ConnectionStates.AuthState.WaitingForNetwork)
-                        SetAuthState(ConnectionStates.AuthState.AuthenticatedBySession, "网络已连通；尚未验证本次输入的凭据。", ToneOk);
+                        SetAuthState(ConnectionStates.AuthState.AuthenticatedBySession, SessionOnlineMessage, ToneOk);
                     return;
                 }
                 if (token == "network_required" || token == "network_unknown")
@@ -5781,7 +5788,7 @@ internal static class Program
                     if (state.Auth == ConnectionStates.AuthState.Authenticated)
                         SetStatus("网络已连通，本程序已完成认证。", ToneOk);
                     else
-                        SetAuthState(ConnectionStates.AuthState.AuthenticatedBySession, "网络已连通；尚未验证本次输入的凭据。", ToneOk);
+                        SetAuthState(ConnectionStates.AuthState.AuthenticatedBySession, SessionOnlineMessage, ToneOk);
                     // An existing internet connection does not validate the submitted credentials.
                 }
                 else if (token == "stop_accepted") SetAuthState(ConnectionStates.AuthState.LoggingOut, "正在退出认证，服务器登出结果待确认。", ToneWarn, true);
@@ -6614,7 +6621,7 @@ internal static class Program
 
         private void ShowAbout()
         {
-            string text = "澈知科技 " + BuildLabel + " · 提交 " + SourceRevision + "\r\n\r\n使用指南\r\n\r\n【首次连接】\r\n1. 在天翼客户端里断开并完全退出，关闭移动热点；\r\n2. 输入校园网账号和密码，点击“立即连接”；\r\n3. 如提示天翼后台服务仍在运行，按提示确认管理员操作，程序会继续连接；\r\n4. 连接成功后，到 Windows 设置开启移动热点即可共享。\r\n\r\n【状态说明】\r\n· “正在等待接入校园网”：还没检测到校园网，请检查网线/Wi-Fi；\r\n· “网络已连通（沿用先前会话）”：上次登录的会话仍在有效期，可直接上网；\r\n  程序会保持运行，该会话失效后自动用你保存的账号重新认证；\r\n· “连接成功”：本程序已完成认证并持续保持在线。\r\n\r\n【日常使用】\r\n· 关闭窗口＝最小化到托盘继续运行，双击托盘图标可重新打开；\r\n· 退出请用托盘菜单的“退出程序”；\r\n· 想换回官方客户端：先关热点、停止认证，再点“恢复天翼”；\r\n· 电脑重启后可直接点击“立即连接”。如需单独切换服务，可使用“准备连接”。\r\n\r\n【账号安全】\r\n· 账号密码用当前 Windows 用户加密保存，仅本人可读取；\r\n· 输入框右侧“显示”可查看密码，托盘菜单可删除保存记录；\r\n· 运行期间凭据仍会短暂存在于内存中。\r\n\r\n【风险须知】\r\n认证协议为明文 HTTP，密码的加密密钥内嵌于所有客户端中——同一校园网内的窃听者抓到登录报文即可还原密码。请勿在其它场合复用本密码。\r\n\r\n———— 以下为第三方组件许可 ————\r\n\r\n";
+            string text = "澈知科技 " + BuildLabel + " · 提交 " + SourceRevision + "\r\n\r\n使用指南\r\n\r\n【首次连接】\r\n1. 在天翼客户端里断开并完全退出，关闭移动热点；\r\n2. 输入校园网账号和密码，点击“立即连接”；\r\n3. 如提示天翼后台服务仍在运行，按提示确认管理员操作，程序会继续连接；\r\n4. 连接成功后，到 Windows 设置开启移动热点即可共享。\r\n\r\n【状态说明】\r\n· “正在等待接入校园网”：还没检测到校园网，请检查网线/Wi-Fi；\r\n· “已联网”：正在沿用现有校园网会话，可直接上网。本次未重新验证账号密码；\r\n  程序会保持运行，该会话失效后自动用你保存的账号重新认证；\r\n· “已认证”：本程序已完成认证并持续保持在线。\r\n\r\n【日常使用】\r\n· 关闭窗口＝最小化到托盘继续运行，双击托盘图标可重新打开；\r\n· 退出请用托盘菜单的“退出程序”；\r\n· 想换回官方客户端：先关热点、停止认证，再点“恢复天翼”；\r\n· 电脑重启后可直接点击“立即连接”。如需单独切换服务，可使用“准备连接”。\r\n\r\n【账号安全】\r\n· 账号密码用当前 Windows 用户加密保存，仅本人可读取；\r\n· 输入框右侧“显示”可查看密码，托盘菜单可删除保存记录；\r\n· 运行期间凭据仍会短暂存在于内存中。\r\n\r\n【风险须知】\r\n认证协议为明文 HTTP，密码的加密密钥内嵌于所有客户端中——同一校园网内的窃听者抓到登录报文即可还原密码。请勿在其它场合复用本密码。\r\n\r\n———— 以下为第三方组件许可 ————\r\n\r\n";
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(LicenseResource))
             using (var reader = s == null ? null : new StreamReader(s, Encoding.UTF8))
             {
