@@ -2046,7 +2046,9 @@ internal static class Program
             // actual font/control metrics, including Windows accessibility text scaling.
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(1070, 735);
+            FormBorderStyle=FormBorderStyle.None;
+            Padding=new Padding(4);
+            ClientSize = new Size(1100, 766);
             MinimumSize = new Size(500, 430);
             BackColor = FormBgColor;
             Font = new Font("Microsoft YaHei UI", 9F);
@@ -2083,6 +2085,7 @@ internal static class Program
             heading.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             var headingTitle = new Label { Text = "澈知科技", Font = new Font("Microsoft YaHei UI", 14.5F, FontStyle.Bold), ForeColor = Color.FromArgb(17, 24, 39), Dock = DockStyle.Fill, Margin = Padding.Empty, TextAlign = ContentAlignment.BottomLeft };
             var headingSub = new Label { Text = "校园网认证 · 移动热点共享", Font = new Font("Microsoft YaHei UI", 8.5F), ForeColor = Color.FromArgb(100, 116, 139), Dock = DockStyle.Fill, Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleLeft };
+            EnableWindowDrag(headingTitle); EnableWindowDrag(headingSub); EnableWindowDrag(header);
             heading.Controls.Add(headingTitle, 0, 0); heading.Controls.Add(headingSub, 0, 1);
             statusPill.Anchor = AnchorStyles.None;
             statusPill.Margin = Padding.Empty;
@@ -2091,7 +2094,7 @@ internal static class Program
             layout.Controls.Add(header, 0, 0);
 
             // Auth Card
-            var authCard = new ModernCard { Dock = DockStyle.Fill, BackColor = CardBgColor };
+            var authCard = new ModernCard { Dock = DockStyle.Fill, BackColor = CardBgColor, Padding=new Padding(8) };
             var authLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(16, 12, 16, 12), BackColor = CardBgColor, Margin = Padding.Empty };
             authLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             authLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22)); // Card Title
@@ -2162,7 +2165,7 @@ internal static class Program
             layout.Controls.Add(authCard, 0, 2);
 
             // Tool Card
-            var toolCard = new ModernCard { Dock = DockStyle.Fill, BackColor = CardBgColor };
+            var toolCard = new ModernCard { Dock = DockStyle.Fill, BackColor = CardBgColor, Padding=new Padding(8) };
             var toolLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(16, 10, 16, 10), BackColor = CardBgColor, Margin = Padding.Empty };
             toolLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             toolLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 20)); // Title
@@ -2261,7 +2264,7 @@ internal static class Program
                     {
                         Func<int, int> px = value => Math.Max(1, (int)Math.Ceiling(value * g.DpiY / 96F));
                         int available = Math.Max(1, root.ClientSize.Width - root.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth);
-                        int innerWidth = Math.Max(px(120), available - authLayout.Padding.Horizontal - px(6));
+                        int innerWidth = Math.Max(px(120), available - authCard.Padding.Horizontal - authLayout.Padding.Horizontal - px(6));
                         int labelWidth = px(88);
                         foreach (Control row in authLayout.Controls)
                         {
@@ -2307,9 +2310,9 @@ internal static class Program
                         for (int i = 1; i <= 3; i++) authLayout.RowStyles[i].Height = fieldHeight;
                         authLayout.RowStyles[4].Height = rememberHeight;
                         authLayout.RowStyles[5].Height = actionHeight;
-                        layout.RowStyles[2].Height = authTitleHeight + fieldHeight * 3 + rememberHeight + actionHeight + authLayout.Padding.Vertical + authCard.Margin.Vertical + px(4);
+                        layout.RowStyles[2].Height = authTitleHeight + fieldHeight * 3 + rememberHeight + actionHeight + authLayout.Padding.Vertical + authCard.Padding.Vertical + authCard.Margin.Vertical + px(4);
 
-                        int toolInnerWidth = Math.Max(px(120), available - toolLayout.Padding.Horizontal - toolCard.Margin.Horizontal);
+                        int toolInnerWidth = Math.Max(px(120), available - toolCard.Padding.Horizontal - toolLayout.Padding.Horizontal - toolCard.Margin.Horizontal);
                         int toolSubtitleWidth = Math.Min(toolInnerWidth / 2, MeasureLine(g, toolSubtitle.Text, toolSubtitle.Font).Width + px(12));
                         toolHeader.ColumnStyles[1].Width = toolSubtitleWidth;
                         int toolTitleHeight = Math.Max(MeasureWrapped(g, toolTitle.Text, toolTitle.Font, Math.Max(px(60), toolInnerWidth - toolSubtitleWidth)),
@@ -2321,7 +2324,7 @@ internal static class Program
                             px(12)) + toolGrid.Margin.Vertical;
                         toolLayout.RowStyles[0].Height = toolTitleHeight;
                         toolLayout.RowStyles[1].Height = toolButtonHeight;
-                        layout.RowStyles[4].Height = toolTitleHeight + toolButtonHeight + toolLayout.Padding.Vertical + toolCard.Margin.Vertical + px(4);
+                        layout.RowStyles[4].Height = toolTitleHeight + toolButtonHeight + toolLayout.Padding.Vertical + toolCard.Padding.Vertical + toolCard.Margin.Vertical + px(4);
                         statusRow.ColumnStyles[0].Width = px(28);
                         dot.Size = new Size(px(18), px(18));
                         layout.RowStyles[6].Height = Math.Max(px(52), MeasureWrapped(g, status.Text, status.Font,
@@ -2345,6 +2348,7 @@ internal static class Program
                             bool showAccount=all || workspace==Workspace.Account;
                             bool showTools=all || workspace==Workspace.Hotspot;
                             headingTitle.Text=all ? "全部操作" : showAccount ? "校园网账号" : "移动热点";
+                            headingSub.Text=all ? "校园网认证 · 移动热点共享" : showAccount ? "登录校园网使用的账号" : "Windows 网络共享";
                             authCard.Visible=showAccount; toolCard.Visible=showTools;
                             dashboard.Visible=all; footer.Visible=all;
                             if(!showAccount) layout.RowStyles[1].Height=layout.RowStyles[2].Height=0;
@@ -2625,12 +2629,20 @@ internal static class Program
             private readonly GraphicsPath stroke = new GraphicsPath();
             private readonly Pen grid = new Pen(Color.FromArgb(226,232,240));
             private readonly Pen download = new Pen(ToneBusy, 2);
-            private readonly SolidBrush downArea=new SolidBrush(Color.FromArgb(38,41,134,255));
-            private readonly SolidBrush upArea=new SolidBrush(Color.FromArgb(34,144,72,245));
+            private LinearGradientBrush downArea,upArea;
+            protected override void OnSizeChanged(EventArgs e)
+            {
+                base.OnSizeChanged(e);
+                if(downArea!=null) downArea.Dispose();
+                if(upArea!=null) upArea.Dispose();
+                var end=new Point(0,Math.Max(1,Height));
+                downArea=new LinearGradientBrush(Point.Empty,end,Color.FromArgb(90,41,134,255),Color.FromArgb(6,41,134,255));
+                upArea=new LinearGradientBrush(Point.Empty,end,Color.FromArgb(110,144,72,245),Color.FromArgb(10,144,72,245));
+            }
             private readonly Pen upload = new Pen(Color.FromArgb(135,75,240), 2);
             protected override void Dispose(bool disposing)
             {
-                if (disposing) { stroke.Dispose(); grid.Dispose(); downArea.Dispose(); upArea.Dispose(); download.Dispose(); upload.Dispose(); }
+                if (disposing) { stroke.Dispose(); grid.Dispose(); if(downArea!=null) downArea.Dispose(); if(upArea!=null) upArea.Dispose(); download.Dispose(); upload.Dispose(); }
                 base.Dispose(disposing);
             }
             internal ThroughputGraph()
@@ -2666,7 +2678,7 @@ internal static class Program
             protected override void OnPaint(PaintEventArgs e)
             {
                 base.OnPaint(e);
-                if (Width < 5 || Height < 5) return;
+                if (Width < 5 || Height < 5 || downArea==null) return;
                 if (samples.Count < 2)
                 {
                     if (Height > 72)
@@ -3082,19 +3094,66 @@ internal static class Program
         private enum Workspace { Home, Account, Hotspot, All }
         private Workspace workspace;
         private readonly Panel home = new Panel { Dock=DockStyle.Fill, AutoScroll=true, BackColor=FormBgColor };
-        private readonly Panel rail = new Panel { Dock=DockStyle.Left, AutoScroll=true, BackColor=Color.FromArgb(225,232,255) };
+        private readonly Button[] lights=new Button[3];
+        private readonly Panel detail=new Panel {Dock=DockStyle.Fill,Visible=false,BackColor=FormBgColor};
+        private readonly Panel rail = new Panel { Dock=DockStyle.Left, AutoScroll=true, BackColor=Color.FromArgb(218,224,255) };
         private readonly ModernButton mainAction = new ModernButton { CornerRadius=18 };
+        private readonly HeaderPanel networkBadge=new HeaderPanel {Dock=DockStyle.None, Large=true};
         private readonly Label connectionTitle = HomeLabel("",17,true);
         private readonly Label connectionDetail = HomeLabel("",10,false);
         private readonly Label sessionTime = HomeLabel("—",14,true);
         private readonly Label latency = HomeLabel("—",14,true);
-        private readonly Label latencyTitle = HomeLabel("网关延迟",9,false);
+        private readonly Label latencyTitle = HomeLabel("∿  网关延迟",9,false);
         private readonly Label hotspotValue = HomeLabel("待检查",13,true);
-        private readonly Label received = HomeLabel("↓  下载　—",13,true);
-        private readonly Label sent = HomeLabel("↑  上传　—",13,true);
+        private sealed class SpeedReading : Control
+        {
+            private readonly bool upload;
+            private readonly Font number=new Font("Segoe UI",18,FontStyle.Bold);
+            internal SpeedReading(bool up)
+            {
+                upload=up;
+                DoubleBuffered=true;
+                ResizeRedraw=true;
+                Text="—";
+                AccessibleName=up ? "上传速度" : "下载速度";
+                Font=new Font("Microsoft YaHei UI",11);
+            }
+            protected override void Dispose(bool disposing)
+            {
+                if(disposing) number.Dispose();
+                base.Dispose(disposing);
+            }
+            protected override void OnTextChanged(EventArgs e)
+            {
+                base.OnTextChanged(e); Invalidate();
+            }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g=e.Graphics;
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                int size=(int)(34*g.DpiX/96);
+                string caption=upload ? "上传 " : "下载 ";
+                int label=TextRenderer.MeasureText(g,caption,Font).Width;
+                int value=TextRenderer.MeasureText(g,Text,number).Width;
+                int x=Math.Max(0,(Width-label-value-size-8)/2);
+                int y=(Height-size)/2;
+                using(var path=CreateRoundedPath(new Rectangle(x,y,size,size),size/3))
+                using(var fill=new SolidBrush(upload ? Color.FromArgb(241,234,255) : Color.FromArgb(226,239,255)))
+                    g.FillPath(fill,path);
+                const TextFormatFlags flags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine;
+                TextRenderer.DrawText(g,upload ? "↑" : "↓",number,new Rectangle(x,y,size,size),ForeColor,flags|TextFormatFlags.HorizontalCenter);
+                x+=size+8;
+                TextRenderer.DrawText(g,caption,Font,new Rectangle(x,0,label,Height),Color.FromArgb(50,58,86),flags);
+                x+=label;
+                TextRenderer.DrawText(g,Text,value>Width-x ? Font : number,new Rectangle(x,0,Math.Max(1,Width-x),Height),
+                    Color.FromArgb(23,30,54),flags);
+            }
+        }
+        private readonly SpeedReading received=new SpeedReading(false);
+        private readonly SpeedReading sent=new SpeedReading(true);
         private readonly Label daily = HomeLabel("今日流量　—",10,false);
         private readonly Label pageTitle = HomeLabel("网络连接",18,true);
-        private readonly NavigationButton[] navigation = new NavigationButton[8];
+        private readonly NavigationButton[] navigation = new NavigationButton[7];
         private TableLayoutPanel graphHost;
         private ModernCard speedCard, connectionCard;
         private bool placingHome;
@@ -3140,16 +3199,79 @@ internal static class Program
             }
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint="SendMessageW")]
+        private static extern IntPtr SendWindowMessage(IntPtr handle,int message,IntPtr wParam,IntPtr lParam);
+
+        private void ToggleWindowSize()
+        {
+            if(WindowState==FormWindowState.Maximized) WindowState=FormWindowState.Normal;
+            else
+            {
+                var screen=Screen.FromControl(this);
+                var area=screen.WorkingArea;
+                area.Offset(-screen.Bounds.Left,-screen.Bounds.Top);
+                MaximizedBounds=area;
+                WindowState=FormWindowState.Maximized;
+            }
+        }
+
+        private void EnableWindowDrag(Control surface)
+        {
+            surface.MouseDown+=delegate(object sender,MouseEventArgs e) {
+                if(e.Button!=MouseButtons.Left) return;
+                if(e.Clicks>1) { ToggleWindowSize(); return; }
+                ReleaseCapture();
+                SendWindowMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);
+            };
+        }
+
+        private sealed class WindowLight : Button
+        {
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                e.Graphics.Clear(Parent.BackColor);
+                e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                using(var brush=new SolidBrush(BackColor))
+                    e.Graphics.FillEllipse(brush,0,0,Width-1,Height-1);
+                if(Focused && ShowFocusCues)
+                    e.Graphics.DrawEllipse(Pens.Navy,1,1,Width-3,Height-3);
+            }
+        }
+
+        private void SetupWindowControls()
+        {
+            var colors=new[]{Color.FromArgb(255,96,89),Color.FromArgb(255,189,64),Color.FromArgb(41,203,85)};
+            string[] captions={"收起到系统托盘","最小化","最大化或还原"};
+            for(int i=0;i<lights.Length;i++)
+            {
+                var b=new WindowLight {BackColor=colors[i],FlatStyle=FlatStyle.Flat,AccessibleName=captions[i],
+                    Cursor=Cursors.Hand,TabStop=true};
+                b.FlatAppearance.BorderSize=0;
+                lights[i]=b;
+                tips.SetToolTip(b,captions[i]);
+                rail.Controls.Add(b);
+            }
+            lights[0].Click+=delegate {Close();};
+            lights[1].Click+=delegate {WindowState=FormWindowState.Minimized;};
+            lights[2].Click+=delegate {ToggleWindowSize();};
+            EnableWindowDrag(rail); EnableWindowDrag(pageTitle); EnableWindowDrag(home);
+            EnableWindowDrag(rail.Controls[0]); EnableWindowDrag(rail.Controls[1]);
+        }
+
         private void BuildWorkspace(TableLayoutPanel dashboard)
         {
             graphHost=dashboard;
             Controls.Add(home);
+            Controls.Add(detail);
             Controls.Add(rail);
             var brand=HomeLabel("澈知",16,true);
             var logo=new HeaderPanel {Dock=DockStyle.None};
             rail.Controls.AddRange(new Control[]{logo,brand});
-            string[] names={"网络连接","校园网账号","移动热点","网络诊断","软件授权","偏好设置","关于澈知","托盘菜单"};
-            string[] glyphs={"\uE701","\uE77B","\uE968","\uE9D9","\uEA18","\uE713","\uE946","\uE712"};
+            SetupWindowControls();
+            string[] names={"网络连接","校园网账号","移动热点","网络诊断","软件授权","偏好设置","关于澈知"};
+            string[] glyphs={"\uE701","\uE77B","\uE968","\uE9D9","\uEA18","\uE713","\uE946"};
             for(int i=0;i<names.Length;i++)
             {
                 int index=i;
@@ -3162,9 +3284,8 @@ internal static class Program
                         case 2: Navigate(Workspace.Hotspot); break;
                         case 3: ShowNetworkPanel(); break;
                         case 4: ShowLicenseCenter(); break;
-                        case 5: ShowPreferences(); break;
-                        case 6: ShowAbout(); break;
-                        case 7: trayMenu.Show(button,new Point(button.Width,0)); break;
+                        case 5: ShowPreferencesPage(false); break;
+                        case 6: ShowAboutPage(); break;
                     }
                 };
                 navigation[i]=button; rail.Controls.Add(button); tips.SetToolTip(button,names[i]);
@@ -3172,11 +3293,16 @@ internal static class Program
             trayMenu.Items.Insert(trayMenu.Items.Count-1,new ToolStripMenuItem("全部操作",null,delegate {ShowFromTray(); Navigate(Workspace.All);}));
             connectionCard=new ModernCard {BackColor=Color.FromArgb(237,244,255)};
             speedCard=new ModernCard {BackColor=Color.White};
-            var wifi=new HeaderPanel {Dock=DockStyle.None, Large=true};
-            var duration=HomeLabel("在线时长",9,false);
-            var hotspotTitle=HomeLabel("移动热点",9,false);
+            var wifi=networkBadge;
+            var flowRule=new Panel {BackColor=Color.FromArgb(232,235,245)};
+            speedCard.Controls.Add(flowRule);
+            var duration=HomeLabel("◷  在线时长",9,false);
+            var hotspotTitle=HomeLabel("◎  移动热点",9,false);
+            var splitOne=new Panel {BackColor=Color.FromArgb(217,226,243)};
+            var splitTwo=new Panel {BackColor=splitOne.BackColor};
+            connectionCard.Controls.AddRange(new Control[]{splitOne,splitTwo});
             var rule=new Panel {BackColor=Color.FromArgb(215,227,247)};
-            var diagnosis=new ModernButton {Text="网络诊断  ›", CornerRadius=12};
+            var diagnosis=new ModernButton {Text="网络诊断  ›", CornerRadius=12, LinkStyle=true};
             diagnosis.Click+=delegate { ShowNetworkPanel(); };
             mainAction.Click+=delegate {
                 if(stop.Enabled) { StopClicked(stop,EventArgs.Empty); return; }
@@ -3197,7 +3323,6 @@ internal static class Program
                 duration,sessionTime,latencyTitle,latency,hotspotTitle,hotspotValue});
             speedCard.Controls.AddRange(new Control[]{received,sent,daily,diagnosis});
             received.ForeColor=ToneBusy; sent.ForeColor=Color.FromArgb(135,75,240);
-            received.TextAlign=sent.TextAlign=ContentAlignment.MiddleCenter;
             foreach(Control c in new Control[]{connect,stop})
             {
                 c.EnabledChanged+=delegate { SyncMainAction(); };
@@ -3206,37 +3331,44 @@ internal static class Program
             status.TextChanged+=delegate { connectionDetail.Text=status.Text; PlaceHome(); };
             connectionDetail.Text=status.Text;
             gatewayLatency.TextChanged+=delegate {
-                latencyTitle.Text=publicPing ? "公网延迟" : "网关延迟";
+                latencyTitle.Text=publicPing ? "∿  公网延迟" : "∿  网关延迟";
                 latency.Text=gatewayLatency.Text.Split('\n').Last();
             };
-            downloadRate.TextChanged+=delegate { received.Text="↓  下载   "+downloadRate.Text.Split('\n').Last(); };
-            uploadRate.TextChanged+=delegate { sent.Text="↑  上传   "+uploadRate.Text.Split('\n').Last(); };
+            downloadRate.TextChanged+=delegate { received.Text=downloadRate.Text.Split('\n').Last(); };
+            uploadRate.TextChanged+=delegate { sent.Text=uploadRate.Text.Split('\n').Last(); };
             arrangeCards=delegate(Graphics graphics,Func<int,int> px,int w) {
-                int pad=px(22), gap=px(16), inner=w-2*pad;
+                int pad=px(30), gap=px(18), inner=w-2*pad;
                 bool narrow=inner<px(485);
-                int icon=px(56), left=pad+icon+gap;
-                int action=px(148), textWidth=w-left-pad-(narrow ? 0 : action+gap);
+                int icon=px(68), left=pad+icon+gap;
+                int action=Math.Max(px(110),MeasureLine(graphics,mainAction.Text,mainAction.Font).Width+px(40)), textWidth=w-left-pad-(narrow ? 0 : action+gap);
                 int detailHeight=Math.Max(px(26),MeasureWrapped(graphics,connectionDetail.Text,connectionDetail.Font,Math.Max(1,textWidth))+px(6));
-                int top=pad+px(38)+detailHeight;
-                wifi.SetBounds(pad,pad,icon,icon);
-                connectionTitle.SetBounds(left,pad,textWidth,px(37));
-                connectionDetail.SetBounds(left,pad+px(37),textWidth,detailHeight);
-                mainAction.SetBounds(narrow ? pad : w-pad-action,narrow ? top+gap : pad+px(10),narrow ? inner : action,px(44));
+                int extra=narrow ? 0 : Math.Max(0,Math.Min(px(28),(home.ClientSize.Height-px(630))/4));
+                int start=pad+extra;
+                int top=start+px(38)+detailHeight;
+                wifi.SetBounds(pad,start,icon,icon);
+                connectionTitle.SetBounds(left,start,textWidth,px(37));
+                connectionDetail.SetBounds(left,start+px(37),textWidth,detailHeight);
+                mainAction.SetBounds(narrow ? pad : w-pad-action,narrow ? top+gap : start+px(10),narrow ? inner : action,px(44));
                 if(narrow) top+=gap+px(44);
-                top+=px(24); rule.SetBounds(pad,top,inner,1); top+=gap;
+                top+=px(24)+extra; rule.SetBounds(pad,top,inner,1); top+=gap+extra/2;
                 int col=inner/3;
+                int inset=narrow ? 0 : col/5;
+                splitOne.SetBounds(pad+col,top,1,px(60));
+                splitTwo.SetBounds(pad+2*col,top,1,px(60));
                 duration.SetBounds(pad,top,col,px(25)); sessionTime.SetBounds(pad,top+px(25),col,px(37));
-                latencyTitle.SetBounds(pad+col,top,col,px(25)); latency.SetBounds(pad+col,top+px(25),col,px(37));
-                hotspotTitle.SetBounds(pad+2*col,top,col,px(25)); hotspotValue.SetBounds(pad+2*col,top+px(25),col,px(37));
-                connectionCard.Size=new Size(w,top+px(62)+pad);
-                int rates=narrow ? px(86) : px(58);
+                latencyTitle.SetBounds(pad+col+inset,top,col-inset,px(25)); latency.SetBounds(pad+col+inset,top+px(25),col-inset,px(37));
+                hotspotTitle.SetBounds(pad+2*col+inset,top,col-inset,px(25)); hotspotValue.SetBounds(pad+2*col+inset,top+px(25),col-inset,px(37));
+                connectionCard.Size=new Size(w,top+px(62)+pad+extra);
+                int rates=narrow ? px(94) : px(65);
                 received.SetBounds(pad,px(10),narrow ? inner : inner/2,narrow ? rates/2 : rates);
                 sent.SetBounds(narrow ? pad : pad+inner/2,px(10)+(narrow ? rates/2 : 0),narrow ? inner : inner/2,narrow ? rates/2 : rates);
-                int chart=chartEnabled ? Math.Max(px(110),Math.Min(px(240),home.ClientSize.Height-connectionCard.Height-rates-px(214))) : 0;
+                int footer=narrow ? px(62) : px(44);
+                int reserved=px(78)+px(18)+connectionCard.Height+rates+gap*3+footer+px(29);
+                int chart=chartEnabled ? Math.Max(px(80),Math.Min(px(210),home.ClientSize.Height-reserved)) : 0;
                 graph.Visible=chartEnabled;
                 graph.SetBounds(pad,rates+gap,inner,chart);
                 int bottom=rates+chart+gap*2;
-                int footer=narrow ? px(62) : px(44);
+                flowRule.SetBounds(pad,bottom-gap/2,inner,1);
                 daily.SetBounds(pad,bottom,inner-px(116),footer);
                 diagnosis.SetBounds(w-pad-px(108),bottom,px(108),px(40));
                 speedCard.Size=new Size(w,bottom+footer+gap);
@@ -3256,30 +3388,40 @@ internal static class Program
                 Func<int,int> px=n=>(int)Math.Ceiling(n*g.DpiX/96f);
                 bool compact=ClientSize.Width<px(810);
                 bool horizontal=ClientSize.Width<px(640);
+                for(int i=0;i<3;i++)
+                {
+                    int d=px(compact ? 11 : 14);
+                    var light=lights[i];
+                    light.SetBounds(px(compact ? 9+i*16 : 19+i*22),px(15),d,d);
+                }
+                if(WindowState==FormWindowState.Normal)
+                {
+                    using(var border=CreateRoundedPath(ClientRectangle,px(22))) Region=new Region(border);
+                }
+                else Region=null;
                 rail.Dock=horizontal ? DockStyle.Top : DockStyle.Left;
                 if(horizontal)
                 {
-                    rail.Height=px(50);
+                    rail.Height=px(86);
                     rail.Controls[0].Visible=rail.Controls[1].Visible=false;
                     int slot=rail.ClientSize.Width/navigation.Length;
                     for(int i=0;i<navigation.Length;i++)
                     {
                         navigation[i].Compact=true;
-                        navigation[i].SetBounds(i*slot+2,px(3),slot-4,px(42));
+                        navigation[i].SetBounds(i*slot+2,px(37),slot-4,px(42));
                         navigation[i].Invalidate();
                     }
                     return;
                 }
                 rail.Controls[0].Visible=true;
                 rail.Width=px(compact ? 64 : 192);
-                rail.Controls[0].SetBounds(px(11),px(20),px(48),px(48));
+                rail.Controls[0].SetBounds(px(compact ? 11 : 25),px(54),px(48),px(48));
                 rail.Controls[1].Visible=!compact;
-                rail.Controls[1].SetBounds(px(62),px(20),px(110),px(48));
+                rail.Controls[1].SetBounds(px(81),px(54),px(110),px(48));
                 for(int i=0;i<navigation.Length;i++)
                 {
                     var b=navigation[i]; b.Compact=compact;
-                    int y=px(90+i*52);
-                    if(i==7) y=Math.Max(y,rail.ClientSize.Height-px(64));
+                    int y=px(124+i*52);
                     b.SetBounds(px(8),y,rail.ClientSize.Width-px(16),px(46));
                     b.Invalidate();
                 }
@@ -3301,7 +3443,7 @@ internal static class Program
                     arrangeCards(g,px,width);
                     connectionCard.Location=new Point(origin.X+pad,origin.Y+px(78));
                     speedCard.Location=new Point(origin.X+pad,connectionCard.Bottom+px(18));
-                    home.AutoScrollMinSize=new Size(0,speedCard.Bottom-origin.Y+pad);
+                    home.AutoScrollMinSize=new Size(0,speedCard.Bottom-origin.Y+pad/2);
                 }
             }
             finally { placingHome=false; }
@@ -3313,10 +3455,12 @@ internal static class Program
             mainAction.Text=source.Text;
             mainAction.Enabled=source.Enabled;
             mainAction.Kind=source==stop && source.Kind==ButtonKind.Danger ? ButtonKind.Normal : source.Kind;
+            PlaceHome();
         }
 
         private void Navigate(Workspace page)
         {
+            ClearDetail();
             workspace=page;
             password.UseSystemPasswordChar=true; reveal.Text="显示";
             bool overview=page==Workspace.Home;
@@ -3341,35 +3485,75 @@ internal static class Program
             RefreshAdaptiveLayout(); PlaceHome();
         }
 
+        private void ClearDetail()
+        {
+            detail.Hide();
+            while(detail.Controls.Count>0) detail.Controls[0].Dispose();
+        }
+
+        // Detail forms retain their own lifetime, scrolling and validation, but
+        // share the shell instead of opening another top-level window.
+        private void ShowDetail(Form page,int index)
+        {
+            ClearDetail();
+            password.UseSystemPasswordChar=true;
+            reveal.Text="显示";
+            AcceptButton=null;
+            home.Hide(); scrollRoot.Hide();
+            for(int i=0;i<navigation.Length;i++)
+            {
+                navigation[i].Selected=i==index;
+                navigation[i].Invalidate();
+            }
+            var heading=HomeLabel(navigation[index].Text,18,true);
+            heading.Dock=DockStyle.Top;
+            EnableWindowDrag(heading);
+            using(var g=CreateGraphics())
+            {
+                int pad=(int)Math.Ceiling(23*g.DpiX/96);
+                detail.Padding=new Padding(pad,0,pad,pad);
+                heading.Height=pad*3;
+            }
+            page.TopLevel=false;
+            page.FormBorderStyle=FormBorderStyle.None;
+            page.MinimumSize=Size.Empty;
+            page.Dock=DockStyle.Fill;
+            page.BackColor=Color.White;
+            var host=new ModernCard {Dock=DockStyle.Fill,Padding=new Padding(13)};
+            host.Controls.Add(page);
+            detail.Controls.Add(host);
+            detail.Controls.Add(heading);
+            detail.Show();
+            page.Show();
+        }
+
         private void ShowLicenseCenter()
         {
             FlowLayoutPanel body;
-            using(var dialog=DetailPanel("软件授权",out body))
-            {
+            var dialog=DetailPanel("软件授权",out body);
 #if CHEZHI_LICENSED
-                RefreshOperationPermissions();
-                Paragraph(body,licenseGate.DisplaySummary ?? licenseGate.Message);
-                foreach(ToolStripItem entry in new[]{trayLicenseActivate,trayLicenseReplace,trayLicenseForget})
-                {
-                    var button=PanelButton(entry.Text);
-                    var target=entry;
-                    button.Enabled=target.Enabled;
-                    button.Click+=delegate {dialog.Close(); RefreshOperationPermissions(); if(target.Enabled) target.PerformClick();};
-                    body.Controls.Add(button);
-                }
-                Paragraph(body,"离线授权只用于验证软件使用权，校园网仍需单独认证。");
-                foreach(ToolStripItem entry in offlineActions.DropDownItems)
-                {
-                    var target=entry;
-                    var button=PanelButton(entry.Text);
-                    button.Click+=delegate {dialog.Close(); RefreshOperationPermissions(); if(target.Enabled) target.PerformClick();};
-                    body.Controls.Add(button);
-                }
-#else
-                Paragraph(body,"当前构建未启用卡密授权。");
-#endif
-                dialog.ShowDialog(this);
+            RefreshOperationPermissions();
+            Paragraph(body,licenseGate.DisplaySummary ?? licenseGate.Message);
+            foreach(ToolStripItem entry in new[]{trayLicenseActivate,trayLicenseReplace,trayLicenseForget})
+            {
+                var button=PanelButton(entry.Text);
+                var target=entry;
+                button.Enabled=target.Enabled;
+                button.Click+=delegate {Navigate(Workspace.Home); RefreshOperationPermissions(); if(target.Enabled) target.PerformClick();};
+                body.Controls.Add(button);
             }
+            Paragraph(body,"离线授权只用于验证软件使用权，校园网仍需单独认证。");
+            foreach(ToolStripItem entry in offlineActions.DropDownItems)
+            {
+                var target=entry;
+                var button=PanelButton(entry.Text);
+                button.Click+=delegate {Navigate(Workspace.Home); RefreshOperationPermissions(); if(target.Enabled) target.PerformClick();};
+                body.Controls.Add(button);
+            }
+#else
+            Paragraph(body,"当前构建未启用卡密授权。");
+#endif
+            ShowDetail(dialog,4);
         }
 
 
@@ -3388,8 +3572,17 @@ internal static class Program
         {
             const int WM_DPICHANGED = 0x02E0;
             base.WndProc(ref m);
+            if(m.Msg==0x84 && WindowState==FormWindowState.Normal)
+            {
+                var pos=PointToClient(Cursor.Position);
+                bool left=pos.X<Padding.Left, right=pos.X>=ClientSize.Width-Padding.Right;
+                bool top=pos.Y<Padding.Top, bottom=pos.Y>=ClientSize.Height-Padding.Bottom;
+                if(left || right || top || bottom)
+                    m.Result=new IntPtr(top ? (left ? 13 : right ? 14 : 12) :
+                        bottom ? (left ? 16 : right ? 17 : 15) : left ? 10 : 11);
+            }
             if (m.Msg == WM_DPICHANGED && IsHandleCreated && !IsDisposed)
-                try { BeginInvoke((Action)RefreshAdaptiveLayout); } catch (InvalidOperationException) { }
+                try { BeginInvoke((Action)delegate { LayoutRail(); RefreshAdaptiveLayout(); PlaceHome(); }); } catch (InvalidOperationException) { }
         }
 
         internal void ShowFromTray()
@@ -3413,6 +3606,14 @@ internal static class Program
 
         internal bool CheckAdaptiveLayoutForTest()
         {
+            if(navigation.Length!=7 || navigation[6].Text!="关于澈知") return false;
+            foreach(int section in new[]{3,4,5,6})
+            {
+                navigation[section].PerformClick();
+                Application.DoEvents();
+                if(!detail.Visible || !navigation[section].Selected || home.Visible || scrollRoot.Visible) return false;
+                Navigate(Workspace.Home);
+            }
             foreach(var page in new[]{Workspace.Home,Workspace.Account,Workspace.Hotspot,Workspace.Home,Workspace.All})
             {
                 Navigate(page); Application.DoEvents();
@@ -4618,6 +4819,7 @@ internal static class Program
 
         private sealed class ModernButton : Button
         {
+            internal bool LinkStyle;
             private bool isHovered;
             private bool isPressed;
             private int cornerRadius = 6;
@@ -4670,7 +4872,7 @@ internal static class Program
                     switch (kind)
                     {
                         case ButtonKind.Primary:
-                            back = isPressed ? Color.FromArgb(23, 78, 174) : (isHovered ? Color.FromArgb(43, 114, 238) : Color.FromArgb(30, 96, 213));
+                            back = isPressed ? Color.FromArgb(23, 78, 174) : (isHovered ? Color.FromArgb(43, 114, 238) : Color.FromArgb(55, 128, 251));
                             border = back;
                             drawBorder = false;
                             text = Color.White;
@@ -4694,6 +4896,12 @@ internal static class Program
                     }
                 }
 
+                if(LinkStyle && Enabled)
+                {
+                    back=isHovered ? Color.AliceBlue : parentColor;
+                    text=Color.FromArgb(0,116,245);
+                    drawBorder=false;
+                }
                 using (var path = CreateRoundedPath(rect, cornerRadius))
                 {
                     using (var brush = new SolidBrush(back)) e.Graphics.FillPath(brush, path);
@@ -4952,6 +5160,7 @@ internal static class Program
 
         private sealed class HeaderPanel : Panel
         {
+            internal Color Indicator=ToneInfo;
             internal bool Large;
             public HeaderPanel()
             {
@@ -4967,7 +5176,7 @@ internal static class Program
                 Color parentColor = Parent != null && Parent.BackColor != Color.Transparent ? Parent.BackColor : FormBgColor;
                 e.Graphics.Clear(parentColor);
 
-                int badgeSize = Math.Min(Math.Min(Width, Height) - 2, (int)Math.Round((Large ? 56 : 42) * e.Graphics.DpiY / 96F));
+                int badgeSize = Math.Min(Math.Min(Width, Height) - 2, (int)Math.Round((Large ? 66 : 44) * e.Graphics.DpiY / 96F));
                 if (badgeSize < 12) return;
                 float scale = badgeSize / 42F;
                 int badgeY = (Height - badgeSize) / 2;
@@ -4983,6 +5192,15 @@ internal static class Program
                     using (var dotBrush = new SolidBrush(Color.White)) e.Graphics.FillEllipse(dotBrush, cx - 2 * scale, cy - 2 * scale, 4 * scale, 4 * scale);
                     e.Graphics.DrawArc(pen, cx - 7 * scale, cy - 7 * scale, 14 * scale, 14 * scale, 215, 110);
                     e.Graphics.DrawArc(pen, cx - 13 * scale, cy - 13 * scale, 26 * scale, 26 * scale, 215, 110);
+                }
+                if(Large)
+                {
+                    using(var edge=new SolidBrush(parentColor))
+                    using(var dot=new SolidBrush(Indicator))
+                    {
+                        e.Graphics.FillEllipse(edge,30*scale,30*scale,14*scale,14*scale);
+                        e.Graphics.FillEllipse(dot,32*scale,32*scale,10*scale,10*scale);
+                    }
                 }
 
             }
@@ -5108,6 +5326,8 @@ internal static class Program
             else if (a == ConnectionStates.AuthState.Failed) pillColor = ToneFail;
             else if (state.Handoff == ConnectionStates.HandoffState.Blocked || state.Handoff == ConnectionStates.HandoffState.PreparationRequired || state.Handoff == ConnectionStates.HandoffState.LaunchUnconfirmed) pillColor = ToneWarn;
             statusPill.UpdateStatus(state.PillText, pillColor);
+            networkBadge.Indicator=pillColor;
+            networkBadge.Invalidate();
             connectionTitle.Text=state.PillText;
             connectionTitle.ForeColor=pillColor==ToneFail || pillColor==ToneWarn ? pillColor : Color.FromArgb(23,30,54);
         }
@@ -6776,16 +6996,48 @@ internal static class Program
         private static Form DetailPanel(string title, out FlowLayoutPanel body)
         {
             var window = new Form { Text=title, AutoScaleMode=AutoScaleMode.Dpi, Font=new Font("Microsoft YaHei UI",10F),
-                StartPosition=FormStartPosition.CenterParent, ClientSize=new Size(580,530),
+                StartPosition=FormStartPosition.CenterParent, ClientSize=new Size(535,480),
                 MinimumSize=new Size(360,300), BackColor=FormBgColor, MinimizeBox=false, ShowInTaskbar=false };
             body = new FlowLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(20,14,12,14), AutoScroll=true,
                 FlowDirection=FlowDirection.TopDown, WrapContents=false };
             window.Controls.Add(body);
             return window;
         }
+        private sealed class PreferenceSwitch : CheckBox
+        {
+            internal PreferenceSwitch()
+            {
+                SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
+                Cursor=Cursors.Hand;
+            }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g=e.Graphics;
+                g.Clear(BackColor);
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                int h=(int)Math.Ceiling(25*g.DpiY/96),w=h*7/4;
+                int x=Width-w-3,y=(Height-h)/2;
+                using(var track=CreateRoundedPath(new Rectangle(x,y,w,h),h/2))
+                using(var fill=new SolidBrush(Checked ? Color.FromArgb(46,201,95) : Color.FromArgb(205,212,226)))
+                    g.FillPath(fill,track);
+                g.FillEllipse(Brushes.White,Checked ? x+w-h+2 : x+2,y+2,h-4,h-4);
+                TextRenderer.DrawText(g,Text,Font,new Rectangle(0,0,Math.Max(1,x-12),Height),Color.FromArgb(29,40,65),
+                    TextFormatFlags.WordBreak|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+                if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,ClientRectangle);
+            }
+            public override Size GetPreferredSize(Size proposedSize)
+            {
+                int width=MaximumSize.Width>0 ? MaximumSize.Width : 400;
+                int reserve=Math.Max(85,Font.Height*4);
+                var size=TextRenderer.MeasureText(Text,Font,new Size(Math.Max(1,width-reserve),32767),
+                    TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix);
+                return new Size(width,Math.Max(Font.Height*2,size.Height+14));
+            }
+        }
+
         private static CheckBox Option(FlowLayoutPanel body,string label,bool value)
         {
-            var check = new CheckBox { AutoSize=true, Text=label, Checked=value, Margin=new Padding(0,8,0,8) };
+            var check = new PreferenceSwitch { AutoSize=true, Text=label, Checked=value, Margin=new Padding(0,8,0,8) };
             body.Controls.Add(check);
             body.ClientSizeChanged += delegate { check.MaximumSize=new Size(Math.Max(220,body.ClientSize.Width-body.Padding.Horizontal-25),0); };
             return check;
@@ -6808,7 +7060,7 @@ internal static class Program
                 using (var font=new Font(original.FontFamily, original.Size*scale, original.Style))
                 {
                     dialog.Font=font;
-                    foreach (var size in new[] { new Size(580,530), new Size(360,300), new Size(720,620) })
+                    foreach (var size in new[] { new Size(535,480), new Size(360,300), new Size(720,620) })
                     {
                         dialog.ClientSize=size;
                         Application.DoEvents();
@@ -6840,60 +7092,63 @@ internal static class Program
             Console.WriteLine("SETTINGS_SAVE_VISIBLE_PASS cases="+cases);
         }
 
-        internal void ShowPreferences()
+        internal void ShowPreferences() { ShowPreferencesPage(isSelfTest); }
+
+        private void ShowPreferencesPage(bool checkLayout)
         {
             FlowLayoutPanel body;
-            using (var dialog=DetailPanel("偏好设置与授权",out body))
-            {
-                Paragraph(body,"澈知科技  " + BuildLabel).ForeColor=ToneBusy;
-                bool startup=false;
-                try { if (!isSelfTest) startup=LoginEnabled(); } catch (Exception) { }
-                var login=Option(body,"登录 Windows 后启动澈知",startup);
-                var auto=Option(body,"启动后使用已保存的账号自动连接",autoConnect);
-                var retry=Option(body,"网络探测失败后自动重试（最多两次）",reconnect);
-                var chart=Option(body,"显示最近 60 秒网速曲线",chartEnabled);
-                var latency=Option(body,"显示公网延迟（联网时每 5 秒探测 223.5.5.5）",publicPing);
-                Paragraph(body,"自动连接仍需通过软件授权。需要切换天翼服务时会等待你确认。关闭公网延迟后只测本地网关。");
+            var dialog=DetailPanel("偏好设置与授权",out body);
+            Paragraph(body,"澈知科技  " + BuildLabel).ForeColor=ToneBusy;
+            bool startup=false;
+            try { if (!isSelfTest) startup=LoginEnabled(); } catch (Exception) { }
+            var login=Option(body,"登录 Windows 后启动澈知",startup);
+            var auto=Option(body,"启动后使用已保存的账号自动连接",autoConnect);
+            var retry=Option(body,"网络探测失败后自动重试（最多两次）",reconnect);
+            var chart=Option(body,"显示最近 60 秒网速曲线",chartEnabled);
+            var latency=Option(body,"显示公网延迟（联网时每 5 秒探测 223.5.5.5）",publicPing);
+            Paragraph(body,"自动连接仍需通过软件授权。需要切换天翼服务时会等待你确认。关闭公网延迟后只测本地网关。");
 #if CHEZHI_LICENSED
-                string summary=isSelfTest ? null : licenseGate.DisplaySummary;
-                bool canManage=!isSelfTest && LicenseManagementContextValid() && !licenseManagementPending;
+            string summary=isSelfTest ? null : licenseGate.DisplaySummary;
+            bool canManage=!isSelfTest && LicenseManagementContextValid() && !licenseManagementPending;
 #else
-                string summary=null;
-                bool canManage=false;
+            string summary=null;
+            bool canManage=false;
 #endif
-                if (isSelfTest)
-                    summary="在线核验已通过。卡密实际有效期：永久有效。\r\n离线授权至 2026-12-19 12:18（剩余约 163 小时 36 分钟）";
-                if (summary!=null)
-                {
-                    Paragraph(body,summary);
-                    var change=PanelButton("更换卡密");
-                    change.Enabled=canManage;
-                    change.DialogResult=DialogResult.Retry;
-                    body.Controls.Add(change);
-                    var offline=PanelButton("核对离线授权有效期");
-                    offline.Enabled=change.Enabled;
-                    offline.DialogResult=DialogResult.Yes;
-                    body.Controls.Add(offline);
-                }
-                // Recalculate the scroll range after wrapped controls finish resizing.
-                body.Controls.Add(new Panel { Size=new Size(1,body.Padding.Bottom+10), Margin=Padding.Empty });
-                body.ClientSizeChanged += delegate {
-                    if (body.IsHandleCreated && !body.Disposing)
-                        body.BeginInvoke((MethodInvoker)delegate { if (!body.IsDisposed) body.PerformLayout(); });
-                };
-                var apply=PanelButton("保存设置");
-                apply.DialogResult=DialogResult.OK;
-                var footer=new FlowLayoutPanel { Dock=DockStyle.Bottom, AutoSize=true,
-                    AutoSizeMode=AutoSizeMode.GrowAndShrink, WrapContents=false, Padding=new Padding(20,4,12,6) };
-                footer.Controls.Add(apply);
-                dialog.Controls.Add(footer);
-                if (isSelfTest) { CheckSettingsLayout(dialog,body,apply); return; }
-                var result=dialog.ShowDialog(this);
+            if (isSelfTest)
+                summary="在线核验已通过。卡密实际有效期：永久有效。\r\n离线授权至 2026-12-19 12:18（剩余约 163 小时 36 分钟）";
+            if (summary!=null)
+            {
+                Paragraph(body,summary);
+                var change=PanelButton("更换卡密");
+                change.Enabled=canManage;
 #if CHEZHI_LICENSED
-                if (result==DialogResult.Yes) { CheckOfflineFromSettings(); return; }
-                if (result==DialogResult.Retry) { ReplaceFromSettings(); return; }
+                change.Click+=delegate { Navigate(Workspace.Home); ReplaceFromSettings(); };
 #endif
-                if (result!=DialogResult.OK || resourcesDisposed || isSelfTest) return;
+                body.Controls.Add(change);
+                var offline=PanelButton("核对离线授权有效期");
+                offline.Enabled=change.Enabled;
+#if CHEZHI_LICENSED
+                offline.Click+=delegate { Navigate(Workspace.Home); CheckOfflineFromSettings(); };
+#endif
+                body.Controls.Add(offline);
+            }
+            // Recalculate the scroll range after wrapped controls finish resizing.
+            body.Controls.Add(new Panel { Size=new Size(1,body.Padding.Bottom+10), Margin=Padding.Empty });
+            body.ClientSizeChanged += delegate {
+                if (body.IsHandleCreated && !body.Disposing)
+                    body.BeginInvoke((MethodInvoker)delegate { if (!body.IsDisposed) body.PerformLayout(); });
+            };
+            var apply=PanelButton("保存设置");
+            var cancel=PanelButton("取消");
+            cancel.Click+=delegate {Navigate(Workspace.Home);};
+            var footer=new FlowLayoutPanel { Dock=DockStyle.Bottom, AutoSize=true,
+                AutoSizeMode=AutoSizeMode.GrowAndShrink, WrapContents=false, Padding=new Padding(20,4,12,6) };
+            footer.FlowDirection=FlowDirection.RightToLeft;
+            footer.Controls.Add(apply); footer.Controls.Add(cancel);
+            dialog.Controls.Add(footer);
+            if (checkLayout) { using(dialog) CheckSettingsLayout(dialog,body,apply); return; }
+            apply.Click+=delegate {
+                if(resourcesDisposed || isSelfTest) return;
                 try
                 {
                     if (login.Checked!=startup) ChangeLogin(login.Checked);
@@ -6906,10 +7161,11 @@ internal static class Program
                     }
                     publicPing=latency.Checked; chartEnabled=chart.Checked; reconnect=retry.Checked; autoConnect=auto.Checked;
                     if (!reconnect && state.Auth==ConnectionStates.AuthState.RetryScheduled) BeginStop();
-                    ResetLinkMetrics(); RefreshAdaptiveLayout(); PlaceHome();
+                    ResetLinkMetrics(); Navigate(Workspace.Home);
                 }
                 catch (Exception) { MessageBox.Show(this,"部分设置未能保存，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
-            }
+            };
+            ShowDetail(dialog,5);
         }
 #if CHEZHI_LICENSED
         private async void CheckOfflineFromSettings() { await ManageOfflineLicenseAsync(2); }
@@ -6971,31 +7227,57 @@ internal static class Program
         private void ShowNetworkPanel()
         {
             FlowLayoutPanel body;
-            using (var dialog=DetailPanel("网络诊断与流量",out body))
+            var dialog=DetailPanel("网络诊断与流量",out body);
+            Paragraph(body,"本次连接    ↓ "+Bytes(downSession)+"    ↑ "+Bytes(upSession)+"\r\n今日累计    ↓ "+Bytes(downToday)+"    ↑ "+Bytes(upToday)).ForeColor=ToneBusy;
+            Paragraph(body,"按客户端运行期间默认网卡的收发量估算，包含其他应用。切换网卡、睡眠或跨日时可能少计。");
+            var statusLine=Paragraph(body,"");
+            var checks=Paragraph(body,"");
+            var test=PanelButton("重新检测");
+            var export=PanelButton("预览脱敏诊断");
+            body.Controls.Add(test); body.Controls.Add(export);
+            export.Click+=delegate { ExportDiagnostics(); };
+            test.Click+=async delegate {
+                test.Enabled=false;
+                checks.Text="正在检查默认网卡、网关、电脑 DNS 和移动热点…";
+                string result;
+                try { result=await Task.Run((Func<string>)CheckNetworkNow); }
+                catch (Exception) { result="未完成检测，请重试。"; }
+                if (dialog.IsDisposed || !dialog.Visible || resourcesDisposed) return;
+                statusLine.Text="当前状态    "+state.PillText+"    ·    "+
+                    (state.Network==ConnectionStates.NetworkState.InternetAvailable ? "核心已确认互联网可达" :
+                     state.Network==ConnectionStates.NetworkState.AuthenticationRequired ? "网络要求认证" : "暂无有效互联网探测结果");
+                checks.Text=result; test.Enabled=true;
+            };
+            dialog.Shown+=delegate { if (!isSelfTest) test.PerformClick(); };
+            ShowDetail(dialog,3);
+        }
+
+        private void ShowAboutPage()
+        {
+            FlowLayoutPanel body;
+            var page=DetailPanel("关于澈知",out body);
+            body.Controls.Add(new HeaderPanel { Dock=DockStyle.None,Width=70,Height=64,Large=false });
+            var title=Paragraph(body,"澈知科技");
+            title.Font=new Font("Microsoft YaHei UI",16,FontStyle.Bold);
+            Paragraph(body,"校园网客户端   "+BuildLabel+"   ·   "+SourceRevision);
+            var guide=PanelButton("使用说明与开源许可");
+            guide.Click+=delegate { ShowAbout(); };
+            body.Controls.Add(guide);
+#if CHEZHI_UPDATE_PREVIEW
+            foreach(ToolStripItem entry in trayMenu.Items)
             {
-                Paragraph(body,"本次连接    ↓ "+Bytes(downSession)+"    ↑ "+Bytes(upSession)+"\r\n今日累计    ↓ "+Bytes(downToday)+"    ↑ "+Bytes(upToday)).ForeColor=ToneBusy;
-                Paragraph(body,"按客户端运行期间默认网卡的收发量估算，包含其他应用。切换网卡、睡眠或跨日时可能少计。");
-                var statusLine=Paragraph(body,"");
-                var checks=Paragraph(body,"");
-                var test=PanelButton("重新检测");
-                var export=PanelButton("预览脱敏诊断");
-                body.Controls.Add(test); body.Controls.Add(export);
-                export.Click+=delegate { ExportDiagnostics(); };
-                test.Click+=async delegate {
-                    test.Enabled=false;
-                    checks.Text="正在检查默认网卡、网关、电脑 DNS 和移动热点…";
-                    string result;
-                    try { result=await Task.Run((Func<string>)CheckNetworkNow); }
-                    catch (Exception) { result="未完成检测，请重试。"; }
-                    if (dialog.IsDisposed || !dialog.Visible || resourcesDisposed) return;
-                    statusLine.Text="当前状态    "+state.PillText+"    ·    "+
-                        (state.Network==ConnectionStates.NetworkState.InternetAvailable ? "核心已确认互联网可达" :
-                         state.Network==ConnectionStates.NetworkState.AuthenticationRequired ? "网络要求认证" : "暂无有效互联网探测结果");
-                    checks.Text=result; test.Enabled=true;
-                };
-                dialog.Shown+=delegate { if (!isSelfTest) test.PerformClick(); };
-                dialog.ShowDialog(this);
+                if(entry.Text!="检查更新") continue;
+                var target=entry;
+                var update=PanelButton("检查更新");
+                update.Click+=delegate { target.PerformClick(); };
+                body.Controls.Add(update);
             }
+#endif
+            Paragraph(body,"关闭窗口会收起到系统托盘，认证仍会继续。");
+            var exit=PanelButton("退出程序");
+            exit.Click+=delegate { exitRequested=true; Close(); };
+            body.Controls.Add(exit);
+            ShowDetail(page,6);
         }
 
         private void ShowAbout()
