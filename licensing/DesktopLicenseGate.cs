@@ -1114,6 +1114,15 @@ internal sealed class DesktopLicenseGate : IDisposable
         }
     }
     public void Dispose(){closed=true;generation++;Reset();}
+    private static void StyleAction(Button button)
+    {
+        button.FlatStyle=FlatStyle.Flat;
+        button.FlatAppearance.BorderSize=0;
+        button.BackColor=Color.FromArgb(55,126,245);
+        button.ForeColor=Color.White;
+        button.Cursor=Cursors.Hand;
+    }
+
     private sealed class OfflineActivationDialog : Form
     {
         private readonly Button export=new Button(),import=new Button(),cancel=new Button();
@@ -1122,6 +1131,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         {
             SelectedAction=-1;Text="澈知科技 · 离线激活";StartPosition=FormStartPosition.CenterParent;
             AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Microsoft YaHei UI",10F);
+            BackColor=Color.FromArgb(247,248,255);ForeColor=Color.FromArgb(23,30,54);
             ClientSize=new Size(480,300);MinimumSize=new Size(430,280);
             MaximizeBox=false;MinimizeBox=false;
             var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(18),ColumnCount=1,RowCount=4};
@@ -1134,6 +1144,7 @@ internal sealed class DesktopLicenseGate : IDisposable
             export.Click+=delegate{SelectedAction=0;DialogResult=DialogResult.OK;Close();};
             import.Click+=delegate{SelectedAction=1;DialogResult=DialogResult.OK;Close();};
             panel.Controls.Add(export,0,1);panel.Controls.Add(import,0,2);panel.Controls.Add(cancel,0,3);
+            StyleAction(export); StyleAction(import);
             Controls.Add(panel);CancelButton=cancel;
         }
 #if CHEZHI_LICENSE_UI_TEST
@@ -1173,6 +1184,7 @@ internal sealed class DesktopLicenseGate : IDisposable
             Text="澈知科技 · 软件授权";
             StartPosition=FormStartPosition.CenterParent;
             AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Microsoft YaHei UI",10F);
+            BackColor=Color.FromArgb(247,248,255);ForeColor=Color.FromArgb(23,30,54);
             ClientSize=new Size(490,415);MinimumSize=new Size(450,395);
             MaximizeBox=false;MinimizeBox=false;
             var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=7};
@@ -1218,6 +1230,7 @@ internal sealed class DesktopLicenseGate : IDisposable
             offline.Text="离线激活（无需电脑预先联网）";offline.Dock=DockStyle.Top;offline.AutoSize=true;
             offline.Click+=delegate{DialogResult=DialogResult.Retry;Close();};
             if(!identityOnly)panel.Controls.Add(offline,0,6);
+            StyleAction(ok);
             Controls.Add(panel);AcceptButton=ok;CancelButton=cancel;
         }
     }

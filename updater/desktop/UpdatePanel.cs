@@ -53,8 +53,11 @@ internal sealed class UpdatePanel : Form
     {
         this.onOffer = onOffer;
         Text = "软件更新";
-        ClientSize = new Size(480, 300);
-        MinimumSize = new Size(410, 270);
+        BackColor = Color.FromArgb(247,248,255);
+        ForeColor = Color.FromArgb(23,30,54);
+        Font = new Font("Microsoft YaHei UI",9F);
+        ClientSize = new Size(550, 350);
+        MinimumSize = new Size(480, 300);
         StartPosition = FormStartPosition.CenterParent;
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), RowCount = 4, ColumnCount = 1 };
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
@@ -88,6 +91,14 @@ internal sealed class UpdatePanel : Form
             if (preparingInstall && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
         };
 #endif
+        foreach (Button action in actions.Controls)
+        {
+            action.FlatStyle = FlatStyle.Flat;
+            action.FlatAppearance.BorderSize = 0;
+            action.BackColor = action == cancel ? Color.White : Color.FromArgb(55,126,245);
+            action.ForeColor = action == cancel ? ForeColor : Color.White;
+            action.Cursor = Cursors.Hand;
+        }
         layout.Controls.Add(actions, 0, 3);
         Controls.Add(layout);
         check.Click += async delegate { await Perform(false); };
