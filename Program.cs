@@ -2253,15 +2253,16 @@ internal static class Program
             var accountHelp=SupportArea();
             var hotspotHelp=SupportArea();
             var security=new PageGroup(accountHelp,"",Violet);
-            security.Add("\uE72E","本机保存","仅当前 Windows 用户可读取加密记录。取消勾选不会删除已有记录。",
+            var storeAccount=PageButton("保存账号",SaveAccountClicked,true);
+            save.EnabledChanged+=delegate { storeAccount.Enabled=save.Enabled; };
+            security.Add("\uE74E","保存登录信息","使用当前 Windows 用户加密保存。仅本次使用可跳过。",storeAccount);
+            security.Add("\uE72E","清除本机记录","取消勾选不会清除记录。清除后不影响当前连接。",
                 PageButton("清除记录",ForgetCredentials));
             var sharing=new PageGroup(hotspotHelp,"",ToneBusy,true);
-            hotspotReading=sharing.Add("\uE88A","Windows 移动热点",hotspotSummary,PageButton("网络诊断",ShowNetworkPanel));
+            hotspotReading=sharing.Add("\uE88A","Windows 移动热点",hotspotSummary);
             var recovery=new PageGroup(hotspotHelp,"",Teal);
-            recovery.Add("\uE701","开启热点前","电脑联网后再开启共享，请遵守校园网使用规则。",
-                PageButton("查看连接",delegate { Navigate(Workspace.Home); }));
-            recovery.Add("\uE72C","切回天翼","先关闭移动热点并停止认证，再选择上方的“恢复天翼”。",
-                PageButton("操作说明",ShowAbout));
+            recovery.Add("\uE701","开启热点前","电脑联网后再开启共享，请遵守校园网使用规则。");
+            recovery.Add("\uE72C","切回天翼","先关闭移动热点并停止认证，再选择上方的“恢复天翼”。");
             recoverEntry=PageButton("核对操作",delegate {
                 RefreshOperationPermissions();
                 if(trayRecover!=null && trayRecover.Enabled) trayRecover.PerformClick();
@@ -2328,6 +2329,8 @@ internal static class Program
                         authLayout.RowStyles[0].Height = authTitleHeight;
                         for (int i = 1; i <= 3; i++) authLayout.RowStyles[i].Height = fieldHeight;
                         authLayout.RowStyles[4].Height = rememberHeight;
+                        actionGrid.Visible=workspace==Workspace.All;
+                        if(workspace!=Workspace.All) actionHeight=0;
                         authLayout.RowStyles[5].Height = actionHeight;
                         layout.RowStyles[2].Height = authTitleHeight + fieldHeight * 3 + rememberHeight + actionHeight + authLayout.Padding.Vertical + authCard.Padding.Vertical + authCard.Margin.Vertical + px(4);
 
@@ -2367,7 +2370,7 @@ internal static class Program
                             bool showAccount=all || workspace==Workspace.Account;
                             bool showTools=all || workspace==Workspace.Hotspot;
                             headingTitle.Text=all ? "全部操作" : showAccount ? "校园网账号" : "移动热点";
-                            headingSub.Text=all ? "校园网认证 · 移动热点共享" : showAccount ? "登录校园网使用的账号" : "Windows 网络共享";
+                            headingSub.Text=all ? "校园网认证 · 移动热点共享" : showAccount ? "连接前填写账号和密码" : "Windows 网络共享";
                             authCard.Visible=showAccount; toolCard.Visible=showTools;
                             dashboard.Visible=all; footer.Visible=all;
                             accountHelp.Visible=workspace==Workspace.Account;
@@ -2494,11 +2497,7 @@ internal static class Program
             // 锁屏即自动遮罩密码（A19/6.2：失焦/锁屏后的密码暴露面收敛）
             SystemEvents.SessionSwitch += OnSessionSwitch;
             AcceptButton = connect; // 回车=立即连接（连接中自动失效，因按钮禁用）
-            save.Click += async delegate {
-                save.Enabled = false;
-                try { await SaveCredentialsAsync(true); }
-                finally { if (!resourcesDisposed) save.Enabled = true; }
-            };
+            save.Click += delegate { SaveAccountClicked(); };
             reveal.Click += delegate {
                 password.UseSystemPasswordChar = !password.UseSystemPasswordChar;
                 reveal.Text = password.UseSystemPasswordChar ? "显示" : "隐藏";
@@ -3131,7 +3130,7 @@ internal static class Program
         private Workspace workspace;
         private readonly Panel home = new Panel { Dock=DockStyle.Fill, AutoScroll=true, BackColor=FormBgColor };
         private readonly Panel detail=new Panel {Dock=DockStyle.Fill,Visible=false,BackColor=FormBgColor};
-        private readonly Panel rail = new Panel { Dock=DockStyle.Left, AutoScroll=true, BackColor=Color.FromArgb(218,224,255) };
+        private readonly Panel rail = new Panel { Dock=DockStyle.Left, AutoScroll=false, BackColor=Color.FromArgb(218,224,255) };
         private readonly ModernButton mainAction = new ModernButton { CornerRadius=18 };
         private readonly HeaderPanel networkBadge=new HeaderPanel {Dock=DockStyle.None, Large=true};
         private readonly Label connectionTitle = HomeLabel("",17,true);
@@ -3189,11 +3188,11 @@ internal static class Program
         private readonly Label daily = HomeLabel("今日流量　—",10,false);
         private readonly Label pageTitle = HomeLabel("网络连接",18,true);
         private readonly Label chartTitle = HomeLabel("实时网速",10,true);
-        private readonly ModernButton preferencesLink=new ModernButton { Text="偏好设置  ›", LinkStyle=true };
         private readonly Label chartPeriod = HomeLabel("最近 60 秒",9,false);
         private readonly Label[] railSections={
             HomeLabel("校园网络",9,false),HomeLabel("工具与授权",9,false),HomeLabel("应用",9,false)
         };
+        private readonly Panel railFooter=new Panel {Dock=DockStyle.Bottom};
         private readonly Label railState=HomeLabel("未连接",10,true);
         private readonly Label railVersion=HomeLabel("",9,false);
         private readonly Label railIndicator=HomeLabel("●",12,true);
@@ -3255,7 +3254,8 @@ internal static class Program
             var logo=new HeaderPanel {Dock=DockStyle.None};
             rail.Controls.AddRange(new Control[]{logo,brand});
             rail.Controls.AddRange(railSections);
-            rail.Controls.AddRange(new Control[]{railRule,railIndicator,railState,railVersion});
+            rail.Controls.Add(railFooter);
+            railFooter.Controls.AddRange(new Control[]{railRule,railIndicator,railState,railVersion});
             railIndicator.TextAlign=ContentAlignment.MiddleCenter;
             railVersion.Text="版本  "+BuildLabel.Split(' ')[0];
             string[] names={"网络连接","校园网账号","移动热点","网络诊断","软件授权","偏好设置","关于澈知"};
@@ -3282,8 +3282,6 @@ internal static class Program
             connectionCard=new ModernCard {BackColor=Color.FromArgb(237,244,255)};
             speedCard=new ModernCard {BackColor=Color.White};
             var wifi=networkBadge;
-            preferencesLink.Click+=delegate { ShowPreferences(); };
-            home.Controls.Add(preferencesLink);
             var flowRule=new Panel {BackColor=Color.FromArgb(232,235,245)};
             speedCard.Controls.Add(flowRule);
             var duration=HomeLabel("◷  在线时长",9,false);
@@ -3292,8 +3290,6 @@ internal static class Program
             var splitTwo=new Panel {BackColor=splitOne.BackColor};
             connectionCard.Controls.AddRange(new Control[]{splitOne,splitTwo});
             var rule=new Panel {BackColor=Color.FromArgb(215,227,247)};
-            var diagnosis=new ModernButton {Text="网络诊断  ›", CornerRadius=12, LinkStyle=true};
-            diagnosis.Click+=delegate { ShowNetworkPanel(); };
             mainAction.Click+=delegate {
                 if(stop.Enabled) { StopClicked(stop,EventArgs.Empty); return; }
                 if(!connect.Enabled) return;
@@ -3311,7 +3307,7 @@ internal static class Program
             home.Controls.AddRange(new Control[]{pageTitle,connectionCard,speedCard});
             connectionCard.Controls.AddRange(new Control[]{wifi,connectionTitle,connectionDetail,mainAction,rule,
                 duration,sessionTime,latencyTitle,latency,hotspotTitle,hotspotValue});
-            speedCard.Controls.AddRange(new Control[]{chartTitle,chartPeriod,received,sent,daily,diagnosis});
+            speedCard.Controls.AddRange(new Control[]{chartTitle,chartPeriod,received,sent,daily});
             chartPeriod.TextAlign=ContentAlignment.MiddleRight;
             received.ForeColor=ToneBusy; sent.ForeColor=Color.FromArgb(135,75,240);
             foreach(Control c in new Control[]{connect,stop})
@@ -3327,7 +3323,7 @@ internal static class Program
             };
             downloadRate.TextChanged+=delegate { received.Text=downloadRate.Text.Split('\n').Last(); };
             uploadRate.TextChanged+=delegate { sent.Text=uploadRate.Text.Split('\n').Last(); };
-            arrangeCards=delegate(Graphics graphics,Func<int,int> px,int w) {
+            arrangeCards=delegate(Graphics graphics,Func<int,int> px,int w,int header) {
                 bool compact=w<px(525) || home.ClientSize.Height<px(440);
                 int pad=px(compact ? 14 : 24), gap=px(compact ? 9 : 14), inner=w-2*pad;
                 int icon=px(compact ? 46 : 68), left=pad+icon+gap;
@@ -3377,16 +3373,17 @@ internal static class Program
                 received.SetBounds(pad,topBand,narrow ? inner : inner/2,narrow ? rates/2 : rates);
                 sent.SetBounds(narrow ? pad : pad+inner/2,topBand+(narrow ? rates/2 : 0),narrow ? inner : inner/2,narrow ? rates/2 : rates);
                 rates+=topBand-px(10);
-                int footer=Math.Max(px(44),MeasureWrapped(graphics,daily.Text,daily.Font,Math.Max(1,inner-px(106)))+px(8));
-                int reserved=px(69)+px(14)+connectionCard.Height+rates+gap*3+footer+px(29);
-                int chart=chartEnabled ? Math.Max(px(80),home.ClientSize.Height-reserved) : 0;
+                int footer=Math.Max(px(32),MeasureWrapped(graphics,daily.Text,daily.Font,inner)+px(6));
+                // Share the same bottom inset as the sidebar and the detail pages.
+                int insetBottom=px(8);
+                int reserved=header+px(14)+connectionCard.Height+rates+gap*2+footer+px(6)+insetBottom;
+                int chart=chartEnabled ? Math.Max(px(56),home.ClientSize.Height-reserved) : 0;
                 graph.Visible=chartEnabled;
                 graph.SetBounds(pad,rates+gap,inner,chart);
                 int bottom=rates+chart+gap*2;
                 flowRule.SetBounds(pad,bottom-gap/2,inner,1);
-                daily.SetBounds(pad,bottom,inner-px(106),footer);
-                diagnosis.SetBounds(w-pad-px(98),bottom+(footer-px(40))/2,px(98),px(40));
-                speedCard.Size=new Size(w,bottom+footer+gap);
+                daily.SetBounds(pad,bottom,inner,footer);
+                speedCard.Size=new Size(w,bottom+footer+px(6));
 
             };
             Resize+=delegate { LayoutRail(); };
@@ -3395,7 +3392,16 @@ internal static class Program
             LayoutRail(); Navigate(Workspace.Home); UpdateConnectionPill();
         }
 
+        private bool arrangingRail;
         private void LayoutRail()
+        {
+            if(arrangingRail || resourcesDisposed || WindowState==FormWindowState.Minimized) return;
+            arrangingRail=true;
+            try { ArrangeNavigation(); }
+            finally { arrangingRail=false; }
+        }
+
+        private void ArrangeNavigation()
         {
             if(rail.IsDisposed || navigation[0]==null) return;
             using(var g=CreateGraphics())
@@ -3406,7 +3412,7 @@ internal static class Program
                 bool footer=!horizontal && !compact && ClientSize.Height>=px(476);
                 bool groups=footer && ClientSize.Height>=px(554);
                 foreach(var label in railSections) label.Visible=groups;
-                railIndicator.Visible=railState.Visible=railVersion.Visible=railRule.Visible=footer;
+                railFooter.Visible=footer;
                 rail.Dock=horizontal ? DockStyle.Top : DockStyle.Left;
                 if(horizontal)
                 {
@@ -3423,19 +3429,20 @@ internal static class Program
                 }
                 rail.Controls[0].Visible=true;
                 rail.Width=px(compact ? 64 : 192);
-                int h=rail.ClientSize.Height;
+                int h=ClientSize.Height;
                 int width=rail.ClientSize.Width;
                 int top=h<px(520) ? px(66) : px(82);
-                int bottom=h-(footer ? px(75) : px(12));
+                railFooter.Height=px(55);
+                int bottom=h-(footer ? railFooter.Height : px(10));
                 rail.Controls[0].SetBounds(px(compact ? 11 : 22),(top-px(46))/2,px(48),px(48));
                 rail.Controls[1].Visible=!compact;
                 rail.Controls[1].SetBounds(px(77),(top-px(46))/2,px(110),px(48));
                 if(footer)
                 {
-                    railRule.SetBounds(px(16),bottom,width-px(32),1);
-                    railIndicator.SetBounds(px(15),bottom+px(12),px(24),px(24));
-                    railState.SetBounds(px(42),bottom+px(12),width-px(46),px(24));
-                    railVersion.SetBounds(px(42),bottom+px(36),width-px(46),px(23));
+                    railRule.SetBounds(px(16),0,width-px(32),1);
+                    railIndicator.SetBounds(px(15),px(5),px(24),px(24));
+                    railState.SetBounds(px(42),px(5),width-px(46),px(24));
+                    railVersion.SetBounds(px(42),railFooter.Height-px(25),width-px(46),px(21));
                 }
                 // Distribute spare height across groups, keeping the last item
                 // immediately above the status strip even on a maximized screen.
@@ -3465,7 +3472,7 @@ internal static class Program
                 }
             }
         }
-        private Action<Graphics,Func<int,int>,int> arrangeCards;
+        private Action<Graphics,Func<int,int>,int,int> arrangeCards;
         private bool pageLayoutPending;
         private void QueuePageLayout()
         {
@@ -3492,12 +3499,11 @@ internal static class Program
                     int pad=px(small ? 12 : 22), width=Math.Max(150,home.ClientSize.Width-pad*2);
                     int header=px(small ? 51 : 69);
                     Point origin=home.AutoScrollPosition;
-                    pageTitle.SetBounds(origin.X+pad,origin.Y+(header-px(42))/2,width-px(94),px(42));
-                    preferencesLink.SetBounds(origin.X+pad+width-px(94),origin.Y+(header-px(36))/2,px(94),px(36));
-                    arrangeCards(g,px,width);
+                    pageTitle.SetBounds(origin.X+pad,origin.Y+(header-px(42))/2,width,px(42));
+                    arrangeCards(g,px,width,header);
                     connectionCard.Location=new Point(origin.X+pad,origin.Y+header);
                     speedCard.Location=new Point(origin.X+pad,connectionCard.Bottom+px(14));
-                    home.AutoScrollMinSize=new Size(0,speedCard.Bottom-origin.Y+pad/2);
+                    home.AutoScrollMinSize=new Size(0,speedCard.Bottom-origin.Y+px(8));
                 }
             }
             finally { placingHome=false; }
@@ -3528,7 +3534,7 @@ internal static class Program
             {
                 graph.Dock=DockStyle.Fill; graphHost.Controls.Add(graph,0,1);
             }
-            AcceptButton=overview ? null : page==Workspace.Hotspot ? null : connect;
+            AcceptButton=page==Workspace.All ? connect : null;
             for(int i=0;i<navigation.Length;i++)
             {
                 navigation[i].Selected=i==(int)page && page!=Workspace.All;
@@ -3553,7 +3559,7 @@ internal static class Program
                 float scale=g.DpiX/96f;
                 bool compact=detail.Width<550*scale || detail.Height<440*scale;
                 int pad=(int)Math.Ceiling((compact ? 10 : 20)*scale);
-                detail.Padding=new Padding(pad,0,pad,pad);
+                detail.Padding=new Padding(pad,0,pad,(int)Math.Ceiling(10*scale));
                 foreach(Control c in detail.Controls)
                     if(c is Label) c.Height=(int)Math.Ceiling((compact ? 47 : 62)*scale);
             }
@@ -3664,8 +3670,17 @@ internal static class Program
             if(FormBorderStyle!=FormBorderStyle.Sizable || !ControlBox || !MinimizeBox || !MaximizeBox ||
                 Region!=null || rail.Controls.OfType<Button>().Count()!=navigation.Length) return false;
             Console.WriteLine("WINDOW_NATIVE_CAPTION_PASS");
+            using(var g=statusPill.CreateGraphics())
+            {
+                var shortBadge=statusPill.BadgeBounds(g,"已认证");
+                var longBadge=statusPill.BadgeBounds(g,"等待天翼退出");
+                if(shortBadge.Width>=longBadge.Width || shortBadge.Right!=longBadge.Right ||
+                    !statusPill.ClientRectangle.Contains(longBadge)) return false;
+                Console.WriteLine("STATUS_BADGE_PASS short="+shortBadge.Width+" long="+longBadge.Width);
+            }
             if(navigation.Length!=7 || navigation[6].Text!="关于澈知") return false;
-            if(railVersion.Visible && (navigation[6].Bottom>railRule.Top || railVersion.Bottom>rail.ClientSize.Height)) return false;
+            if(railVersion.Visible && (navigation[6].Bottom>railFooter.Top || railFooter.Bottom!=rail.ClientSize.Height ||
+                railVersion.Bottom>railFooter.Height || railFooter.Height-railVersion.Bottom>railVersion.Font.Height/2)) return false;
             foreach(int section in new[]{3,4,5,6})
             {
                 navigation[section].PerformClick();
@@ -3678,7 +3693,8 @@ internal static class Program
                 Navigate(page); Application.DoEvents();
                 if(page==Workspace.Home && (!mainAction.Visible || graph.Parent!=speedCard ||
                     connectionCard.Bottom>speedCard.Top || mainAction.Enabled!=(stop.Enabled || connect.Enabled))) return false;
-                if(page==Workspace.Account && (!account.Visible || !password.Visible || prepare.Visible)) return false;
+                if(page==Workspace.Account && (!account.Visible || !password.Visible || prepare.Visible ||
+                    connect.Visible || stop.Visible || save.Visible)) return false;
                 if(page==Workspace.Hotspot && (!hotspot.Visible || !restore.Visible || account.Visible)) return false;
             }
             Size original = Size;
@@ -4815,6 +4831,14 @@ internal static class Program
             return false;
         }
 
+        private async void SaveAccountClicked()
+        {
+            if(!save.Enabled || resourcesDisposed) return;
+            save.Enabled=false;
+            try { await SaveCredentialsAsync(true); }
+            finally { if(!resourcesDisposed) save.Enabled=true; }
+        }
+
         private async void ForgetCredentials()
         {
             if (credentials == null) { SetStatus("无法访问已保存的账号。", ToneWarn); return; }
@@ -4878,7 +4902,6 @@ internal static class Program
 
         private sealed class ModernButton : Button
         {
-            internal bool LinkStyle;
             private bool isHovered;
             private bool isPressed;
             private int cornerRadius = 6;
@@ -4955,12 +4978,6 @@ internal static class Program
                     }
                 }
 
-                if(LinkStyle && Enabled)
-                {
-                    back=isHovered ? Color.AliceBlue : parentColor;
-                    text=Color.FromArgb(0,116,245);
-                    drawBorder=false;
-                }
                 using (var path = CreateRoundedPath(rect, cornerRadius))
                 {
                     using (var brush = new SolidBrush(back)) e.Graphics.FillPath(brush, path);
@@ -5186,6 +5203,7 @@ internal static class Program
             public void UpdateStatus(string pillText, Color pillColor)
             {
                 text = pillText;
+                AccessibleName=pillText;
                 color = pillColor;
                 Invalidate();
             }
@@ -5195,25 +5213,32 @@ internal static class Program
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 Color parentColor = Parent != null && Parent.BackColor != Color.Transparent ? Parent.BackColor : FormBgColor;
                 e.Graphics.Clear(parentColor);
-                var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-                using (var path = CreateRoundedPath(rect, Height / 2))
+                Rectangle capsule=BadgeBounds(e.Graphics,text);
+                if(capsule.Width<2 || capsule.Height<2) return;
+                using(var path=CreateRoundedPath(capsule,capsule.Height/2))
+                using(var fill=new SolidBrush(Color.FromArgb(24,color)))
+                using(var border=new Pen(Color.FromArgb(90,color)))
                 {
-                    Color bg = Color.FromArgb(24, color.R, color.G, color.B);
-                    using (var brush = new SolidBrush(bg)) e.Graphics.FillPath(brush, path);
-                    using (var pen = new Pen(Color.FromArgb(90, color.R, color.G, color.B), 1.2f)) e.Graphics.DrawPath(pen, path);
+                    e.Graphics.FillPath(fill,path);
+                    e.Graphics.DrawPath(border,path);
                 }
+                int dot=(int)Math.Ceiling(6*e.Graphics.DpiX/96f);
+                int gap=(int)Math.Ceiling(6*e.Graphics.DpiX/96f);
+                int inset=(int)Math.Ceiling(10*e.Graphics.DpiX/96f);
+                using(var brush=new SolidBrush(color))
+                    e.Graphics.FillEllipse(brush,capsule.Left+inset,capsule.Top+(capsule.Height-dot)/2,dot,dot);
+                var label=Rectangle.FromLTRB(capsule.Left+inset+dot+gap,capsule.Top,capsule.Right-inset,capsule.Bottom);
+                TextRenderer.DrawText(e.Graphics,text,Font,label,color,TextFormatFlags.HorizontalCenter |
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            }
 
-                int dotSize = Math.Max(4, (int)Math.Round(6 * e.Graphics.DpiY / 96F));
-                int dotX = Math.Max(8, (int)Math.Round(12 * e.Graphics.DpiX / 96F));
-                int dotY = (Height - dotSize) / 2;
-                using (var dotBrush = new SolidBrush(color))
-                {
-                    e.Graphics.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
-                }
-
-                int gap = Math.Max(4, (int)Math.Round(6 * e.Graphics.DpiX / 96F));
-                var textRect = new Rectangle(dotX + dotSize + gap, 0, Math.Max(1, Width - dotX - dotSize - gap * 2), Height);
-                TextRenderer.DrawText(e.Graphics, text, Font, textRect, color, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            internal Rectangle BadgeBounds(Graphics g,string caption)
+            {
+                Size measured=TextRenderer.MeasureText(g,caption,Font,new Size(32767,32767),
+                    TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix);
+                int width=Math.Min(Width-2,measured.Width+2*(int)Math.Ceiling(10*g.DpiX/96f)+2*(int)Math.Ceiling(6*g.DpiX/96f));
+                int height=Math.Min(Height-2,measured.Height+(int)Math.Ceiling(9*g.DpiY/96f));
+                return new Rectangle(Width-width-1,(Height-height)/2,width,height);
             }
         }
 
@@ -5561,7 +5586,7 @@ internal static class Program
                     {
                         Text = authorizationLocked ? "澈知科技 - 授权恢复" : "澈知科技 - 校园网连接";
                         SetStatus(authorizationLocked ? licenseGate.Message + (licenseGate.CanRecheckExistingCard || licenseGate.CanRetrySavedVerification ?
-                            " 可重新核验当前卡密，或在设置中更换卡密。" :
+                            " 可重新核验当前卡密，或在“软件授权”中更换卡密。" :
                             " 仅可激活软件、恢复天翼、停止或退出。") : licenseGate.Message,
                             authorizationLocked ? ToneWarn : ToneOk);
                     }
@@ -7310,7 +7335,7 @@ internal static class Program
         private void ShowPreferencesPage(bool checkLayout)
         {
             FlowLayoutPanel body;
-            var dialog=DetailPanel("偏好设置与授权",out body);
+            var dialog=DetailPanel("偏好设置",out body);
 
             bool startup=false;
             try { if (!isSelfTest) startup=LoginEnabled(); } catch (Exception) { }
@@ -7323,28 +7348,15 @@ internal static class Program
             var latency=Option(display,"\uE774","公网延迟","联网时每 5 秒探测 223.5.5.5，关闭后显示网关延迟。",publicPing);
 #if CHEZHI_LICENSED
             string summary=isSelfTest ? null : licenseGate.DisplaySummary;
-            bool canManage=!isSelfTest && LicenseManagementContextValid() && !licenseManagementPending;
 #else
             string summary=null;
-            bool canManage=false;
 #endif
             if (isSelfTest)
                 summary="在线核验已通过。卡密实际有效期：永久有效。\r\n离线授权至 2026-12-19 12:18（剩余约 163 小时 36 分钟）";
-            if (summary!=null)
+            if(!String.IsNullOrEmpty(summary))
             {
-                var licensing=new PageGroup(body,"软件授权",Teal);
-                var change=PanelButton("更换卡密");
-                change.Enabled=canManage;
-#if CHEZHI_LICENSED
-                change.Click+=delegate { Navigate(Workspace.Home); ReplaceFromSettings(); };
-#endif
-                licensing.Add("\uEA18","当前授权",summary,change);
-                var offline=PanelButton("核对离线授权有效期");
-                offline.Enabled=change.Enabled;
-#if CHEZHI_LICENSED
-                offline.Click+=delegate { Navigate(Workspace.Home); CheckOfflineFromSettings(); };
-#endif
-                licensing.Add("\uE753","离线授权","核对本机保存的授权文件。",offline);
+                var authorization=new PageGroup(body,"",Teal);
+                authorization.Add("\uEA18","自动连接所需授权",summary);
             }
             // Recalculate the scroll range after wrapped controls finish resizing.
             body.Controls.Add(new Panel { Size=new Size(1,body.Padding.Bottom+10), Margin=Padding.Empty });
@@ -7377,10 +7389,6 @@ internal static class Program
             };
             ShowDetail(dialog,5);
         }
-#if CHEZHI_LICENSED
-        private async void CheckOfflineFromSettings() { await ManageOfflineLicenseAsync(2); }
-        private async void ReplaceFromSettings() { await ManageLicenseAsync(false); }
-#endif
 
         private static string MonitorSummary()
         {
@@ -7486,10 +7494,8 @@ internal static class Program
             }
 #endif
             support.Add("\uE82D","使用指南与许可","了解首次连接、服务恢复和第三方组件许可。",PageButton("阅读说明",ShowAbout));
-            support.Add("\uE9D9","排查网络问题","检查网卡、DNS 和热点，预览脱敏诊断报告。",PageButton("网络诊断",ShowNetworkPanel));
             var app=new PageGroup(body,"",Teal);
-            app.Add("\uE7F4","收起主窗口","认证会在后台继续。双击系统托盘图标可重新打开。",PageButton("收起窗口",HideToTray));
-            app.Add("\uE7E8","退出澈知","停止当前认证，使用热点的设备也可能断网。",PageButton("退出程序",delegate { exitRequested=true; Close(); }));
+            app.Add("\uE7E8","退出澈知","退出会停止认证。只想收起窗口，请点击右上角的关闭按钮。",PageButton("退出程序",delegate { exitRequested=true; Close(); }));
             ShowDetail(page,6);
         }
 
