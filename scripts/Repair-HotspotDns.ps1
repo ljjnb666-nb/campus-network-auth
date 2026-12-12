@@ -161,6 +161,11 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($Monitor) {
         try {
             $outcome = Invoke-HotspotDnsCheck -AllowRepair -Automatic
+            # Record only the allowlisted decision and time. No SSID, device IDs or DNS addresses.
+            try {
+                Set-ItemProperty -LiteralPath $hotspotMonitorKey -Name LastOutcome -Value $outcome
+                Set-ItemProperty -LiteralPath $hotspotMonitorKey -Name LastCheckUtc -Value ([DateTime]::UtcNow.ToString('o'))
+            } catch { Write-Verbose 'Monitor status could not be persisted.' }
             if ($outcome -in @('recovered', 'hotspot-dns-still-unavailable')) {
                 $entry = if ($outcome -eq 'recovered') { 'Information' } else { 'Warning' }
                 Write-EventLog -LogName Application -Source CheZhiHotspotDns -EventId 110 -EntryType $entry -Message $outcome

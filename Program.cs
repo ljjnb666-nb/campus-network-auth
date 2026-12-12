@@ -24,7 +24,12 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("校园网认证客户端（含 Windows 移动热点设置入口）")]
 [assembly: AssemblyCompany("澈知科技")]
 [assembly: AssemblyVersion("1.2.0.0")]
+#if CHEZHI_UPDATE_PREVIEW
+[assembly: AssemblyFileVersion(UpdateBuildInfo.Version + ".0")]
+[assembly: AssemblyInformationalVersion(UpdateBuildInfo.Version)]
+#else
 [assembly: AssemblyFileVersion("1.2.0.0")]
+#endif
 
 internal static class Program
 {
@@ -52,6 +57,8 @@ internal static class Program
         if (args.Length == 2 && (args[0] == "--veloapp-install" || args[0] == "--veloapp-updated" ||
             args[0] == "--veloapp-obsolete" || args[0] == "--veloapp-uninstall"))
         {
+            if (args[0] == "--veloapp-uninstall")
+                try { MainWindow.ChangeLogin(false); } catch (Exception) { }
             Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
             return 2;
         }
@@ -1649,6 +1656,11 @@ internal static class Program
                 first.Show(); Application.DoEvents();
                 if (!first.CheckAdaptiveLayoutForTest()) return 1;
                 if (!first.CheckNetworkMetricsForTest()) return 1;
+                using (var recovery = new MainWindow(dir, true))
+                {
+                    recovery.Show(); Application.DoEvents();
+                    if (!recovery.CheckRecoveryProjection()) return 1;
+                }
                 if (!first.CheckHandoffCancellationForTest()) return 1;
                 if (!first.CheckOperationProjectionForTest()) return 1;
                 if (!first.CheckCredentialSaveOrderingForTest()) return 1;
@@ -1902,6 +1914,31 @@ internal static class Program
         private readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
         private ToolStripItem trayStop, trayRecover;
         private readonly CredentialStore credentials;
+        private readonly System.Threading.SemaphoreSlim credentialQueue = new System.Threading.SemaphoreSlim(1, 1);
+        private int autoSaveGeneration, credentialChanges, loadedAtChange;
+        private bool loadingCredentials;
+        private async Task RunCredentialWriteAsync(Action action)
+        {
+            await credentialQueue.WaitAsync();
+            try { await Task.Run(action); }
+            finally { credentialQueue.Release(); }
+        }
+        private async Task LoadAccountAsync()
+        {
+            if (credentials == null) return;
+            int snapshot = credentialChanges;
+            try
+            {
+                SavedCredential saved = isSelfTest ? credentials.Load() : await Task.Run(() => credentials.Load());
+                if (resourcesDisposed || exitRequested || snapshot != credentialChanges || saved == null) return;
+                account.Text = saved.Username; password.Text = saved.Password;
+                channel.SelectedIndex = saved.Channel - 1; loadedCredential = true;
+                remember.Checked = true;
+                loadedAtChange = credentialChanges;
+            }
+            catch (CredentialStoreBusyException) { credentialLoadError = "保存的账号正在被另一个操作使用，请稍后重新打开程序。"; }
+            catch { credentialLoadError = "读取已保存的账号失败，原记录未改动。请确认 Windows 用户。"; }
+        }
         private readonly ConnectionState state = new ConnectionState();
         private readonly bool isSelfTest;
 #if CHEZHI_LICENSED
@@ -1994,9 +2031,10 @@ internal static class Program
             licenseGate = new DesktopLicenseGate(licenseFixture.Value);
 #endif
             isSelfTest = selfTest;
+            ReadPreferences();
 #if CHEZHI_LICENSED
             authorizationLocked = !selfTest;
-            if (authorizationLocked) Opacity = 0;
+            // Keep the recovery shell visible during saved-card verification.
 #endif
             Text = "澈知科技 - 校园网连接";
             try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
@@ -2173,19 +2211,38 @@ internal static class Program
                 metricRow.Controls.Add(metric, metricRow.ColumnStyles.Count - 1, 0);
             }
             metricRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.Controls.Add(metricRow, 0, 8);
+            var dashboard = new TableLayoutPanel { Dock=DockStyle.Fill, RowCount=3, ColumnCount=1, Margin=Padding.Empty, BackColor=CardBgColor };
+            dashboard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            dashboard.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
+            dashboard.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
+            dashboard.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            downloadRate.ForeColor = ToneBusy; uploadRate.ForeColor = Color.FromArgb(5,132,103);
+            totals.Text = "在线 —    ·    今日 ↓ —   ↑ —    ·    热点待检查";
+            dashboard.Controls.Add(metricRow,0,0); dashboard.Controls.Add(graph,0,1); dashboard.Controls.Add(totals,0,2);
+            layout.Controls.Add(dashboard, 0, 8);
+            tips.SetToolTip(graph,"最近 60 秒 · 蓝色为下行，绿色为上行。切换网卡后重置。");
+            tips.SetToolTip(totals,"按默认网卡估算，包含其他应用流量。点击查看本次连接统计和网络诊断。");
             tips.SetToolTip(downloadRate, "当前默认网卡每秒接收的数据量");
             tips.SetToolTip(uploadRate, "当前默认网卡每秒发送的数据量");
             tips.SetToolTip(gatewayLatency, "到当前 IPv4 默认网关的往返时间。网关不回应时显示“—”。");
 
             // Footer
-            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, Padding = new Padding(4, 0, 4, 0), BackColor = FormBgColor };
+            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty, Padding = new Padding(4, 0, 4, 0), BackColor = FormBgColor };
             footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 85));
-            var about = new LinkLabel { Text = "使用说明与开源许可", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, LinkColor = Color.FromArgb(37, 99, 235), ActiveLinkColor = Color.FromArgb(29, 78, 216), LinkBehavior = LinkBehavior.HoverUnderline, BackColor = FormBgColor };
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 85));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 85));
+            var about = new LinkLabel { Text = "说明与许可", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, LinkColor = Color.FromArgb(37, 99, 235), ActiveLinkColor = Color.FromArgb(29, 78, 216), LinkBehavior = LinkBehavior.HoverUnderline, BackColor = FormBgColor };
             var exit = new LinkLabel { Text = "退出程序", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, LinkColor = Color.FromArgb(100, 116, 139), ActiveLinkColor = Color.FromArgb(220, 38, 38), LinkBehavior = LinkBehavior.HoverUnderline, BackColor = FormBgColor };
-            footer.Controls.Add(about, 0, 0); footer.Controls.Add(exit, 1, 0);
+            var settings = new LinkLabel { Text="设置",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,LinkColor=about.LinkColor, LinkBehavior=about.LinkBehavior };
+            var diagnose = new LinkLabel { Text="网络诊断",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,LinkColor=about.LinkColor, LinkBehavior=about.LinkBehavior };
+            settings.LinkClicked += delegate { ShowPreferences(); };
+            diagnose.LinkClicked += delegate { ShowNetworkPanel(); };
+            totals.Cursor=Cursors.Hand;
+            totals.Click += delegate { ShowNetworkPanel(); };
+            footer.Controls.Add(about, 0, 0); footer.Controls.Add(diagnose,1,0);
+            footer.Controls.Add(settings,2,0); footer.Controls.Add(exit, 3, 0);
             layout.Controls.Add(footer, 0, 10);
 
             root.Controls.Add(layout);
@@ -2267,12 +2324,18 @@ internal static class Program
                         dot.Size = new Size(px(18), px(18));
                         layout.RowStyles[6].Height = Math.Max(px(52), MeasureWrapped(g, status.Text, status.Font,
                             Math.Max(px(80), available - statusRow.Padding.Horizontal - px(36))) + px(18) + statusCard.Margin.Vertical);
-                        footer.ColumnStyles[1].Width = MeasureLine(g, exit.Text, exit.Font).Width + px(16);
-                        layout.RowStyles[8].Height = Math.Max(px(48), 2 * MeasureLine(g, "网关延迟", gatewayLatency.Font).Height + px(10));
+                        footer.ColumnStyles[1].Width = MeasureLine(g, diagnose.Text, diagnose.Font).Width + px(12);
+                        footer.ColumnStyles[2].Width = MeasureLine(g, settings.Text, settings.Font).Width + px(12);
+                        footer.ColumnStyles[3].Width = MeasureLine(g, exit.Text, exit.Font).Width + px(12);
+                        dashboard.RowStyles[0].Height = Math.Max(px(48), 2 * MeasureLine(g, "网关延迟", gatewayLatency.Font).Height + px(10));
+                        graph.Visible = chartEnabled;
+                        dashboard.RowStyles[1].Height = chartEnabled ? px(42) : 0;
+                        layout.RowStyles[8].Height = dashboard.RowStyles[0].Height + dashboard.RowStyles[1].Height +
+                            MeasureWrapped(g, "在线 100:59:59    ·    今日 ↓ 999.9 GB   ↑ 999.9 GB    ·    热点状态未知",totals.Font,available) + px(14);
                         layout.RowStyles[10].Height = Math.Max(px(30), Math.Max(
                             MeasureWrapped(g, about.Text, about.Font, Math.Max(1, available - footer.Padding.Horizontal -
-                                (int)footer.ColumnStyles[1].Width - about.Margin.Horizontal)),
-                            MeasureWrapped(g, exit.Text, exit.Font, Math.Max(1, (int)footer.ColumnStyles[1].Width - exit.Margin.Horizontal))) + px(12));
+                                (int)(footer.ColumnStyles[1].Width+footer.ColumnStyles[2].Width+footer.ColumnStyles[3].Width) - about.Margin.Horizontal)),
+                            MeasureWrapped(g, exit.Text, exit.Font, Math.Max(1, (int)footer.ColumnStyles[3].Width - exit.Margin.Horizontal))) + px(12));
                         for (int i = 1; i < 10; i += 2) layout.RowStyles[i].Height = px(12);
                         int total = 0;
                         foreach (RowStyle style in layout.RowStyles) total += (int)Math.Ceiling(style.Height);
@@ -2298,19 +2361,13 @@ internal static class Program
             try
             {
                 credentials = new CredentialStore(credentialDirectory ?? CredentialStore.DefaultDirectory());
-                SavedCredential saved = credentials.Load();
-                if (saved != null)
-                {
-                    account.Text = saved.Username; password.Text = saved.Password;
-                    channel.SelectedIndex = saved.Channel - 1; loadedCredential = true;
-                    remember.Checked = true; // 与本地已有记录保持一致
-                }
             }
-            catch (CredentialStoreBusyException)
-            {
-                credentialLoadError = "保存的账号正在被另一个操作使用，请稍后重新打开程序。";
-            }
-            catch { credentialLoadError = "读取已保存的账号失败，原有文件未改动。请确认与保存时使用同一个 Windows 用户。"; }
+            catch { credentialLoadError = "无法访问账号存储目录。"; }
+            if (isSelfTest) LoadAccountAsync().GetAwaiter().GetResult();
+            else loadingCredentials = true;
+            account.TextChanged += delegate { credentialChanges++; };
+            password.TextChanged += delegate { credentialChanges++; };
+            channel.SelectedIndexChanged += delegate { credentialChanges++; };
 
             tray.Icon = appIcon != null ? appIcon : SystemIcons.Application; // 复用同一个 Icon, 关闭时统一释放
             tray.Text = "澈知科技 - 校园网";
@@ -2385,13 +2442,24 @@ internal static class Program
             connect.Click += ConnectClicked;
             stop.Click += StopClicked;
             retryTimer.Tick += RetryTimerTick;
-            remember.CheckedChanged += delegate { if (!remember.Checked && activeTask != null) rememberRevoked = true; };
+            remember.CheckedChanged += delegate {
+                credentialChanges++;
+                if (!remember.Checked)
+                {
+                    System.Threading.Interlocked.Increment(ref autoSaveGeneration);
+                    if (activeTask != null) rememberRevoked = true;
+                }
+            };
             // 现有核心负责恢复会话，已确认的网络故障重试等到系统唤醒后继续。
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             // 锁屏即自动遮罩密码（A19/6.2：失焦/锁屏后的密码暴露面收敛）
             SystemEvents.SessionSwitch += OnSessionSwitch;
             AcceptButton = connect; // 回车=立即连接（连接中自动失效，因按钮禁用）
-            save.Click += delegate { SaveCredentials(true); };
+            save.Click += async delegate {
+                save.Enabled = false;
+                try { await SaveCredentialsAsync(true); }
+                finally { if (!resourcesDisposed) save.Enabled = true; }
+            };
             reveal.Click += delegate {
                 password.UseSystemPasswordChar = !password.UseSystemPasswordChar;
                 reveal.Text = password.UseSystemPasswordChar ? "显示" : "隐藏";
@@ -2407,6 +2475,14 @@ internal static class Program
             Shown += async delegate {
                 FitInitialWindow();
                 RefreshAdaptiveLayout();
+                if (!isSelfTest)
+                {
+                    SetStatus("正在读取本机账号…", ToneInfo);
+                    await LoadAccountAsync();
+                    if (resourcesDisposed || exitRequested) return;
+                    loadingCredentials = false;
+                    RefreshOperationPermissions();
+                }
                 // A11：WMI 检查（冷启动可达数秒）移出 UI 线程，先给即时提示
                 if (credentialLoadError != null) SetStatus(credentialLoadError, ToneWarn);
                 else if (loadedCredential) SetStatus("已载入保存的账号，正在检查天翼服务状态……", ToneOk);
@@ -2434,17 +2510,25 @@ internal static class Program
 #endif
                 if (pendingServiceChild != null) await PollTimedOutServiceAsync();
                 else if (!isSelfTest && !serviceBusy && !connectCheckPending && !retryTimer.Enabled && activeTask == null)
-                    await RunPreConnectCheckAsync(false, true);
+                {
+                    if (ForegroundMetrics || evidenceClock.ElapsedMilliseconds-lastIdleSample>=30000)
+                    {
+                        lastIdleSample=evidenceClock.ElapsedMilliseconds;
+                        await RunPreConnectCheckAsync(false,true);
+                    }
+                }
+                if (!isSelfTest && !ForegroundMetrics && !powerSuspended && !samplingLink &&
+                    evidenceClock.ElapsedMilliseconds-lastTrafficPoll >= 15000)
+                    await ReadBackgroundTraffic();
             };
             evidenceTimer.Start();
             if (!isSelfTest)
             {
                 metricsTimer.Interval = 1000;
                 metricsTimer.Tick += async delegate { await RefreshLinkMetricsAsync(); };
-                VisibleChanged += delegate {
-                    if (resourcesDisposed) return;
-                    if (Visible) metricsTimer.Start();
-                    else { metricsTimer.Stop(); ResetLinkMetrics(); }
+                VisibleChanged += delegate { SyncSampling(); };
+                Resize += delegate {
+                    if (ForegroundMetrics != metricsTimer.Enabled) SyncSampling();
                 };
             }
             timer.Interval = 1000;
@@ -2477,7 +2561,7 @@ internal static class Program
                     UnsubscribeNetworkChanges();
                     timer.Stop(); animTimer.Stop(); retryTimer.Stop(); evidenceTimer.Stop();
                     timer.Dispose(); animTimer.Dispose(); retryTimer.Dispose(); evidenceTimer.Dispose();
-                    metricsTimer.Dispose();
+                    metricsTimer.Dispose(); SaveCounters();
                     password.Clear(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); tips.Dispose();
                     if (running != null) DisposeCoreProcess(running);
                     if (pendingServiceChild != null) pendingServiceChild.Dispose();
@@ -2498,48 +2582,221 @@ internal static class Program
             internal string Route;
             internal long Timestamp, Received, Sent;
             internal bool ProbedGateway;
-            internal long? LatencyMs;
+            internal long? LatencyMs, RemoteMs;
+            internal bool InSession;
+            internal NetworkInterface Adapter;
+            internal System.Net.IPAddress Gateway;
+            internal uint Index;
         }
 
         [System.Runtime.InteropServices.DllImport("iphlpapi.dll")]
         private static extern uint GetBestInterface(uint destination, out uint index);
 
-        private static LinkSample ReadDefaultLink(string previousRoute, bool probeGateway)
+        private const string PrefPath = @"Software\CheZhiTech\Campus\Desktop";
+        private bool publicPing, autoConnect, chartEnabled = true, reconnect = true;
+        private long lastIdleSample = -30000, lastHotspotSample = -15000;
+        private readonly ThroughputGraph graph = new ThroughputGraph();
+        private readonly Label totals = CreateMetricLabel("流量");
+        private readonly Stopwatch onlineClock = new Stopwatch();
+        private long downToday, upToday, downSession, upSession;
+        private DateTime trafficDay = DateTime.Today;
+        private long lastCounterSave;
+        private bool collectingSession;
+        private string hotspotSummary = "热点待检查";
+        private sealed class ThroughputGraph : Control
+        {
+            private readonly Queue<PointF> samples = new Queue<PointF>();
+            internal ThroughputGraph()
+            {
+                DoubleBuffered = true; Dock = DockStyle.Fill; Margin = new Padding(16, 0, 16, 0);
+                AccessibleName = "最近 60 秒的下载和上传速率";
+            }
+            internal void ResetGraph() { samples.Clear(); Invalidate(); }
+            internal void Push(double down, double up)
+            {
+                if (samples.Count == 60) samples.Dequeue();
+                samples.Enqueue(new PointF((float)down, (float)up)); Invalidate();
+            }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                var data = samples.ToArray();
+                if (Width < 5 || Height < 5 || data.Length < 2) return;
+                float peak = Math.Max(1, data.Max(x => Math.Max(x.X, x.Y)));
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var grid = new Pen(Color.FromArgb(226,232,240)))
+                    for (int n=1;n<=3;n++) e.Graphics.DrawLine(grid,0,n*Height/4,Width,n*Height/4);
+                for (int line=0;line<2;line++)
+                {
+                    var points = new PointF[data.Length];
+                    for (int i=0;i<data.Length;i++)
+                        points[i] = new PointF((60-data.Length+i)*(Width-1)/59f,
+                            Height-2-(Height-4)*(line==0 ? data[i].X : data[i].Y)/peak);
+                    using (var pen = new Pen(line==0 ? ToneBusy : Color.FromArgb(5,132,103), 2))
+                        e.Graphics.DrawLines(pen,points);
+                }
+            }
+        }
+
+        private bool ForegroundMetrics { get { return Visible && WindowState != FormWindowState.Minimized && !powerSuspended; } }
+        private void SyncSampling()
+        {
+            if (resourcesDisposed || isSelfTest) return;
+            metricsTimer.Stop();
+            if (!ForegroundMetrics) { ResetLinkMetrics(); animTimer.Stop(); return; }
+            metricsTimer.Start();
+            if (pulseRequested) animTimer.Start();
+            if (activeTask == null && !loadingCredentials) RefreshIdleOnShow();
+        }
+        private async void RefreshIdleOnShow()
+        {
+            if (!resourcesDisposed && !isSelfTest) await RunPreConnectCheckAsync(false,true);
+        }
+        private bool pulseRequested;
+        private static string Latency(long? ms)
+        {
+            return !ms.HasValue ? "—" : ms.Value == 0 ? "<1 ms" : ms.Value + " ms";
+        }
+        private static string Bytes(long value)
+        {
+            return FormatRate(0, value, 1).Replace("/s","");
+        }
+        private void StartCounting()
+        {
+            if (collectingSession) return;
+            collectingSession = true; downSession = upSession = 0;
+            if (trafficBaseline != null) trafficBaseline.InSession=false;
+            onlineClock.Restart();
+        }
+        private void EndCounting()
+        {
+            collectingSession = false; onlineClock.Reset();
+        }
+        private void RecordTraffic(LinkSample current)
+        {
+            DateTime today = DateTime.Today;
+            bool rollover = trafficDay != today;
+            if (rollover) { trafficDay = today; downToday = upToday = 0; }
+            var prev = trafficBaseline;
+            trafficBaseline = current;
+            if (prev == null || prev.Route != current.Route || current.Received < prev.Received || current.Sent < prev.Sent) return;
+            long down = current.Received-prev.Received, up = current.Sent-prev.Sent;
+            if (!rollover) { downToday += down; upToday += up; }
+            if (collectingSession && prev.InSession) { downSession += down; upSession += up; }
+            if (!isSelfTest && evidenceClock.ElapsedMilliseconds-lastCounterSave >= 60000) SaveCounters();
+        }
+        private LinkSample trafficBaseline;
+        private void SaveCounters()
+        {
+            if (isSelfTest) return;
+            lastCounterSave = evidenceClock.ElapsedMilliseconds;
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(PrefPath))
+                    key.SetValue("Daily", trafficDay.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture)+"|"+downToday+"|"+upToday);
+            }
+            catch (Exception) { ArchiveCoreEvent("traffic_save_failed"); }
+        }
+        private void ReadPreferences()
+        {
+            if (isSelfTest) return;
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(PrefPath))
+                {
+                    if (key==null) return;
+                    publicPing = Object.Equals(key.GetValue("PublicPing"),1);
+                    autoConnect = Object.Equals(key.GetValue("AutoConnect"),1);
+                    chartEnabled = !Object.Equals(key.GetValue("Chart"),0);
+                    reconnect = !Object.Equals(key.GetValue("Reconnect"),0);
+                    string[] saved = Convert.ToString(key.GetValue("Daily","")).Split('|');
+                    long down, up;
+                    if (saved.Length==3 && saved[0]==trafficDay.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture)
+                        && long.TryParse(saved[1],out down) && long.TryParse(saved[2],out up)
+                        && down>=0 && up>=0 && down<long.MaxValue/2 && up<long.MaxValue/2)
+                    { downToday=down; upToday=up; }
+                }
+            }
+            catch (Exception) { ArchiveCoreEvent("preferences_read_failed"); }
+        }
+
+        private static string ReadHotspot()
+        {
+            try
+            {
+                const string winrt = ", Windows, ContentType=WindowsRuntime";
+                Type network = Type.GetType("Windows.Networking.Connectivity.NetworkInformation" + winrt, true);
+                Type manager = Type.GetType("Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager" + winrt, true);
+                object profile = network.GetMethod("GetInternetConnectionProfile").Invoke(null, null);
+                if (profile==null) return "热点状态未知";
+                var create = manager.GetMethods().First(m=>m.Name=="CreateFromConnectionProfile" && m.GetParameters().Length==1);
+                object instance = create.Invoke(null,new[]{profile});
+                string mode = manager.GetProperty("TetheringOperationalState").GetValue(instance,null).ToString();
+                if (mode=="Off") return "热点已关闭";
+                if (mode=="On") return "热点 " + manager.GetProperty("ClientCount").GetValue(instance,null) + " 台";
+            }
+            catch (Exception) { }
+            return "热点状态未知";
+        }
+
+        private static long? ProbeAddress(System.Net.IPAddress address)
+        {
+            if (address==null) return null;
+            try
+            {
+                using (var ping = new Ping())
+                {
+                    PingReply reply = ping.Send(address,650);
+                    if (reply.Status==IPStatus.Success) return reply.RoundtripTime;
+                }
+            }
+            catch (PingException) { }
+            catch (System.Net.Sockets.SocketException) { }
+            catch (InvalidOperationException) { }
+            return null;
+        }
+
+        private static LinkSample ReadDefaultLink(LinkSample previous, bool probe, bool remote)
         {
             try
             {
                 uint index;
                 if (GetBestInterface(0, out index) != 0) return null;
+                if (!probe && previous!=null && previous.Index==index && previous.Adapter!=null)
+                    return ReadCounters(previous.Adapter,index,previous.Gateway);
                 foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
                 {
-                    if (adapter.OperationalStatus != OperationalStatus.Up || !adapter.Supports(NetworkInterfaceComponent.IPv4)) continue;
-                    IPInterfaceProperties properties = adapter.GetIPProperties();
-                    IPv4InterfaceProperties ipv4 = properties.GetIPv4Properties();
-                    if (ipv4 == null || ipv4.Index != index) continue;
-                    var gateway = properties.GatewayAddresses.Select(item => item.Address).FirstOrDefault(address =>
-                        address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
-                        !address.Equals(System.Net.IPAddress.Any));
-                    IPInterfaceStatistics counters = adapter.GetIPStatistics();
-                    var sample = new LinkSample { Route = adapter.Id + "|" + gateway, Timestamp = Stopwatch.GetTimestamp(),
-                        Received = counters.BytesReceived, Sent = counters.BytesSent };
-                    sample.ProbedGateway = probeGateway || sample.Route != previousRoute;
-                    if (sample.ProbedGateway && gateway != null)
+                    try
                     {
-                        try
+                        if (adapter.OperationalStatus!=OperationalStatus.Up || !adapter.Supports(NetworkInterfaceComponent.IPv4)) continue;
+                        var props = adapter.GetIPProperties();
+                        var ipv4 = props.GetIPv4Properties();
+                        if (ipv4==null || ipv4.Index!=index) continue;
+                        var gateway = props.GatewayAddresses.Select(x=>x.Address).FirstOrDefault(address =>
+                            address.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork &&
+                            !address.Equals(System.Net.IPAddress.Any));
+                        var sample = ReadCounters(adapter,index,gateway);
+                        sample.ProbedGateway = probe;
+                        if (probe)
                         {
-                            using (var ping = new Ping())
-                            {
-                                PingReply reply = ping.Send(gateway, 650);
-                                if (reply.Status == IPStatus.Success) sample.LatencyMs = reply.RoundtripTime;
-                            }
+                            sample.LatencyMs = ProbeAddress(gateway);
+                            if (remote) sample.RemoteMs = ProbeAddress(System.Net.IPAddress.Parse("223.5.5.5"));
                         }
-                        catch (PingException) { }
+                        return sample;
                     }
-                    return sample;
+                    catch (NetworkInformationException) { }
+                    catch (NotSupportedException) { }
+                    catch (InvalidOperationException) { }
                 }
             }
-            catch (NetworkInformationException) { }
+            catch (Exception) { }
             return null;
+        }
+        private static LinkSample ReadCounters(NetworkInterface adapter,uint index,System.Net.IPAddress gateway)
+        {
+            var counters = adapter.GetIPStatistics();
+            return new LinkSample { Route = adapter.Id+"|"+gateway, Timestamp=Stopwatch.GetTimestamp(),
+                Index=index, Adapter=adapter, Gateway=gateway, Received=counters.BytesReceived, Sent=counters.BytesSent };
         }
 
         private static string FormatRate(long before, long after, double seconds)
@@ -2552,6 +2809,37 @@ internal static class Program
             return rate.ToString(unit == 0 ? "0" : "0.0") + " " + units[unit];
         }
 
+        internal bool CheckRecoveryProjection()
+        {
+            using (var sender = Process.GetCurrentProcess())
+            {
+                running = sender;
+                try
+                {
+                    Action<string> send = token => { OnCoreStatus(sender, token); Application.DoEvents(); };
+                    send("auth_start"); send("auth_ok"); send("network_online");
+                    send("network_unknown"); send("network_online");
+                    if (state.Auth != ConnectionStates.AuthState.Authenticated || !status.Text.Contains("互联网可达"))
+                    { Console.WriteLine("RECOVERY_LOST_AUTH"); return false; }
+                    send("network_required"); send("network_online");
+                    if (state.Auth != ConnectionStates.AuthState.AuthenticatedBySession) return false;
+                    ExpireNetworkEvidence(lastNetworkEvidence + NetworkEvidenceTtlMs);
+                    if (state.Network != ConnectionStates.NetworkState.Unknown) return false;
+                    send("network_online");
+                    if (state.Network != ConnectionStates.NetworkState.InternetAvailable ||
+                        !status.Text.Contains("已连通") || status.Text.Contains("待确认")) return false;
+                    SetStatus("保存失败", ToneFail); send("network_online");
+                    if (status.Text != "保存失败") return false;
+                    long before = heartbeatCount; int count = coreEvents.Count;
+                    for (int i=0; i<220; i++) ArchiveCoreEvent("network_online");
+                    if (coreEvents.Count != count || heartbeatCount != before + 220 || !coreEvents[coreEvents.Count-1].Contains("×")) return false;
+                    Console.WriteLine("RECOVERY_PROJECTION_PASS");
+                    return true;
+                }
+                finally { running = null; }
+            }
+        }
+
         internal bool CheckNetworkMetricsForTest()
         {
             bool ok = FormatRate(1000, 3000, 2) == 1.0.ToString("0.0") + " KB/s" &&
@@ -2559,40 +2847,89 @@ internal static class Program
                 FormatRate(1000, 3000, 0) == "—" && FormatRate(1000, 3000, 6) == "—" &&
                 downloadRate.Text == "下行\r\n—" && uploadRate.Text == "上行\r\n—" &&
                 gatewayLatency.Text == "网关延迟\r\n—" && !metricsTimer.Enabled;
-            if (ok) Console.WriteLine("NETWORK_METRICS_PASS");
+            if (!ok || Latency(0)!="<1 ms" || Latency(null)!="—" || Latency(31)!="31 ms") return false;
+            StartCounting();
+            RecordTraffic(new LinkSample { Route="test", Received=100, Sent=200, InSession=true });
+            RecordTraffic(new LinkSample { Route="test", Received=350, Sent=280, InSession=true });
+            RecordTraffic(new LinkSample { Route="other", Received=30000, Sent=1230, InSession=true });
+            RecordTraffic(new LinkSample { Route="other", Received=0, Sent=0, InSession=true });
+            if (downToday!=250 || upToday!=80 || downSession!=250 || upSession!=80) return false;
+            trafficDay=DateTime.Today.AddDays(-1);
+            RecordTraffic(new LinkSample { Route="other", Received=30, Sent=14, InSession=true });
+            EndCounting();
+            if (downToday!=0 || upToday!=0 || downSession!=280 || upSession!=94) return false;
+            trafficBaseline=null;
+            Console.WriteLine("NETWORK_METRICS_PASS");
             return ok;
         }
 
         private void ResetLinkMetrics()
         {
             metricsGeneration++;
+            graph.ResetGraph();
             previousLinkSample = null;
             lastGatewayProbe = 0;
             downloadRate.Text = "下行\r\n—";
             uploadRate.Text = "上行\r\n—";
-            gatewayLatency.Text = "网关延迟\r\n—";
+            gatewayLatency.Text = (publicPing ? "公网延迟" : "网关延迟")+"\r\n—";
+            totals.Text = "在线 —    ·    今日 ↓ " + Bytes(downToday)+"   ↑ "+Bytes(upToday)+"    ·    热点待检查";
         }
 
+        private long lastTrafficPoll;
+        private async Task ReadBackgroundTraffic()
+        {
+            lastTrafficPoll=evidenceClock.ElapsedMilliseconds;
+            int generation=metricsGeneration;
+            samplingLink=true;
+            try
+            {
+                var current=await Task.Run(()=>ReadDefaultLink(null,false,false));
+                if (resourcesDisposed || powerSuspended || generation!=metricsGeneration || current==null) return;
+                current.InSession=collectingSession;
+                RecordTraffic(current);
+            }
+            finally { samplingLink=false; }
+        }
+        private bool readingHotspot;
+        private async void RefreshHotspotAsync()
+        {
+            if (readingHotspot || isSelfTest) return;
+            readingHotspot = true;
+            lastHotspotSample = evidenceClock.ElapsedMilliseconds;
+            try { hotspotSummary = await Task.Run((Func<string>)ReadHotspot); }
+            finally { readingHotspot = false; }
+        }
         private async Task RefreshLinkMetricsAsync()
         {
-            if (samplingLink || resourcesDisposed || !Visible || powerSuspended) return;
+            if (samplingLink || resourcesDisposed || !ForegroundMetrics) return;
             samplingLink = true;
             int generation = metricsGeneration;
             var previous = previousLinkSample;
-            bool probe = evidenceClock.ElapsedMilliseconds - lastGatewayProbe >= 5000;
+            bool probe = previous == null || evidenceClock.ElapsedMilliseconds - lastGatewayProbe >= 5000;
+            bool remote = publicPing && state.Network == ConnectionStates.NetworkState.InternetAvailable;
+            if (evidenceClock.ElapsedMilliseconds - lastHotspotSample >= 15000) RefreshHotspotAsync();
             try
             {
-                LinkSample current = await Task.Run(() => ReadDefaultLink(previous == null ? null : previous.Route, probe));
+                LinkSample current = await Task.Run(() => ReadDefaultLink(previous, probe, remote));
                 if (resourcesDisposed || generation != metricsGeneration || powerSuspended) return;
                 if (current == null) { ResetLinkMetrics(); return; }
+                current.InSession = collectingSession;
+                RecordTraffic(current);
                 bool sameRoute = previous != null && previous.Route == current.Route;
                 double seconds = sameRoute ? (current.Timestamp - previous.Timestamp) / (double)Stopwatch.Frequency : 0;
                 downloadRate.Text = "下行\r\n" + (sameRoute ? FormatRate(previous.Received, current.Received, seconds) : "—");
                 uploadRate.Text = "上行\r\n" + (sameRoute ? FormatRate(previous.Sent, current.Sent, seconds) : "—");
+                if (chartEnabled && seconds>0 && seconds<2 && previous.Received<=current.Received && previous.Sent<=current.Sent)
+                    graph.Push((current.Received-previous.Received)/seconds,(current.Sent-previous.Sent)/seconds);
+                else graph.ResetGraph();
+                TimeSpan elapsed = onlineClock.Elapsed;
+                string time = collectingSession ? ((int)elapsed.TotalHours).ToString("00")+elapsed.ToString(@"\:mm\:ss") : "—";
+                totals.Text = "在线 " + time + "    ·    今日 ↓ " + Bytes(downToday) + "   ↑ " + Bytes(upToday) + "    ·    " + hotspotSummary;
                 if (current.ProbedGateway)
                 {
                     lastGatewayProbe = evidenceClock.ElapsedMilliseconds;
-                    gatewayLatency.Text = "网关延迟\r\n" + (current.LatencyMs.HasValue ? current.LatencyMs.Value + " ms" : "—");
+                    gatewayLatency.Text = (publicPing ? "公网延迟" : "网关延迟") + "\r\n" + Latency(publicPing ? current.RemoteMs : current.LatencyMs);
+                    tips.SetToolTip(gatewayLatency, "默认网关 " + Latency(current.LatencyMs) + (publicPing ? "。公网测量目标为 223.5.5.5。" : "。可在设置中启用公网延迟。") + " 无响应显示 —。");
                 }
                 previousLinkSample = current;
             }
@@ -2683,7 +3020,7 @@ internal static class Program
         {
             if (IsDisposed) return;
 #if CHEZHI_LICENSED
-            if (licenseManagementPending && authorizationLocked && !exitRequested) return;
+            if (exitRequested) return;
 #endif
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
@@ -2781,7 +3118,7 @@ internal static class Program
             // Scroll only through the existing native WinForms scroll container.
             // No control is clicked and no real network or service action is executed.
             var targets = new List<Control> { account, password, reveal, channel, remember, connect, stop, save, prepare,
-                restore, hotspot, downloadRate, uploadRate, gatewayLatency };
+                restore, hotspot, downloadRate, uploadRate, gatewayLatency, totals };
             targets.AddRange(Descendants(mainLayout).Where(c => c is LinkLabel));
             scrollRoot.AutoScrollPosition = Point.Empty;
             foreach (Control target in targets)
@@ -2800,7 +3137,7 @@ internal static class Program
                 }
             }
             scrollRoot.AutoScrollPosition = Point.Empty;
-            return targets.Count == 16;
+            return targets.Count == 19;
         }
 
         internal async Task<bool> CheckUiStressForTestAsync()
@@ -2859,7 +3196,7 @@ internal static class Program
                     if (compact)
                     {
                         if (!await CheckScrollReachabilityForTestAsync(stage)) return false;
-                        scrollChecks += 13;
+                        scrollChecks += 19;
                     }
                     // Exercise actual drawing, not only geometry. The bitmap is owned
                     // by this iteration and disposed before sampling.
@@ -2884,7 +3221,7 @@ internal static class Program
                         }
                     }
                 }
-                if (final == null || scrollChecks != 715 || trayCycles != 22) return false;
+                if (final == null || scrollChecks != 1045 || trayCycles != 22) return false;
                 Console.WriteLine("UI_SCROLL_PASS checks=" + scrollChecks + " compact_cycles=55");
                 Console.WriteLine("UI_STRESS_PASS warmup=10 measured=100 tray_cycles=" + trayCycles +
                     " gdi_warm=" + warm[0] + " gdi_final=" + final[0] + " gdi_high=" + high[0] +
@@ -3058,6 +3395,10 @@ internal static class Program
                 SaveAfterAuth();
                 var saved = credentials.Load();
                 bool ok = saved != null && saved.Username == "new-user" && saved.Password == "new-password";
+                // The commit guard must preserve the previous encrypted record on revocation.
+                credentials.Save(new SavedCredential { Username="cancelled", Password="cancelled", Channel=1 }, () => false);
+                var preserved = credentials.Load();
+                ok = ok && preserved!=null && preserved.Username=="new-user" && preserved.Password=="new-password";
                 Console.WriteLine(ok ? "CREDENTIAL_ORDER_PASS" : "CREDENTIAL_ORDER_FAIL");
                 return ok;
             }
@@ -3786,6 +4127,13 @@ internal static class Program
 
         private bool SaveCredentials(bool announce)
         {
+            if (!isSelfTest) throw new InvalidOperationException();
+            Task<bool> op = SaveCredentialsAsync(announce);
+            return PumpTaskForTest(op, 5000) && op.Result;
+        }
+
+        private async Task<bool> SaveCredentialsAsync(bool announce)
+        {
             if (account.Text.Length == 0 || password.Text.Length == 0)
             {
                 SetStatus("请输入校园网账号和密码。", ToneWarn);
@@ -3800,8 +4148,12 @@ internal static class Program
             }
             try
             {
-                credentials.Save(new SavedCredential { Username = account.Text, Password = password.Text, Channel = channel.SelectedIndex + 1 });
-                if (activeTask != null) rememberRevoked = true; // explicit later save wins over old task
+                var value = new SavedCredential { Username = account.Text, Password = password.Text, Channel = channel.SelectedIndex + 1 };
+                credentialChanges++;
+                System.Threading.Interlocked.Increment(ref autoSaveGeneration);
+                if (activeTask != null) rememberRevoked = true;
+                await RunCredentialWriteAsync(() => credentials.Save(value));
+                if (resourcesDisposed) return true;
                 credentialLoadError = null; loadedCredential = true;
                 if (announce) SetStatus("已加密保存，仅当前 Windows 用户可读取。", ToneOk);
                 return true;
@@ -3816,13 +4168,20 @@ internal static class Program
             return false;
         }
 
-        private void ForgetCredentials()
+        private async void ForgetCredentials()
         {
             if (credentials == null) { SetStatus("无法访问已保存的账号。", ToneWarn); return; }
             if (MessageBox.Show(this, "确定删除已保存的账号和密码？（不影响当前连接）", "清除已保存账号", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             try
             {
-                credentials.Forget(); rememberRevoked = true; remember.Checked = false; account.Clear(); password.Clear();
+                rememberRevoked = true;
+                System.Threading.Interlocked.Increment(ref autoSaveGeneration);
+                int version = ++credentialChanges;
+                await RunCredentialWriteAsync(() => credentials.Forget());
+                if (resourcesDisposed) return;
+                loadedCredential = false;
+                if (credentialChanges != version) { SetStatus("已删除保存记录，保留当前输入。", ToneOk); return; }
+                remember.Checked = false; account.Clear(); password.Clear();
                 password.UseSystemPasswordChar = true; reveal.Text = "显示";
                 credentialLoadError = null; loadedCredential = false;
                 SetStatus("已删除保存的账号密码。", ToneOk);
@@ -4340,7 +4699,8 @@ internal static class Program
             status.Text = text;
             if (!dot.IsDisposed) dot.Set(tone);
             if (statusCard != null && !statusCard.IsDisposed) statusCard.SetTone(tone);
-            if (pulse) animTimer.Start();
+            pulseRequested = pulse;
+            if (pulse && ForegroundMetrics) animTimer.Start();
             else
             {
                 animTimer.Stop();
@@ -4480,14 +4840,16 @@ internal static class Program
 
         private async Task<bool> RunAuthorizationEntryAsync(bool checkSaved)
         {
-            if (resourcesDisposed || IsDisposed || Disposing || exitRequested || powerSuspended ||
+            if (resourcesDisposed || IsDisposed || Disposing || exitRequested || powerSuspended || loadingCredentials ||
                 serviceBusy || connectCheckPending || stopping || licenseManagementPending || licenseGate.Busy) return false;
             licenseManagementPending = true;
             authorizationLocked = true;
             retryTimer.Stop();
             if (running == null || Object.ReferenceEquals(running, completedProcess)) activeTask = null;
-            tray.Visible = false;
-            Hide();
+            tray.Visible = true;
+            if (!Visible && !isSelfTest) ShowFromTray();
+            Text = "澈知科技 - 正在核验授权";
+            SetStatus(checkSaved ? "正在核验已保存的卡密，请稍候。" : "请完成软件授权，或返回主窗口恢复天翼。", ToneBusy, true);
             RefreshOperationPermissions();
             bool authorized = false;
             try
@@ -4498,33 +4860,21 @@ internal static class Program
                     if (!authorized && licenseGate.CanRetrySavedVerification &&
                         !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     {
+                        SetStatus("正在重新核验当前卡密，暂缓申请离线授权。", ToneBusy, true);
                         licenseGate.DeferFailedAutomaticLease();
                         authorized = await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false);
                     }
                 }
-                if (!authorized && checkSaved && licenseGate.CanRecheckExistingCard)
+                if (!authorized && checkSaved && (licenseGate.CanRecheckExistingCard || licenseGate.CanRetrySavedVerification))
                 {
                     licenseGate.ArmSavedCardStartupRecovery();
                     return false;
                 }
                 if (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     authorized = await licenseGate.VerifyAsync(this, true, true);
-                if (!authorized && !isSelfTest && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
-                {
-                    // Explicitly choose retry or the recovery-only interface.
-                    // Only recovery operations remain available. Automatic
-                    // denial handling requests graceful logout before entry.
-                    while (!authorized && !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
-                    {
-                        var choice = MessageBox.Show(this, licenseGate.Message +
-                            "\n\n是：重新在线核验当前卡密。\n否：输入或更换卡密。\n取消：仅进入恢复天翼、停止认证和退出模式。",
-                            "软件授权未完成", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-                        if (choice == DialogResult.Cancel) break;
-                        bool replace = choice == DialogResult.No;
-                        bool requestLease = replace || !licenseGate.DeferFailedAutomaticLease();
-                        authorized = await licenseGate.VerifyAsync(this, replace, replace, requestLease);
-                    }
-                }
+                // A failed attempt returns to the recovery shell. Never loop a modal prompt.
+                if (!authorized && licenseGate.CanRecheckExistingCard)
+                    licenseGate.ArmSavedCardStartupRecovery();
                 return authorized && licenseGate.Allowed;
             }
             finally
@@ -4533,15 +4883,14 @@ internal static class Program
                 if (!resourcesDisposed && !IsDisposed && !Disposing)
                 {
                     authorizationLocked = !authorized || !licenseGate.Allowed;
-                    Opacity = 1;
+                    if (powerSuspended) authorizationLocked = true;
                     tray.Visible = true;
                     RefreshOperationPermissions();
                     if (!exitRequested)
                     {
                         Text = authorizationLocked ? "澈知科技 - 授权恢复" : "澈知科技 - 校园网连接";
-                        ShowFromTray();
-                        SetStatus(authorizationLocked ? licenseGate.Message + (licenseGate.CanRecheckExistingCard ?
-                            " 恢复互联网连接后，可沿用当前卡密重新核验。" :
+                        SetStatus(authorizationLocked ? licenseGate.Message + (licenseGate.CanRecheckExistingCard || licenseGate.CanRetrySavedVerification ?
+                            " 可重新核验当前卡密，或在设置中更换卡密。" :
                             " 仅可激活软件、恢复天翼、停止或退出。") : licenseGate.Message,
                             authorizationLocked ? ToneWarn : ToneOk);
                     }
@@ -4578,7 +4927,11 @@ internal static class Program
                 bool ok = forget ? await licenseGate.ForgetAsync() : await licenseGate.VerifyAsync(this, true, true);
                 if (!resourcesDisposed && !IsDisposed && !Disposing && !exitRequested &&
                     !powerSuspended && generation == taskGeneration)
+                {
+                    authorizationLocked = forget ? (ok || authorizationLocked) : !licenseGate.Allowed;
+                    Text = authorizationLocked ? "澈知科技 - 授权恢复" : "澈知科技 - 校园网连接";
                     SetStatus(licenseGate.Message, ok ? (forget ? ToneInfo : ToneOk) : ToneWarn);
+                }
             }
             finally
             {
@@ -4597,12 +4950,13 @@ internal static class Program
 #if CHEZHI_LICENSED
             if (authorizationLocked)
             {
-                connect.Text = licenseGate.CanRecheckExistingCard ? "重新核验授权" : "激活软件";
+                connect.Text = licenseManagementPending ? "核验中…" :
+                    (licenseGate.CanRecheckExistingCard || licenseGate.CanRetrySavedVerification ? "重新核验授权" : "激活软件");
                 connect.Enabled = !licenseManagementPending && !licenseGate.Busy && !exitRequested && !powerSuspended &&
                     !serviceBusy && !connectCheckPending && !stopping;
                 prepare.Enabled = false;
             }
-            else if (connect.Text == "激活软件" || connect.Text == "重新核验授权")
+            else if (connect.Text == "激活软件" || connect.Text == "核验中…" || connect.Text == "重新核验授权")
                 connect.Text = running != null && !Object.ReferenceEquals(running, completedProcess) ? "运行中…" : "立即连接";
             if (licenseManagementPending || licenseGate.Busy)
             {
@@ -4618,6 +4972,7 @@ internal static class Program
             if (trayLicenseReplace != null) trayLicenseReplace.Enabled = manage;
             if (trayLicenseForget != null) trayLicenseForget.Enabled = manage;
 #endif
+            if (loadingCredentials) connect.Enabled = prepare.Enabled = false;
             stop.Enabled = rights.Stop != ConnectionStates.StopIntent.None;
             switch (rights.Stop)
             {
@@ -4656,9 +5011,12 @@ internal static class Program
             if (!HandoffCancelled(generation, false) && !connectCheckPending && !serviceBusy && activeTask == null)
                 await PromptPendingServiceRecovery();
 #if CHEZHI_LICENSED
-            // Startup authorization is owned by Shown before the main
-            // interface is revealed. Do not duplicate that request here.
+            if (authorizationLocked || licenseManagementPending || !licenseGate.Allowed) return;
 #endif
+            if (autoConnect && loadedCredential && loadedAtChange == credentialChanges && remember.Checked && !isSelfTest &&
+                !HandoffCancelled(generation,false) && !connectCheckPending && !serviceBusy && activeTask==null &&
+                !userStopped && connect.Enabled && Visible)
+                await ConnectCommandAsync();
         }
         private bool CanShowIdleEnvironmentStatus()
         {
@@ -4755,9 +5113,18 @@ internal static class Program
             await ConnectCommandAsync();
         }
 
+        private readonly Stopwatch connectionClock = new Stopwatch();
+        private bool measureFirstOnline;
+        private void MarkStage(string phase)
+        {
+            if (connectionClock.IsRunning)
+                ArchiveCoreEvent("连接耗时 +" + connectionClock.ElapsedMilliseconds + " ms  " + phase);
+        }
+
         private async Task ConnectCommandAsync()
         {
 #if CHEZHI_LICENSED
+            if (loadingCredentials) return;
             if (authorizationLocked) { await RunAuthorizationEntryAsync(true); return; }
 #endif
             if (!CurrentPermissions().CanConnect) return;
@@ -4839,6 +5206,9 @@ internal static class Program
                 return;
             }
             bool automaticRetry = autoRetryCount > 0;
+            connectionClock.Restart();
+            measureFirstOnline = true;
+            MarkStage("开始");
             connectCheckPending = true;
             RefreshOperationPermissions();
             state.TrySetAuth(ConnectionStates.AuthState.Idle, "new preflight");
@@ -4860,18 +5230,23 @@ internal static class Program
                 }
 #endif
 #if CHEZHI_LICENSED
+                SetStatus("正在核验软件授权…", ToneBusy, true);
+                MarkStage("授权核验");
                 if (!await licenseGate.VerifyAsync(this, !automaticRetry) || HandoffCancelled(generation, true))
                 {
                     if (!HandoffCancelled(generation, true)) SetHandoff(ConnectionStates.HandoffState.Blocked, licenseGate.Message, ToneWarn);
                     return;
                 }
 #endif
+                MarkStage("环境检查");
+                SetStatus("正在检查天翼服务和残留进程…", ToneBusy, true);
                 var observation = await WaitForHandoffAsync(ConnectionStates.HandoffIntent.Connect, generation, true);
                 if (observation == null || HandoffCancelled(generation, true)) return;
                 var decision = observation.Decide(ConnectionStates.HandoffIntent.Connect);
                 if (decision == ConnectionStates.HandoffDecision.NeedStopService && !automaticRetry)
                 {
                     SetHandoff(ConnectionStates.HandoffState.PreparationRequired, HandoffMessage(decision), ToneWarn);
+                    MarkStage("请求切换服务");
                     if (!await RunServiceAction(true, true) || HandoffCancelled(generation, true)) return;
                     observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
                     if (HandoffCancelled(generation, true)) return;
@@ -4886,6 +5261,8 @@ internal static class Program
                 }
                 if (HandoffCancelled(generation, true)) return;
 #if CHEZHI_LICENSED
+                SetStatus("启动前正在复核授权和网络环境…", ToneBusy, true);
+                MarkStage("启动前复核");
                 // Handoff may have interrupted connectivity. Revalidate
                 // before launching; never treat a prior grant as offline permission.
                 if (!await licenseGate.VerifyAsync(this, false) || HandoffCancelled(generation, true))
@@ -4907,6 +5284,7 @@ internal static class Program
 #endif
                 // Keep preflight ownership until the synchronous launch has returned.
                 state.SetHandoff(ConnectionStates.HandoffState.None);
+                MarkStage("启动认证核心");
                 StartAuthProcess(isSelfTest && offlineLifecycleProbe ? "--ephemeral-probe" : "--ephemeral-auth");
                 ready = true;
             }
@@ -4938,7 +5316,7 @@ internal static class Program
             try
             {
                 if (running != null) { DisposeCoreProcess(running); running = null; }
-                completedProcess = null;
+                completedProcess = null; EndCounting(); heartbeat = null;
                 stopping = false; closingAfterStop = false; savedAfterAuth = false;
                 runSawProgress = false; authFailureSeen = false; runtimeFailureSeen = false; retryEligible = false;
                 offlineProbeReady = false; offlineProbeStopAccepted = false; lastCoreReadersDrained = false;
@@ -4985,7 +5363,7 @@ internal static class Program
         // Unknown failures, rejected credentials and arbitrary crashes require manual action.
         private void ScheduleAutoRetry()
         {
-            if (userStopped || exitRequested || stopping || activeTask == null ||
+            if (!reconnect || userStopped || exitRequested || stopping || activeTask == null ||
                 !retryEligible || authFailureSeen || autoRetryCount >= 2) { activeTask = null; return; }
             autoRetryCount++;
             if (powerSuspended)
@@ -5022,7 +5400,7 @@ internal static class Program
         {
             if (IsDisposed || Disposing || state.Network != ConnectionStates.NetworkState.InternetAvailable ||
                 NetworkEvidenceIsFresh(lastNetworkEvidence, now)) return;
-            InvalidateNetworkEvidence("网络探测证据已过期，当前可达性待确认。");
+            InvalidateNetworkEvidence("正在重新检测互联网连接，请稍候。");
         }
 
         private void InvalidateNetworkEvidence(string message)
@@ -5083,6 +5461,7 @@ internal static class Program
                     System.Threading.Interlocked.Exchange(ref networkChangeQueued, 0);
                     if (IsDisposed || Disposing || resourcesDisposed) return;
                     lastIdleObservation = null;
+                    ResetLinkMetrics(); trafficBaseline = null; lastHotspotSample = -15000;
 #if CHEZHI_LICENSED
                     licenseGate.Invalidate(recheckWhenIdle: true, networkChange: true);
 #endif
@@ -5120,6 +5499,7 @@ internal static class Program
             if (IsDisposed || Disposing || resourcesDisposed || powerSuspended == suspended) return;
             bool checkIdleEnvironment = false;
             powerSuspended = suspended;
+            trafficBaseline = null; SyncSampling();
 #if CHEZHI_LICENSED
             licenseGate.Invalidate(recheckWhenIdle: !suspended);
 #endif
@@ -5187,8 +5567,7 @@ internal static class Program
                 var sb = new StringBuilder();
                 sb.AppendLine("澈知科技诊断信息（脱敏，不含凭据）");
                 sb.AppendLine("生成时间(UTC): " + DateTime.UtcNow.ToString("o"));
-                Version v = Assembly.GetExecutingAssembly().GetName().Version;
-                sb.AppendLine("程序版本: " + (v == null ? "?" : v.ToString()));
+                sb.AppendLine("程序版本: " + BuildLabel);
                 sb.AppendLine("认证状态: " + state.Auth + "  核心进程: " + state.Core + "  网络: " + state.Network + "  服务: " + state.Service + "  切换: " + state.Handoff);
 #if CHEZHI_LICENSED
                 sb.AppendLine(licenseGate.DiagnosticSummary);
@@ -5212,6 +5591,13 @@ internal static class Program
                 sb.AppendLine("== 环境 ==");
                 sb.AppendLine("OS: " + Environment.OSVersion.VersionString);
                 using (var g = CreateGraphics()) { sb.AppendLine("DPI: " + g.DpiX); }
+                using (var preview = new Form { Text="诊断预览 · 仅保存到本机", StartPosition=FormStartPosition.CenterParent, Size=new Size(600,470) })
+                {
+                    var content = new TextBox { Multiline=true, ReadOnly=true, Dock=DockStyle.Fill, ScrollBars=ScrollBars.Vertical, Text=sb.ToString() };
+                    var confirm = new Button { Text="保存诊断文件", Dock=DockStyle.Bottom, Height=42, DialogResult=DialogResult.OK };
+                    preview.Controls.Add(content); preview.Controls.Add(confirm);
+                    if (preview.ShowDialog(this)!=DialogResult.OK) return;
+                }
                 File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
                 SetStatus("诊断信息已导出：" + file, ToneOk);
                 MessageBox.Show(this, "诊断信息已导出（不含账号密码）：\r\n" + file, "导出诊断", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -5222,7 +5608,7 @@ internal static class Program
         // 连接成功后的按需保存：未勾选"记住账号密码"时不写任何持久化凭据；
         // 保存失败只提示，不影响已经成功的连接。
         private bool savedAfterAuth;
-        private void SaveAfterAuth()
+        private async void SaveAfterAuth()
         {
             if (savedAfterAuth) return;
             savedAfterAuth = true;
@@ -5232,25 +5618,41 @@ internal static class Program
                 activeTask.Channel != channel.SelectedIndex + 1) return;
             try
             {
-                credentials.Save(new SavedCredential { Username = activeTask.Username, Password = activeTask.Password, Channel = activeTask.Channel });
+                var value = new SavedCredential { Username = activeTask.Username, Password = activeTask.Password, Channel = activeTask.Channel };
+                int version = System.Threading.Interlocked.Increment(ref autoSaveGeneration);
+                await RunCredentialWriteAsync(() => credentials.Save(value,
+                    () => System.Threading.Volatile.Read(ref autoSaveGeneration) == version));
+                if (resourcesDisposed || version != autoSaveGeneration) return;
                 credentialLoadError = null; loadedCredential = true;
             }
             catch (CredentialStoreBusyException)
             {
+                if (resourcesDisposed) return;
                 MessageBox.Show(this, "连接成功。另一个操作正在使用保存的账号，请稍后手动保存。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             catch
             {
+                if (resourcesDisposed) return;
                 MessageBox.Show(this, "连接成功，但账号密码未能加密保存（可能是本地记录损坏或目录不可写）。\r\n本次连接不受影响；如需保存请先用托盘菜单“清除已保存账号”。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
         // 归档核心结构化事件（含畸形行防御：截断到 512 字符、环形上限 200 条）
+        private string heartbeat, firstHeartbeat;
+        private long heartbeatCount;
         private void ArchiveCoreEvent(string line)
         {
             if (String.IsNullOrEmpty(line)) return;
             if (line.Length > 512) line = line.Substring(0, 512);
-            coreEvents.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + line);
+            string stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            if (line == heartbeat && coreEvents.Count != 0)
+            {
+                coreEvents[coreEvents.Count-1] = firstHeartbeat + " ~ " + stamp + " " + line + " ×" + (++heartbeatCount);
+                return;
+            }
+            heartbeat = line == "network_online" || line == "network_unknown" || line == "network_required" ? line : null;
+            firstHeartbeat = stamp; heartbeatCount = 1;
+            coreEvents.Add(stamp + " " + line);
             if (coreEvents.Count > 200) coreEvents.RemoveRange(0, coreEvents.Count - 200);
         }
 
@@ -5293,17 +5695,30 @@ internal static class Program
                 }
                 if (token == "network_online")
                 {
+                    StartCounting();
+                    if (measureFirstOnline) { MarkStage("首次可达"); measureFirstOnline = false; }
+                    bool recovered = state.Network != ConnectionStates.NetworkState.InternetAvailable;
                     lastNetworkEvidence = receivedAt;
                     state.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
                     UpdateConnectionPill();
-                    if (state.Auth == ConnectionStates.AuthState.Authenticated)
+                    if (recovered && state.Auth == ConnectionStates.AuthState.Authenticated)
                         SetStatus("认证成功，互联网可达。", ToneOk);
+                    else if (recovered && state.Auth == ConnectionStates.AuthState.AuthenticatedBySession)
+                        SetStatus("网络已连通，正在沿用已有会话。本次输入的账号尚未验证。", ToneOk);
                     else if (state.Auth == ConnectionStates.AuthState.WaitingForNetwork)
                         SetAuthState(ConnectionStates.AuthState.AuthenticatedBySession, "网络已连通；尚未验证本次输入的凭据。", ToneOk);
                     return;
                 }
                 if (token == "network_required" || token == "network_unknown")
                 {
+                    if (token == "network_unknown" && (state.Auth == ConnectionStates.AuthState.Authenticated ||
+                        state.Auth == ConnectionStates.AuthState.AuthenticatedBySession))
+                    {
+                        // An inconclusive probe does not revoke a successful authentication.
+                        InvalidateNetworkEvidence("暂时无法确认互联网连接，正在自动复查。");
+                        return;
+                    }
+                    if (token == "network_required") EndCounting();
                     state.SetNetwork(token == "network_required" ? ConnectionStates.NetworkState.AuthenticationRequired : ConnectionStates.NetworkState.Unknown);
                     if (state.Auth == ConnectionStates.AuthState.Authenticated || state.Auth == ConnectionStates.AuthState.AuthenticatedBySession)
                         SetAuthState(ConnectionStates.AuthState.WaitingForNetwork, "网络状态变化，等待重新确认。", ToneWarn, true);
@@ -5329,7 +5744,8 @@ internal static class Program
                         state.Auth != ConnectionStates.AuthState.Reauthenticating) return; // duplicate auth_ok cannot invalidate newer network evidence
                     connect.Text = "运行中…"; runSawProgress = true;
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown); // authentication is not a reachability probe
-                    SetAuthState(ConnectionStates.AuthState.Authenticated, "认证成功，互联网可达性待确认。", ToneOk);
+                    SetAuthState(ConnectionStates.AuthState.Authenticated, "校园网认证成功，正在检测互联网连接。", ToneInfo);
+                    MarkStage("认证成功");
                     SaveAfterAuth();
                 }
                 else if (token == "auth_failed")
@@ -5346,6 +5762,7 @@ internal static class Program
                 }
                 else if (token == "online")
                 {
+                    StartCounting();
                     lastNetworkEvidence = receivedAt;
                     runSawProgress = true; connect.Text = "运行中…";
                     state.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
@@ -5364,7 +5781,7 @@ internal static class Program
         private void OnCoreExit(Process started)
         {
             if (!Object.ReferenceEquals(running, started) || Object.ReferenceEquals(completedProcess, started)) return;
-            completedProcess = started;
+            completedProcess = started; EndCounting();
             timer.Stop(); stopping = false; connect.Text = "立即连接";
             int code = -1;
             try { code = started.ExitCode; } catch { }
@@ -5912,9 +6329,207 @@ internal static class Program
             }
         }
 
+        private static string BuildLabel
+        {
+            get
+            {
+#if CHEZHI_UPDATE_PREVIEW
+                string version = UpdateBuildInfo.Version;
+#else
+                string version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+#endif
+#if CHEZHI_LICENSED
+                return version + " · 授权候选版 · 核心 " + CoreHash.Substring(0, 10);
+#else
+                return version + " · 源码构建 · 核心 " + CoreHash.Substring(0, 10);
+#endif
+            }
+        }
+
+        private const string LoginPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string LoginName = "CheZhiCampus";
+        private static string LoginCommand { get { return "\"" + Application.ExecutablePath + "\""; } }
+        private static bool LoginEnabled()
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(LoginPath))
+                return key != null && String.Equals(key.GetValue(LoginName) as string, LoginCommand, StringComparison.OrdinalIgnoreCase);
+        }
+        internal static void ChangeLogin(bool enable)
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(LoginPath))
+            {
+                if (enable) key.SetValue(LoginName,LoginCommand);
+                else if (LoginEnabled()) key.DeleteValue(LoginName,false);
+            }
+        }
+
+        private static Button PanelButton(string caption)
+        {
+            return new Button { Text=caption, AutoSize=true, Padding=new Padding(10,5,10,5), Margin=new Padding(0,6,10,6), UseVisualStyleBackColor=true };
+        }
+        private static Form DetailPanel(string title, out FlowLayoutPanel body)
+        {
+            var window = new Form { Text=title, AutoScaleMode=AutoScaleMode.Dpi, Font=new Font("Microsoft YaHei UI",10F),
+                StartPosition=FormStartPosition.CenterParent, ClientSize=new Size(535,480),
+                MinimumSize=new Size(360,300), BackColor=CardBgColor, MinimizeBox=false, ShowInTaskbar=false };
+            body = new FlowLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(20,14,12,14), AutoScroll=true,
+                FlowDirection=FlowDirection.TopDown, WrapContents=false };
+            window.Controls.Add(body);
+            return window;
+        }
+        private static CheckBox Option(FlowLayoutPanel body,string label,bool value)
+        {
+            var check = new CheckBox { AutoSize=true, Text=label, Checked=value, Margin=new Padding(0,8,0,8) };
+            body.Controls.Add(check); return check;
+        }
+        private static Label Paragraph(FlowLayoutPanel body,string text)
+        {
+            var label = new Label { Text=text, UseMnemonic=false, AutoSize=true, ForeColor=Color.FromArgb(51,65,85),
+                Margin=new Padding(0,7,0,7), MaximumSize=new Size(465,0) };
+            body.Controls.Add(label);
+            body.ClientSizeChanged += delegate { label.MaximumSize=new Size(Math.Max(220,body.ClientSize.Width-body.Padding.Horizontal-25),0); };
+            return label;
+        }
+        private void ShowPreferences()
+        {
+            FlowLayoutPanel body;
+            using (var dialog=DetailPanel("设置与授权",out body))
+            {
+                Paragraph(body,"澈知科技  " + BuildLabel).ForeColor=ToneBusy;
+                bool startup=false;
+                try { startup=LoginEnabled(); } catch (Exception) { }
+                var login=Option(body,"登录 Windows 后启动澈知",startup);
+                var auto=Option(body,"启动后使用已保存的账号自动连接",autoConnect);
+                var retry=Option(body,"网络探测失败后自动重试（最多两次）",reconnect);
+                var chart=Option(body,"显示最近 60 秒网速曲线",chartEnabled);
+                var latency=Option(body,"显示公网延迟（联网时每 5 秒探测 223.5.5.5）",publicPing);
+                Paragraph(body,"自动连接仍需通过软件授权。需要切换天翼服务时会等待你确认。关闭公网延迟后只测本地网关。");
+#if CHEZHI_LICENSED
+                Paragraph(body,licenseGate.DisplaySummary);
+                var change=PanelButton("更换卡密");
+                change.Enabled=LicenseManagementContextValid() && !licenseManagementPending;
+                change.DialogResult=DialogResult.Retry;
+                body.Controls.Add(change);
+                var offline=PanelButton("核对离线授权有效期");
+                offline.Enabled=change.Enabled;
+                offline.DialogResult=DialogResult.Yes;
+                body.Controls.Add(offline);
+#endif
+                var apply=PanelButton("保存设置");
+                apply.DialogResult=DialogResult.OK; body.Controls.Add(apply);
+                var result=dialog.ShowDialog(this);
+#if CHEZHI_LICENSED
+                if (result==DialogResult.Yes) { CheckOfflineFromSettings(); return; }
+                if (result==DialogResult.Retry) { ReplaceFromSettings(); return; }
+#endif
+                if (result!=DialogResult.OK || resourcesDisposed || isSelfTest) return;
+                try
+                {
+                    if (login.Checked!=startup) ChangeLogin(login.Checked);
+                    using (var key=Registry.CurrentUser.CreateSubKey(PrefPath))
+                    {
+                        key.SetValue("PublicPing",latency.Checked?1:0);
+                        key.SetValue("Chart",chart.Checked?1:0);
+                        key.SetValue("Reconnect",retry.Checked?1:0);
+                        key.SetValue("AutoConnect",auto.Checked?1:0);
+                    }
+                    publicPing=latency.Checked; chartEnabled=chart.Checked; reconnect=retry.Checked; autoConnect=auto.Checked;
+                    if (!reconnect && state.Auth==ConnectionStates.AuthState.RetryScheduled) BeginStop();
+                    ResetLinkMetrics(); RefreshAdaptiveLayout();
+                }
+                catch (Exception) { MessageBox.Show(this,"部分设置未能保存，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
+            }
+        }
+#if CHEZHI_LICENSED
+        private async void CheckOfflineFromSettings() { await ManageOfflineLicenseAsync(2); }
+        private async void ReplaceFromSettings() { await ManageLicenseAsync(false); }
+#endif
+
+        private static string MonitorSummary()
+        {
+            try
+            {
+                using (var key=Registry.LocalMachine.OpenSubKey(@"SOFTWARE\CheZhiTech\HotspotDnsMonitor"))
+                {
+                    if (key==null) return "未检测到热点 DNS 监控配置";
+                    var outcome=key.GetValue("LastOutcome") as string;
+                    string text;
+                    switch (outcome)
+                    {
+                        case "healthy": text="已匹配，解析正常"; break;
+                        case "recovered": text="已恢复"; break;
+                        case "hotspot-not-enrolled": text="热点或上游与登记不符"; break;
+                        case "hotspot-inactive-or-unsupported": text="未开启或不支持"; break;
+                        case "upstream-unavailable": text="上游解析异常"; break;
+                        case "automatic-repair-already-attempted": case "automatic-repair-cooldown": text="已尝试恢复，等待复查"; break;
+                        case null: return "检测到监控配置，尚无新版检查记录";
+                        default: text="未确认恢复，请检查热点"; break;
+                    }
+                    DateTimeOffset time,repair;
+                    string stamp=DateTimeOffset.TryParse(key.GetValue("LastCheckUtc") as string,out time) ?
+                        time.LocalDateTime.ToString("MM-dd HH:mm") : "时间未知";
+                    return "热点 DNS 上次检查 "+stamp+" · "+text+
+                        (DateTimeOffset.TryParse(key.GetValue("LastAttemptUtc") as string,out repair) ?
+                        "\r\n上次尝试恢复 "+repair.LocalDateTime.ToString("MM-dd HH:mm") : "");
+                }
+            }
+            catch (Exception) { return "无法读取热点监控状态"; }
+        }
+        private static string CheckNetworkNow()
+        {
+            var link=ReadDefaultLink(null,true,false);
+            string lines=link==null?"默认网卡不可用":"默认网卡可用，网关延迟 "+Latency(link.LatencyMs);
+            try
+            {
+                var query=System.Net.Dns.GetHostAddressesAsync("www.apple.com.cn");
+                if (query.Wait(3000))
+                    lines+=query.Result.Length>0?"\r\n电脑 DNS 解析成功":"\r\n电脑 DNS 未返回地址";
+                else
+                {
+                    ObserveDnsAsync(query);
+                    lines+="\r\n电脑 DNS 响应超时";
+                }
+            }
+            catch (Exception) { lines+="\r\n电脑 DNS 解析失败"; }
+            return lines+"\r\n"+ReadHotspot()+"\r\n"+MonitorSummary();
+        }
+        private static async void ObserveDnsAsync(Task query)
+        {
+            try { await query.ConfigureAwait(false); } catch (Exception) { }
+        }
+        private void ShowNetworkPanel()
+        {
+            FlowLayoutPanel body;
+            using (var dialog=DetailPanel("网络诊断与流量",out body))
+            {
+                Paragraph(body,"本次连接    ↓ "+Bytes(downSession)+"    ↑ "+Bytes(upSession)+"\r\n今日累计    ↓ "+Bytes(downToday)+"    ↑ "+Bytes(upToday)).ForeColor=ToneBusy;
+                Paragraph(body,"按客户端运行期间默认网卡的收发量估算，包含其他应用。切换网卡、睡眠或跨日时可能少计。");
+                var statusLine=Paragraph(body,"");
+                var checks=Paragraph(body,"");
+                var test=PanelButton("重新检测");
+                var export=PanelButton("预览脱敏诊断");
+                body.Controls.Add(test); body.Controls.Add(export);
+                export.Click+=delegate { ExportDiagnostics(); };
+                test.Click+=async delegate {
+                    test.Enabled=false;
+                    checks.Text="正在检查默认网卡、网关、电脑 DNS 和移动热点…";
+                    string result;
+                    try { result=await Task.Run((Func<string>)CheckNetworkNow); }
+                    catch (Exception) { result="未完成检测，请重试。"; }
+                    if (dialog.IsDisposed || !dialog.Visible || resourcesDisposed) return;
+                    statusLine.Text="当前状态    "+state.PillText+"    ·    "+
+                        (state.Network==ConnectionStates.NetworkState.InternetAvailable ? "核心已确认互联网可达" :
+                         state.Network==ConnectionStates.NetworkState.AuthenticationRequired ? "网络要求认证" : "暂无有效互联网探测结果");
+                    checks.Text=result; test.Enabled=true;
+                };
+                dialog.Shown+=delegate { if (!isSelfTest) test.PerformClick(); };
+                dialog.ShowDialog(this);
+            }
+        }
+
         private void ShowAbout()
         {
-            string text = "使用指南\r\n\r\n【首次连接】\r\n1. 在天翼客户端里断开并完全退出，关闭移动热点；\r\n2. 点击“准备连接”，在管理员确认后停用天翼后台服务；\r\n3. 输入账号和密码，点击“立即连接”；\r\n4. 连接成功后，到 Windows 设置开启移动热点即可共享。\r\n\r\n【状态说明】\r\n· “正在等待接入校园网”：还没检测到校园网，请检查网线/Wi-Fi；\r\n· “网络已连通（沿用先前会话）”：上次登录的会话仍在有效期，可直接上网；\r\n  程序会保持运行，该会话失效后自动用你保存的账号重新认证；\r\n· “连接成功”：本程序已完成认证并持续保持在线。\r\n\r\n【日常使用】\r\n· 关闭窗口＝最小化到托盘继续运行，双击托盘图标可重新打开；\r\n· 退出请用托盘菜单的“退出程序”；\r\n· 想换回官方客户端：先关热点、停止认证，再点“恢复天翼”；\r\n· 电脑重启后天翼服务可能自动恢复，需要重新“准备连接”。\r\n\r\n【账号安全】\r\n· 账号密码用当前 Windows 用户加密保存，仅本人可读取；\r\n· 输入框右侧“显示”可查看密码，托盘菜单可删除保存记录；\r\n· 运行期间凭据仍会短暂存在于内存中。\r\n\r\n【风险须知】\r\n认证协议为明文 HTTP，密码的加密密钥内嵌于所有客户端中——同一校园网内的窃听者抓到登录报文即可还原密码。请勿在其它场合复用本密码。\r\n\r\n———— 以下为第三方组件许可 ————\r\n\r\n";
+            string text = "澈知科技 " + BuildLabel + "\r\n\r\n使用指南\r\n\r\n【首次连接】\r\n1. 在天翼客户端里断开并完全退出，关闭移动热点；\r\n2. 输入校园网账号和密码，点击“立即连接”；\r\n3. 如提示天翼后台服务仍在运行，按提示确认管理员操作，程序会继续连接；\r\n4. 连接成功后，到 Windows 设置开启移动热点即可共享。\r\n\r\n【状态说明】\r\n· “正在等待接入校园网”：还没检测到校园网，请检查网线/Wi-Fi；\r\n· “网络已连通（沿用先前会话）”：上次登录的会话仍在有效期，可直接上网；\r\n  程序会保持运行，该会话失效后自动用你保存的账号重新认证；\r\n· “连接成功”：本程序已完成认证并持续保持在线。\r\n\r\n【日常使用】\r\n· 关闭窗口＝最小化到托盘继续运行，双击托盘图标可重新打开；\r\n· 退出请用托盘菜单的“退出程序”；\r\n· 想换回官方客户端：先关热点、停止认证，再点“恢复天翼”；\r\n· 电脑重启后可直接点击“立即连接”。如需单独切换服务，可使用“准备连接”。\r\n\r\n【账号安全】\r\n· 账号密码用当前 Windows 用户加密保存，仅本人可读取；\r\n· 输入框右侧“显示”可查看密码，托盘菜单可删除保存记录；\r\n· 运行期间凭据仍会短暂存在于内存中。\r\n\r\n【风险须知】\r\n认证协议为明文 HTTP，密码的加密密钥内嵌于所有客户端中——同一校园网内的窃听者抓到登录报文即可还原密码。请勿在其它场合复用本密码。\r\n\r\n———— 以下为第三方组件许可 ————\r\n\r\n";
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(LicenseResource))
             using (var reader = s == null ? null : new StreamReader(s, Encoding.UTF8))
             {

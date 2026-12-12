@@ -1059,6 +1059,18 @@ internal sealed class DesktopLicenseGate : IDisposable
             }
         }
     }
+    internal string DisplaySummary
+    {
+        get
+        {
+            if (busy) return "授权核验中…";
+            if (Access==DesktopAuthorizationAccess.Offline)
+                return PaidExpiryMessage(offlineAdmission.Claims)+"\r\n离线授权有效至 "+LocalExpiry(offlineAdmission.Claims.ExpiresAt);
+            if (!OnlineAllowed) return Message;
+            return "在线核验已通过。"+PaidExpiryMessage(verifiedOnlineDisplay)+
+                "\r\n请在托盘的离线授权菜单核对已保存文件的剩余时间。";
+        }
+    }
     internal string DiagnosticSummary
     {
         get

@@ -102,6 +102,10 @@ try {
         [IO.File]::Copy($inputFile, $staged)
         $null = Get-VerifiedFile $staged $files[$name]
     }
+    $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $stage $main))
+    if ($versionInfo.FileVersion -cne "$version.0" -or $versionInfo.ProductVersion -cne $version) {
+        throw 'Packaged executable version differs from the candidate version.'
+    }
     $tool = Join-Path $temp 'vpk'
     $archive = Join-Path $temp 'vpk.nupkg'
     [IO.File]::Copy($vpk, $archive)
