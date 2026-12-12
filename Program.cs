@@ -2606,7 +2606,17 @@ internal static class Program
         private string hotspotSummary = "热点待检查";
         private sealed class ThroughputGraph : Control
         {
-            private readonly Queue<PointF> samples = new Queue<PointF>();
+            private const int Capacity = 60;
+            private readonly Queue<PointF> samples = new Queue<PointF>(Capacity);
+            private readonly GraphicsPath stroke = new GraphicsPath();
+            private readonly Pen grid = new Pen(Color.FromArgb(226,232,240));
+            private readonly Pen download = new Pen(ToneBusy, 2);
+            private readonly Pen upload = new Pen(Color.FromArgb(5,132,103), 2);
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) { stroke.Dispose(); grid.Dispose(); download.Dispose(); upload.Dispose(); }
+                base.Dispose(disposing);
+            }
             internal ThroughputGraph()
             {
                 DoubleBuffered = true; Dock = DockStyle.Fill; Margin = new Padding(16, 0, 16, 0);
@@ -2615,26 +2625,52 @@ internal static class Program
             internal void ResetGraph() { samples.Clear(); Invalidate(); }
             internal void Push(double down, double up)
             {
-                if (samples.Count == 60) samples.Dequeue();
+                if (samples.Count == Capacity) samples.Dequeue();
                 samples.Enqueue(new PointF((float)down, (float)up)); Invalidate();
+            }
+            internal bool CheckDrawingForTest()
+            {
+                using (var bitmap = new Bitmap(512,60))
+                using (var graphics = Graphics.FromImage(bitmap))
+                using (var args = new PaintEventArgs(graphics,new Rectangle(0,0,512,60)))
+                {
+                    Size = bitmap.Size;
+                    for (int i=0;i<Capacity+1;i++) { Push(i,i%7); OnPaint(args); }
+                    if (samples.Count!=Capacity || samples.Peek().X!=1) return false;
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i=0;i<100;i++) { Push(i%11,i%7); OnPaint(args); }
+                    long bytes = GC.GetAllocatedBytesForCurrentThread()-before;
+                    Console.WriteLine("GRAPH_PAINT frames=100 managed_bytes="+bytes);
+                    ResetGraph();
+                    graphics.Clear(Color.White);
+                    OnPaint(args);
+                    return bytes<=65536 && samples.Count==0 && bitmap.GetPixel(0,15).ToArgb()==Color.White.ToArgb();
+                }
             }
             protected override void OnPaint(PaintEventArgs e)
             {
                 base.OnPaint(e);
-                var data = samples.ToArray();
-                if (Width < 5 || Height < 5 || data.Length < 2) return;
-                float peak = Math.Max(1, data.Max(x => Math.Max(x.X, x.Y)));
+                if (Width < 5 || Height < 5 || samples.Count < 2) return;
+                float peak = 1;
+                foreach (var sample in samples) peak = Math.Max(peak, Math.Max(sample.X, sample.Y));
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var grid = new Pen(Color.FromArgb(226,232,240)))
-                    for (int n=1;n<=3;n++) e.Graphics.DrawLine(grid,0,n*Height/4,Width,n*Height/4);
+                for (int n=1;n<=3;n++) e.Graphics.DrawLine(grid,0,n*Height/4,Width,n*Height/4);
                 for (int line=0;line<2;line++)
                 {
-                    var points = new PointF[data.Length];
-                    for (int i=0;i<data.Length;i++)
-                        points[i] = new PointF((60-data.Length+i)*(Width-1)/59f,
-                            Height-2-(Height-4)*(line==0 ? data[i].X : data[i].Y)/peak);
-                    using (var pen = new Pen(line==0 ? ToneBusy : Color.FromArgb(5,132,103), 2))
-                        e.Graphics.DrawLines(pen,points);
+                    stroke.Reset();
+                    int first = Capacity - samples.Count;
+                    int slot = first;
+                    PointF previous = PointF.Empty;
+                    foreach (var sample in samples)
+                    {
+                        var point = new PointF(slot*(Width-1)/(float)(Capacity-1),
+                            Height-2-(Height-4)*(line==0 ? sample.X : sample.Y)/peak);
+                        if (slot > first)
+                            stroke.AddLine(previous,point);
+                        previous = point;
+                        slot++;
+                    }
+                    e.Graphics.DrawPath(line==0 ? download : upload,stroke);
                 }
             }
         }
@@ -2764,7 +2800,7 @@ internal static class Program
                 uint index;
                 if (GetBestInterface(0, out index) != 0) return null;
                 if (!probe && previous!=null && previous.Index==index && previous.Adapter!=null)
-                    return ReadCounters(previous.Adapter,index,previous.Gateway);
+                    return ReadCounters(previous.Adapter,index,previous.Gateway,previous.Route);
                 foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
                 {
                     try
@@ -2776,7 +2812,7 @@ internal static class Program
                         var gateway = props.GatewayAddresses.Select(x=>x.Address).FirstOrDefault(address =>
                             address.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork &&
                             !address.Equals(System.Net.IPAddress.Any));
-                        var sample = ReadCounters(adapter,index,gateway);
+                        var sample = ReadCounters(adapter,index,gateway,adapter.Id+"|"+gateway);
                         sample.ProbedGateway = probe;
                         if (probe)
                         {
@@ -2793,10 +2829,10 @@ internal static class Program
             catch (Exception) { }
             return null;
         }
-        private static LinkSample ReadCounters(NetworkInterface adapter,uint index,System.Net.IPAddress gateway)
+        private static LinkSample ReadCounters(NetworkInterface adapter,uint index,System.Net.IPAddress gateway,string route)
         {
             var counters = adapter.GetIPStatistics();
-            return new LinkSample { Route = adapter.Id+"|"+gateway, Timestamp=Stopwatch.GetTimestamp(),
+            return new LinkSample { Route = route, Timestamp=Stopwatch.GetTimestamp(),
                 Index=index, Adapter=adapter, Gateway=gateway, Received=counters.BytesReceived, Sent=counters.BytesSent };
         }
 
@@ -2848,6 +2884,8 @@ internal static class Program
 
         internal bool CheckNetworkMetricsForTest()
         {
+            using (var chart = new ThroughputGraph())
+                if (!chart.CheckDrawingForTest()) return false;
             bool ok = FormatRate(1000, 3000, 2) == 1.0.ToString("0.0") + " KB/s" &&
                 FormatRate(1000, 1000, 1) == "0 B/s" && FormatRate(1000, 10, 1) == "—" &&
                 FormatRate(1000, 3000, 0) == "—" && FormatRate(1000, 3000, 6) == "—" &&
