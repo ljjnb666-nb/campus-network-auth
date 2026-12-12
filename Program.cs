@@ -6438,7 +6438,12 @@ internal static class Program
                                 bounds.Top<body.RectangleToScreen(body.ClientRectangle).Bottom ||
                                 (position>0 && body.Controls[body.Controls.Count-2].Bottom>body.ClientSize.Height) ||
                                 bounds.Height<apply.GetPreferredSize(Size.Empty).Height || body.Height<=0)
+                            {
+                                Console.WriteLine("SETTINGS_LAYOUT_FAIL case={0} scale={1} scroll={2} client={3} body={4} last={5} before={6} save={7} preferred={8} footer={9}",
+                                    cases,scale,position,dialog.ClientSize,body.ClientRectangle,body.Controls[body.Controls.Count-2].Bounds,
+                                    before,bounds,apply.GetPreferredSize(Size.Empty),apply.Parent.ClientRectangle);
                                 throw new InvalidOperationException("Settings save control clipped or scrolled.");
+                            }
                             cases++;
                         }
                     }
@@ -6484,8 +6489,12 @@ internal static class Program
                     offline.DialogResult=DialogResult.Yes;
                     body.Controls.Add(offline);
                 }
-                // WinForms can clip the last row when scrolling a padded flow panel.
+                // Recalculate the scroll range after wrapped controls finish resizing.
                 body.Controls.Add(new Panel { Size=new Size(1,body.Padding.Bottom+10), Margin=Padding.Empty });
+                body.ClientSizeChanged += delegate {
+                    if (body.IsHandleCreated && !body.Disposing)
+                        body.BeginInvoke((MethodInvoker)delegate { if (!body.IsDisposed) body.PerformLayout(); });
+                };
                 var apply=PanelButton("保存设置");
                 apply.DialogResult=DialogResult.OK;
                 var footer=new FlowLayoutPanel { Dock=DockStyle.Bottom, AutoSize=true,
