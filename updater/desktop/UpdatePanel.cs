@@ -8,6 +8,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+#if CHEZHI_LICENSED
+using UpdatePrompt = Program.DialogUI;
+#else
+using UpdatePrompt = System.Windows.Forms.MessageBox;
+#endif
 
 internal sealed class UpdatePanel : Form
 {
@@ -29,15 +34,25 @@ internal sealed class UpdatePanel : Form
     }
 
     private readonly Label state = new Label();
-    private readonly TextBox notes = new TextBox();
+    private readonly RichTextBox notes = new RichTextBox { DetectUrls=false };
+#if CHEZHI_LICENSED
+    private readonly Button check = Program.DialogUI.ActionButton("检查更新",true);
+    private readonly Button download = Program.DialogUI.ActionButton("下载更新");
+    private readonly Button cancel = Program.DialogUI.ActionButton("取消下载");
+#else
     private readonly Button check = new Button();
     private readonly Button download = new Button();
     private readonly Button cancel = new Button();
+#endif
     private CancellationTokenSource operation;
     private Offer selectedOffer;
     private readonly Action<Offer> onOffer;
 #if CHEZHI_DESKTOP_HANDOFF
+#if CHEZHI_LICENSED
+    private readonly Button install = Program.DialogUI.ActionButton("退出并安装");
+#else
     private readonly Button install = new Button();
+#endif
     private readonly Func<Offer, Task<bool>> onInstall;
     private bool preparingInstall;
 #endif
@@ -53,8 +68,11 @@ internal sealed class UpdatePanel : Form
     {
         this.onOffer = onOffer;
         Text = "软件更新";
-        ClientSize = new Size(480, 300);
-        MinimumSize = new Size(410, 270);
+        BackColor = Color.FromArgb(247,248,255);
+        ForeColor = Color.FromArgb(23,30,54);
+        Font = new Font("Microsoft YaHei UI",9F);
+        ClientSize = new Size(550, 350);
+        MinimumSize = new Size(480, 300);
         StartPosition = FormStartPosition.CenterParent;
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), RowCount = 4, ColumnCount = 1 };
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
@@ -66,9 +84,10 @@ internal sealed class UpdatePanel : Form
         layout.Controls.Add(state, 0, 1);
         notes.Multiline = true;
         notes.ReadOnly = true;
-        notes.ScrollBars = ScrollBars.Vertical;
+        notes.ScrollBars = RichTextBoxScrollBars.Vertical;
         notes.Dock = DockStyle.Fill;
         layout.Controls.Add(notes, 0, 2);
+#if !CHEZHI_LICENSED
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         check.Text = "检查更新";
         download.Text = "下载更新";
@@ -77,19 +96,43 @@ internal sealed class UpdatePanel : Form
             button.AutoSize = true;
             actions.Controls.Add(button);
         }
+#endif
 #if CHEZHI_DESKTOP_HANDOFF
         this.onInstall = onInstall;
+#if !CHEZHI_LICENSED
         install.Text = "退出并安装";
         install.AutoSize = true;
-        install.Visible = onInstall != null;
         actions.Controls.Add(install);
+#endif
+        install.Visible = onInstall != null;
         install.Click += async delegate { await ConfirmInstall(); };
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
             if (preparingInstall && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
         };
 #endif
+#if CHEZHI_LICENSED
+        layout.BackColor=notes.BackColor=Color.White;
+        layout.Padding=Padding.Empty;
+        layout.RowStyles[3].Height=0;
+        notes.BorderStyle=BorderStyle.None;
+        notes.TabStop=false;
+        Program.DialogUI.Frame(this,"软件更新",580,390,layout,check,download,cancel
+#if CHEZHI_DESKTOP_HANDOFF
+            ,install
+#endif
+        );
+#else
+        foreach (Button action in actions.Controls)
+        {
+            action.FlatStyle = FlatStyle.Flat;
+            action.FlatAppearance.BorderSize = 0;
+            action.BackColor = action == cancel ? Color.White : Color.FromArgb(55,126,245);
+            action.ForeColor = action == cancel ? ForeColor : Color.White;
+            action.Cursor = Cursors.Hand;
+        }
         layout.Controls.Add(actions, 0, 3);
         Controls.Add(layout);
+#endif
         check.Click += async delegate { await Perform(false); };
         download.Click += async delegate { await Perform(true); };
         cancel.Click += delegate { if (operation != null) operation.Cancel(); };
@@ -173,7 +216,7 @@ internal sealed class UpdatePanel : Form
     {
         var offer = selectedOffer;
         if (preparingInstall || operation != null || !install.Enabled || offer == null || onInstall == null) return;
-        if (MessageBox.Show(this, "安装 " + offer.version + " 需要退出澈知科技。请先结束正在使用的认证会话，并选择可以短暂关闭软件的时间。现在继续？",
+        if (UpdatePrompt.Show(this, "安装 " + offer.version + " 需要退出澈知科技。请先结束正在使用的认证会话，并选择可以短暂关闭软件的时间。现在继续？",
             "确认安装更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
         preparingInstall = true;

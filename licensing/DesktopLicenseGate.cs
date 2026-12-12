@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Chezhi.Licensing;
+using DialogUI = Program.DialogUI;
 
 // All entrypoints are called on the WinForms thread; worker completion
 // resumes there. Device enrollment always requires the user's consent.
@@ -869,10 +870,10 @@ internal sealed class DesktopLicenseGate : IDisposable
                 }
                 if(File.Exists(path))
                 {
-                    MessageBox.Show(owner,"申请文件已存在，请使用新的文件名。原文件未覆盖。","导出离线授权申请",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    DialogUI.Show(owner,"申请文件已存在，请使用新的文件名。原文件未覆盖。","导出离线授权申请",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return false;
                 }
-                if(MessageBox.Show(owner,"新申请会替换之前尚未完成的申请，旧申请对应的授权文件可能无法再导入。若正在等待客服回复，请取消并继续等待。要导出新申请吗？",
+                if(DialogUI.Show(owner,"新申请会替换之前尚未完成的申请，旧申请对应的授权文件可能无法再导入。若正在等待客服回复，请取消并继续等待。要导出新申请吗？",
                     "导出离线授权申请",MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.Yes||
                     closed||epoch!=generation)return false;
                 }
@@ -890,7 +891,7 @@ internal sealed class DesktopLicenseGate : IDisposable
                     else
 #endif
                     {
-                        if(MessageBox.Show(owner,"导出前会为当前 Windows 账号登记本机设备。是否继续？",
+                        if(DialogUI.Show(owner,"导出前会为当前 Windows 账号登记本机设备。是否继续？",
                             "登记本机并导出申请",MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)
                             !=DialogResult.OK||closed||epoch!=generation)return false;
                     }
@@ -948,7 +949,7 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
             if(FixtureOfflinePath==null)
 #endif
-            MessageBox.Show(owner,message,"离线授权",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            DialogUI.Show(owner,message,"离线授权",MessageBoxButtons.OK,MessageBoxIcon.Information);
             return action==0||claims!=null;
         }
         catch(Exception error)
@@ -959,7 +960,7 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
                 if(FixtureOfflinePath==null)
 #endif
-                MessageBox.Show(owner,message,"离线授权",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                DialogUI.Show(owner,message,"离线授权",MessageBoxButtons.OK,MessageBoxIcon.Warning);
             }
             return false;
         }
@@ -1116,25 +1117,17 @@ internal sealed class DesktopLicenseGate : IDisposable
     public void Dispose(){closed=true;generation++;Reset();}
     private sealed class OfflineActivationDialog : Form
     {
-        private readonly Button export=new Button(),import=new Button(),cancel=new Button();
+        private readonly Button export=DialogUI.ActionButton("导出设备申请",true),
+            import=DialogUI.ActionButton("导入授权文件"),cancel=DialogUI.ActionButton("取消",false,DialogResult.Cancel);
         internal int SelectedAction {get;private set;}
         internal OfflineActivationDialog()
         {
-            SelectedAction=-1;Text="澈知科技 · 离线激活";StartPosition=FormStartPosition.CenterParent;
-            AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Microsoft YaHei UI",10F);
-            ClientSize=new Size(480,300);MinimumSize=new Size(430,280);
-            MaximizeBox=false;MinimizeBox=false;
-            var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(18),ColumnCount=1,RowCount=4};
-            panel.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            for(int i=1;i<4;i++)panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            panel.Controls.Add(new Label{Text="电脑无需预先联网。先导出设备申请，通过可联网的设备交给客服；收到授权文件后在原电脑导入。导入后输入购买的卡密，授权服务恢复可达时会复核。校园网仍按原流程认证。",Dock=DockStyle.Fill},0,0);
-            export.Text="第一步 · 导出设备申请";export.Dock=DockStyle.Top;export.AutoSize=true;
-            import.Text="第二步 · 导入授权文件";import.Dock=DockStyle.Top;import.AutoSize=true;
-            cancel.Text="取消";cancel.Dock=DockStyle.Top;cancel.AutoSize=true;cancel.DialogResult=DialogResult.Cancel;
+            SelectedAction=-1;
+            var instructions=DialogUI.Reading("1. 在这台电脑上导出设备申请，通过可联网的设备将文件交给客服。\r\n\r\n2. 收到授权文件后，回到这台电脑导入文件，再输入购买的卡密。\r\n\r\n授权服务恢复后会复核。连接校园网仍需单独认证。");
             export.Click+=delegate{SelectedAction=0;DialogResult=DialogResult.OK;Close();};
             import.Click+=delegate{SelectedAction=1;DialogResult=DialogResult.OK;Close();};
-            panel.Controls.Add(export,0,1);panel.Controls.Add(import,0,2);panel.Controls.Add(cancel,0,3);
-            Controls.Add(panel);CancelButton=cancel;
+            DialogUI.Frame(this,"离线激活",510,330,instructions,import,export,cancel);
+            CancelButton=cancel;
         }
 #if CHEZHI_LICENSE_UI_TEST
         internal void FixtureChoose(int action)
@@ -1148,8 +1141,8 @@ internal sealed class DesktopLicenseGate : IDisposable
     private sealed class ActivationDialog : Form
     {
         private readonly TextBox card=new TextBox();
-        private readonly CheckBox remember=new CheckBox();
-        private readonly Button offline=new Button();
+        private readonly CheckBox remember=DialogUI.RememberSwitch();
+        private readonly Button offline=DialogUI.ActionButton("离线激活");
         internal bool Remember {get{return remember.Checked;}}
         internal string Card {get{return card.Text.Trim();}}
         internal void ClearCard(){card.Clear();}
@@ -1170,37 +1163,28 @@ internal sealed class DesktopLicenseGate : IDisposable
 #endif
         internal ActivationDialog(bool identityOnly=false,bool offlineImported=false,string reason=null,bool firstUse=false)
         {
-            Text="澈知科技 · 软件授权";
-            StartPosition=FormStartPosition.CenterParent;
-            AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Microsoft YaHei UI",10F);
-            ClientSize=new Size(490,415);MinimumSize=new Size(450,395);
-            MaximizeBox=false;MinimizeBox=false;
-            var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=7};
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var panel=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=Color.White,ColumnCount=1,RowCount=5};
+            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            for(int i=0;i<4;i++)panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            panel.Controls.Add(new Label{Text="请输入授权卡密",AutoSize=true},0,0);
-            card.UseSystemPasswordChar=true;card.MaxLength=100;card.Dock=DockStyle.Top;
-            panel.Controls.Add(card,0,1);
+            panel.Controls.Add(new Label{Text="请输入 25 位授权卡密",AutoSize=true},0,0);
+            card.UseSystemPasswordChar=true;card.MaxLength=100;
+            panel.Controls.Add(DialogUI.CardField(card),0,1);
             if(firstUse&&!identityOnly)
                 panel.Controls.Add(new Label{Text="将为当前 Windows 账号登记设备",AutoSize=true},0,2);
-            remember.Text="授权验证成功后加密保存卡密";remember.AutoSize=true;remember.Checked=!identityOnly;
+            remember.Text="授权验证成功后加密保存卡密";remember.AutoSize=false;remember.Checked=!identityOnly;
             panel.Controls.Add(remember,0,3);
             if(identityOnly)remember.Visible=false;
-            panel.Controls.Add(new Label{Text=identityOnly?"仅在本机核对卡密与离线授权是否一致。不保存卡密，不进行联网验证或授予连接权限。":
+            panel.Controls.Add(DialogUI.Reading(identityOnly?"仅在本机核对卡密与离线授权是否一致。不保存卡密，不进行联网验证或授予连接权限。":
                 offlineImported?"授权文件已导入。请填写购买的卡密继续验证。联网不可用时按已签发授权规则处理。":
-                (String.IsNullOrEmpty(reason)?"":reason+"\n\n")+"请输入卡密并点击「验证」。已有有效离线授权时，无需预先联网；尚未取得授权文件且无法联网时，请使用下方离线激活。程序会自动识别本机设备身份。",Dock=DockStyle.Fill,AutoSize=false},0,4);
-            var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
-            var ok=new Button{Text=identityOnly?"核对卡密":"验证",AutoSize=true};var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true};
+                (String.IsNullOrEmpty(reason)?"":reason+"\n\n")+"已有有效离线授权时，可以直接验证。无法联网且没有授权文件时，请选择“离线激活”。程序会自动识别本机设备身份。"),0,4);
+            var ok=DialogUI.ActionButton(identityOnly?"核对卡密":"验证",true);
+            var cancel=DialogUI.ActionButton("取消",false,DialogResult.Cancel);
             ok.Click+=delegate{
                 byte[] normalized;
                 if(!LicenseCardInput.TryNormalize(card.Text,out normalized))
                 {
-                    MessageBox.Show(this,"请输入完整的 25 位授权卡密。","软件授权",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    DialogUI.Show(this,"请输入完整的 25 位授权卡密。","软件授权",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return;
                 }
                 Array.Clear(normalized,0,normalized.Length);
@@ -1209,16 +1193,19 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
                     if(FixtureConfirmEnrollment==null||!FixtureConfirmEnrollment())return;
 #else
-                    if(MessageBox.Show(this,"继续后将在当前 Windows 账号上创建本机设备身份。是否继续？","设备登记",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
+                    if(DialogUI.Show(this,"继续后将在当前 Windows 账号上创建本机设备身份。是否继续？","设备登记",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
 #endif
                 }
                 DialogResult=DialogResult.OK;Close();
             };
-            actions.Controls.Add(ok);actions.Controls.Add(cancel);panel.Controls.Add(actions,0,5);
-            offline.Text="离线激活（无需电脑预先联网）";offline.Dock=DockStyle.Top;offline.AutoSize=true;
             offline.Click+=delegate{DialogResult=DialogResult.Retry;Close();};
-            if(!identityOnly)panel.Controls.Add(offline,0,6);
-            Controls.Add(panel);AcceptButton=ok;CancelButton=cancel;
+            if(identityOnly)offline.Dispose();
+            DialogUI.Frame(this,identityOnly?"核对离线卡密":"软件授权",530,identityOnly?330:420,panel,
+                identityOnly ? new[]{ok,cancel} : new[]{ok,cancel,offline});
+            // The installer identifies the real activation window by its native caption.
+            Text=identityOnly?"澈知科技 · 核对离线卡密":"澈知科技 · 软件授权";
+            AcceptButton=ok;CancelButton=cancel;
+            ActiveControl=card;
         }
     }
 }
