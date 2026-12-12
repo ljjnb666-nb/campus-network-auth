@@ -1202,6 +1202,8 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(identityOnly)offline.Dispose();
             DialogUI.Frame(this,identityOnly?"核对离线卡密":"软件授权",530,identityOnly?330:420,panel,
                 identityOnly ? new[]{ok,cancel} : new[]{ok,cancel,offline});
+            // The installer identifies the real activation window by its native caption.
+            Text=identityOnly?"澈知科技 · 核对离线卡密":"澈知科技 · 软件授权";
             AcceptButton=ok;CancelButton=cancel;
             ActiveControl=card;
         }
