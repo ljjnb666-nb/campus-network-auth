@@ -179,7 +179,9 @@ $($expectedFiles -join [Environment]::NewLine)
         version = $version
         sourceCommit = $manifest.sourceCommit
         sourceKind = $manifest.sourceKind
-        sdkSourceVerified = $false
+        # Packaging checks bytes and does not independently verify SDK sources.
+        managedSdkSourceVerified = $false
+        nativeSdkSourceVerified = $false
         previousPackage = $previousRecord
         runtime = 'win-x64'
         mainExe = $main

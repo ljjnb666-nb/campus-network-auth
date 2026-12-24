@@ -39,6 +39,23 @@ Write-Host 'PASS wrong managed SDK pin and missing scoped build flag rejected'
 $temp=Join-Path $env:RUNNER_TEMP ('desktop-online-'+[Guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $temp)
 try {
+    $unreviewed = Join-Path $temp 'unreviewed-native-input.bin'
+    [IO.File]::WriteAllBytes($unreviewed, [byte[]]@(1,2,3))
+    $digest = (Get-FileHash -LiteralPath $unreviewed -Algorithm SHA256).Hash
+    $inputs.CorePath = $unreviewed
+    $inputs.ReviewedCoreSha256 = $digest
+    $inputs.SdkPath = $unreviewed
+    $inputs.SdkSha256 = $digest
+    $nativeRejected = $false
+    try {
+        & (Join-Path $root 'Build-LicensedCandidate.ps1') @inputs -EnableSignedDecision -UseDeploymentScopedStorage `
+            -ReviewedNativeSdkSource '0ddc002026dc411f44924fa60a410fdfb2059240'
+    } catch {
+        if ($_.Exception.Message -cne 'Native SDK does not match the approved source and digest') { throw }
+        $nativeRejected = $true
+    }
+    if (!$nativeRejected) { throw 'Self-reported native digest was accepted as reviewed' }
+    Write-Host 'PASS unreviewed native DLL rejected with a caller-matching digest'
     Push-Location -LiteralPath $sdk
     try {
         $gcc=Get-Command gcc.exe -ErrorAction SilentlyContinue
@@ -99,7 +116,7 @@ try {
         $env:CHEZHI_WINDOWS_OFFLINE_FIXTURE = $exe
         Push-Location -LiteralPath $sdk
         try {
-            $log = @(go test -run '^TestPostgresWindowsDesktopOfflineLifecycle$' -count=1 -v .)
+            $log = @(go test -run '^TestPostgresWindowsDesktopOfflineLifecycle$' -count=1 -v ./cmd/chezhi-server)
             $testExit = $LASTEXITCODE
             $log | Write-Host
             if ($testExit -ne 0 -or !($log -match 'POSTGRES_DESKTOP_recover_PASS') -or
