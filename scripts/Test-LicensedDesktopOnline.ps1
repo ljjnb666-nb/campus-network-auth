@@ -66,7 +66,7 @@ try {
     if ($LASTEXITCODE -ne 0) {throw 'Desktop online fixture compile failed'}
     & (Join-Path $sdk 'sdk/windows/Run-OnlineSmoke.ps1') -Bin $temp
     $transfer=Join-Path $temp 'DesktopOfflineTransferSmoke.exe'
-    $transferSources=@('AuthorizationState.cs','WindowsDeviceKey.cs','NativeLicenseClient.cs','OfflineLicenseStore.cs','DesktopOfflineTransferSmoke.cs') |
+    $transferSources=@('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs','OfflineLicenseStore.cs','DesktopOfflineTransferSmoke.cs') |
         ForEach-Object {(Resolve-Path -LiteralPath (Join-Path $root ('licensing/'+$_))).Path}
     & $csc /nologo /target:exe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_LICENSE_UI_TEST /r:System.dll /r:System.Core.dll /r:System.Security.dll "/out:$transfer" $transferSources
     if ($LASTEXITCODE -ne 0) {throw 'Desktop offline fixture compile failed'}

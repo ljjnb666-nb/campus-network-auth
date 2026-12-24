@@ -39,7 +39,9 @@ jobs:
           [void](New-Item -ItemType Directory -Path $temp)
           try {
             $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-            $src = (Resolve-Path -LiteralPath 'licensing/LicenseCardStore.cs').Path
+            $src = @('LicenseCardStore.cs', 'DeviceEnrollment.cs', 'WindowsDeviceKey.cs') | ForEach-Object {
+              (Resolve-Path -LiteralPath (Join-Path 'licensing' $_)).Path
+            }
             $test = (Resolve-Path -LiteralPath 'licensing/LicenseCardStoreSmoke.cs').Path
             $exe = Join-Path $temp 'LicenseCardStoreSmoke.exe'
             & $csc /nologo /target:exe /platform:x64 /define:CHEZHI_CARD_TEST /r:System.Core.dll /r:System.Security.dll "/out:$exe" $src $test
