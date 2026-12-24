@@ -22,9 +22,15 @@ param(
     [string]$ManagedSdkCheckout,
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedNativeSdkSource,
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedManagedSdkSource,
-    [switch]$EnableSignedDecision
+    [switch]$EnableSignedDecision,
+    [switch]$AuthorizationOnlyTrial
 )
 $ErrorActionPreference='Stop'
+if ($AuthorizationOnlyTrial -and (!$UseDeploymentScopedStorage -or !$EnableSignedDecision -or
+    $HostedSourceFixture -or $UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion -or
+    $VelopackAssemblyPath -or $NewtonsoftAssemblyPath -or $EnableUpdateInstall)) {
+    throw 'Authorization-only trial requires scoped signed authorization and a portable build without an updater'
+}
 function Resolve-CleanCandidateSource {
     $root = & git -C $PSScriptRoot rev-parse --show-toplevel
     if ($LASTEXITCODE -ne 0 -or !$root -or (Resolve-Path -LiteralPath $root).Path -ne $PSScriptRoot) {
@@ -155,6 +161,7 @@ internal static class CandidateTrust {
     }
     $arguments=@('/nologo','/target:winexe','/platform:x64','/optimize+',"/out:$exe",('/win32icon:'+(Join-Path $PSScriptRoot 'chezhi.ico')),('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),("/resource:$coreCopy"+',Chezhi.AuthCore'),('/resource:'+(Join-Path $PSScriptRoot 'Licenses.txt')+',Chezhi.Licenses'))
     $defines=@('CHEZHI_LICENSED')
+    if ($AuthorizationOnlyTrial) { $defines += 'CHEZHI_AUTHORIZATION_ONLY_TRIAL' }
     $updateStamp=$null
     if ($UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion) {
         if (!$UpdateHelperPath -or !$UpdateHelperSha256 -or !$UpdateVersion) { throw 'Update preview requires helper, trusted digest and version together' }
@@ -198,6 +205,7 @@ internal static class CandidateTrust {
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }
+    if ($AuthorizationOnlyTrial) { $manifest.authorizationOnlyTrialArgument='--authorization-only' }
     if ($UseDeploymentScopedStorage) {
         & (Join-Path $PSScriptRoot 'scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $ManagedSdkCheckout -ExpectedSource $ReviewedManagedSdkSource
         $manifest.deploymentScopedStorage=$true

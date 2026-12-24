@@ -1,5 +1,6 @@
 #if CHEZHI_LICENSE_UI_TEST
 using System;
+using System.Linq;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
@@ -500,9 +501,33 @@ internal static class DesktopLicenseOnlineSmoke
                 Registry.CurrentUser.DeleteSubKey(store.FixturePath,false);
                 Array.Clear(digest,0,digest.Length);
                 File.Delete(mode);
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL
+                using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true,FixtureSignedDecision=true,FixtureOfflinePath=directory})
+                using(var trial=new Program.AuthorizationOnlyWindow(gate))
+                {
+                    var buttons=trial.Controls[0].Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().ToArray();
+                    Check(buttons.Length==2,"unexpected trial actions");
+                    trial.Show(owner);
+                    await WaitForTrialCheck(buttons[0]);
+                    Check(gate.Allowed&&gate.Message.Contains("当前授权验证通过"),"trial startup online authorization");
+                    Check(store.VerifyStored(sdk,key)!=null,"trial startup did not persist signed lease");
+
+                    buttons[0].PerformClick();
+                    await WaitForTrialCheck(buttons[0]);
+                    Check(gate.Allowed&&gate.Message.Contains("当前授权验证通过"),"trial explicit refresh");
+                    buttons[1].PerformClick();
+                    await WaitForTrialCheck(buttons[0]);
+                    Check(store.VerifyStored(sdk,key)!=null,"trial persisted lease could not be reverified");
+                    Check(gate.FixtureDialogCount==0,"trial must never ask for a card");
+                    trial.Close();
+                    Check(trial.IsDisposed,"trial normal close");
+                }
+                Console.WriteLine("PASS authorization-only window startup, online signed decision, stored lease verification, refresh and normal close");
+#else
                 using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true,FixtureSignedDecision=true})
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed,"runtime signed auto lease online admission");
                 Check(store.VerifyStored(sdk,key)!=null,"runtime did not persist automatic lease");
+#endif
                 File.WriteAllText(mode,"unavailable");
                 using(var gate=new DesktopLicenseGate(id){FixtureAutomaticLease=true})
                     Check(await gate.VerifyAsync(owner,false)&&gate.Allowed&&gate.FixtureDialogCount==0,
@@ -523,6 +548,15 @@ internal static class DesktopLicenseOnlineSmoke
             finally{File.Delete(mode);Registry.CurrentUser.DeleteSubKey(store.FixturePath,false);}
         }
     }
+
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL
+    private static async Task WaitForTrialCheck(Button verify)
+    {
+        var timeout=System.Diagnostics.Stopwatch.StartNew();
+        while(!verify.Enabled&&timeout.ElapsedMilliseconds<15000)await Task.Delay(25);
+        Check(verify.Enabled,"authorization-only check timed out");
+    }
+#endif
 
     private static async Task CheckOfflineRecovery(Form owner,Guid id,string directory)
     {
@@ -842,7 +876,12 @@ internal static class DesktopLicenseOnlineSmoke
             try{return RunPostgresStep(args[1],args[2]);}
             catch(Exception error){Console.Error.WriteLine(error.GetType().Name+": "+error.Message);return 1;}
         }
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL
+        bool trialOnly=args.Length==5&&args[4]=="--authorization-only-fixture";
+        if(args.Length!=4&&!trialOnly)return 2;
+#else
         if(args.Length!=4)return 2;
+#endif
         Guid id=Guid.NewGuid();
         try
         {
@@ -862,6 +901,16 @@ internal static class DesktopLicenseOnlineSmoke
                 owner.Shown+=async delegate{
                     try
                     {
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL
+                        if(trialOnly)
+                        {
+                            using(var enrollment=new DesktopLicenseGate(id){FixtureCard=FixtureCard,FixtureRemember=true})
+                                Check(await enrollment.VerifyAsync(owner,true)&&enrollment.Allowed,"trial fixture enrollment");
+                            await CheckAutomaticLeaseRuntime(owner,id,Path.GetDirectoryName(Path.GetFullPath(args[0])));
+                            result=0;
+                            return;
+                        }
+#endif
                         CheckTpmPolicy();
                         await Run(owner,id);
                         await RunLifecycle(owner,id);
@@ -880,6 +929,9 @@ internal static class DesktopLicenseOnlineSmoke
                 };
                 Application.Run(owner);
             }
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL
+            if(trialOnly)return result;
+#endif
             if(result==0)Console.WriteLine("PASS actual desktop modal first enrollment, explicit confirmation/cancel/decline, duplicate enrollment rejection, real DLL/CNG/TLS, verified DPAPI save, invalidate, renew, denial, reload, forget and manual recovery");
             return result;
         }

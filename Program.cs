@@ -46,10 +46,79 @@ internal static class Program
     private static string tempDir;
     private static string corePath;
 
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL && CHEZHI_LICENSED
+    internal sealed class AuthorizationOnlyWindow : Form
+    {
+        private readonly DesktopLicenseGate gate;
+        private readonly Label status = new Label();
+        private readonly Button verify = new Button { Text = "重新核验授权", AutoSize = true, Enabled = false };
+        private readonly Button checkLease = new Button { Text = "检查已保存的离线授权", AutoSize = true, Enabled = false };
+
+        internal AuthorizationOnlyWindow(DesktopLicenseGate gate)
+        {
+            this.gate = gate;
+            Text = "澈知科技 - 仅软件授权";
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.Font;
+            ClientSize = new Size(570, 180);
+            MinimumSize = new Size(450, 200);
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(16) };
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            status.Dock = DockStyle.Fill;
+            status.Text = "正在核验已保存的授权……";
+            layout.Controls.Add(status, 0, 0);
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+            actions.Controls.Add(verify);
+            actions.Controls.Add(checkLease);
+            layout.Controls.Add(actions, 0, 1);
+            Controls.Add(layout);
+
+            Shown += async delegate { await VerifySavedAsync(false); };
+            verify.Click += async delegate { await VerifySavedAsync(true); };
+            checkLease.Click += async delegate {
+                await RunCheckAsync(async delegate { await gate.ManageOfflineAsync(this, 2); });
+            };
+            FormClosing += delegate(object sender, FormClosingEventArgs e) {
+                if (gate.Busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+            };
+        }
+
+        private Task VerifySavedAsync(bool refresh)
+        {
+            return RunCheckAsync(async delegate {
+                if (refresh) gate.Invalidate();
+                await gate.VerifyAsync(this, false);
+                if (gate.CanRetrySavedVerification && gate.DeferFailedAutomaticLease())
+                    await gate.VerifyAsync(this, false, allowAutomaticLease: false);
+            });
+        }
+
+        private async Task RunCheckAsync(Func<Task> check)
+        {
+            if (gate.Busy) return;
+            verify.Enabled = checkLease.Enabled = false;
+            status.Text = "正在核验授权……";
+            try { await check(); }
+            finally
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    status.Text = gate.Message;
+                    verify.Enabled = checkLease.Enabled = true;
+                }
+            }
+        }
+    }
+#endif
+
     [STAThread]
     private static int Main(string[] args)
     {
         string updateNonce = null;
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL && CHEZHI_LICENSED
+        bool authorizationOnly = args.Length == 1 && args[0] == "--authorization-only";
+#endif
 #if CHEZHI_VELOPACK
         updateNonce = DesktopUpdateHealth.GetNonce(args);
         // Fast hooks run inside Velopack's installation operation. Ordinary
@@ -86,7 +155,11 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--admin-restore") return ChangeService(false);
 #if CHEZHI_LICENSED
         // Production-shaped candidate accepts no offline self-test commands.
-        if (args.Length != 0 && updateNonce == null) return 2;
+        if (args.Length != 0 && updateNonce == null
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL
+            && !authorizationOnly
+#endif
+            ) return 2;
 #endif
 #endif
         if (args.Length == 1 && args[0] == "--self-test-logic") return LogicTests();
@@ -114,7 +187,11 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--self-test-ui-stress") return ApplicationLifecycleTests(true);
         if (args.Length == 1 && args[0] == "--self-test-stub") return StubTestChild();
         if (args.Length == 2 && args[0] == "--self-test-credential-read") return CredentialReadTest(args[1]);
-        if (args.Length != 0 && updateNonce == null) return 2;
+        if (args.Length != 0 && updateNonce == null
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL && CHEZHI_LICENSED
+            && !authorizationOnly
+#endif
+            ) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         string identity = WindowsIdentity.GetCurrent().User.Value;
@@ -125,11 +202,24 @@ internal static class Program
         {
             if (!created)
             {
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL && CHEZHI_LICENSED
+                if (authorizationOnly) return 1;
+#endif
                 if (updateNonce != null) return 1;
                 if (!SignalExistingWindow(eventName))
                     DialogUI.Show("澈知科技已在运行，请到系统托盘双击图标打开。", "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
             }
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL && CHEZHI_LICENSED && !CHEZHI_LICENSE_UI_TEST
+            // The trial has no MainWindow, campus core, service or update startup.
+            if (authorizationOnly)
+            {
+                using (var gate = new DesktopLicenseGate())
+                using (var window = new AuthorizationOnlyWindow(gate))
+                    Application.Run(window);
+                return 0;
+            }
+#endif
 #if CHEZHI_VELOPACK
             FileStream updateLease;
             try { updateLease = DesktopUpdateLease.TryAcquireDefault(); }
