@@ -19,6 +19,8 @@ param(
     [switch]$HostedSourceFixture,
     [switch]$EnableUpdateInstall,
     [switch]$UseDeploymentScopedStorage,
+    [string]$ManagedSdkCheckout,
+    [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedManagedSdkSource,
     [switch]$EnableSignedDecision
 )
 $ErrorActionPreference='Stop'
@@ -43,6 +45,14 @@ if ($HostedSourceFixture) {
     $actualSource=Resolve-CleanCandidateSource
     if ($SourceCommit -and $actualSource -cne $SourceCommit) { throw 'Requested SourceCommit differs from checkout HEAD.' }
     $sourceKind='TRACKED_CHECKOUT'
+}
+if ($UseDeploymentScopedStorage) {
+    if (!$EnableSignedDecision -or !$SourceCommit -or !$ManagedSdkCheckout -or !$ReviewedManagedSdkSource -or $HostedSourceFixture) {
+        throw 'Deployment-scoped build requires signed decisions, reviewed desktop source and pinned managed SDK'
+    }
+    & (Join-Path $PSScriptRoot 'scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $ManagedSdkCheckout -ExpectedSource $ReviewedManagedSdkSource
+} elseif ($ManagedSdkCheckout -or $ReviewedManagedSdkSource) {
+    throw 'Reviewed managed SDK inputs require deployment-scoped storage'
 }
 $uri=$null
 if (-not [Uri]::TryCreate($Origin,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -cne 'https' -or
@@ -110,6 +120,7 @@ internal static class CandidateTrust {
     internal static readonly string Origin=Encoding.UTF8.GetString(Convert.FromBase64String("$origin64"));
     internal static readonly byte[] DllHash=Convert.FromBase64String("$(HexBase64 $SdkSha256)");
     internal const bool DeploymentScopedStorage=$scopedStorage;
+    internal const string ManagedSdkSource="$ReviewedManagedSdkSource";
     internal static readonly byte[] Scope=Convert.FromBase64String("$(HexBase64 $Deployment)");
     internal static readonly byte[] SigningKey=Convert.FromBase64String("$(HexBase64 $SigningKey)");
     internal static readonly byte[] CA=$ca;
@@ -177,7 +188,14 @@ internal static class CandidateTrust {
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }
-    if ($UseDeploymentScopedStorage) { $manifest.deploymentScopedStorage=$true }
+    if ($UseDeploymentScopedStorage) {
+        & (Join-Path $PSScriptRoot 'scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $ManagedSdkCheckout -ExpectedSource $ReviewedManagedSdkSource
+        $manifest.deploymentScopedStorage=$true
+        $manifest.sdkSourceVerified=$true
+        $manifest.managedSdkSource=$ReviewedManagedSdkSource
+        $manifest.nativeSdkSource=$manifest.sdkExpectedSource
+        $manifest.configSha256=(Get-FileHash -LiteralPath ($exe+'.config') -Algorithm SHA256).Hash
+    }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'candidate-manifest.json') -Encoding UTF8
     Write-Host "NON-RELEASE candidate: $out"
 } catch {

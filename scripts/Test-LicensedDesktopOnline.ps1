@@ -5,12 +5,37 @@ $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted CI fixture only' }
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $sdk=(Resolve-Path -LiteralPath $SdkSource).Path
-$pin='0ddc002026dc411f44924fa60a410fdfb2059240'
-if ((git -C $sdk rev-parse HEAD).Trim() -cne $pin) { throw 'SDK checkout mismatch' }
-foreach ($name in @('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs','LicenseCoordinator.cs')) {
-    if ((Get-FileHash -LiteralPath (Join-Path $root ('licensing/'+$name)) -Algorithm SHA256).Hash -cne
-        (Get-FileHash -LiteralPath (Join-Path $sdk ('sdk/windows/'+$name)) -Algorithm SHA256).Hash) { throw "Vendored SDK source drift: $name" }
+& (Join-Path $root 'scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $sdk
+$wrongPinRejected=$false
+try {
+    & (Join-Path $root 'scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $sdk -ExpectedSource ('0' * 40)
+} catch {
+    if ($_.Exception.Message -cne 'Managed SDK source is not the desktop pin') { throw }
+    $wrongPinRejected=$true
 }
+if (!$wrongPinRejected) { throw 'Wrong managed SDK pin was accepted' }
+
+$wrongFlagRejected=$false
+$inputs=@{
+    CorePath='unused'
+    SdkPath='unused'
+    SdkSha256=('1' * 64)
+    Origin='https://compile-only.invalid'
+    Deployment=('2' * 64)
+    SigningKey=('3' * 64)
+    SourceCommit=(& git -C $root rev-parse HEAD)
+    ManagedSdkCheckout=$sdk
+    ReviewedManagedSdkSource=(& git -C $sdk rev-parse HEAD)
+}
+try {
+    & (Join-Path $root 'Build-LicensedCandidate.ps1') @inputs -EnableSignedDecision
+} catch {
+    if ($_.Exception.Message -cne 'Reviewed managed SDK inputs require deployment-scoped storage') { throw }
+    $wrongFlagRejected=$true
+}
+if (!$wrongFlagRejected) { throw 'Managed source accepted without the scoped build flag' }
+Write-Host 'PASS wrong managed SDK pin and missing scoped build flag rejected'
+
 $temp=Join-Path $env:RUNNER_TEMP ('desktop-online-'+[Guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $temp)
 try {
