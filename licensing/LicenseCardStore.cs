@@ -20,6 +20,7 @@ namespace Chezhi.Licensing
         private static readonly SecurityIdentifier SystemSid=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
         private readonly byte[] context;
         internal LicenseCardStore():this(DefaultPath){}
+        internal LicenseCardStore(byte[] scope):this(DeviceEnrollment.DeploymentPath(DefaultPath,scope)){}
         private LicenseCardStore(string p)
         {
             path=p;

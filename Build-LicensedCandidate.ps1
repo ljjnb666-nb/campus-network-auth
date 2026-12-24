@@ -18,6 +18,7 @@ param(
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$SourceCommit,
     [switch]$HostedSourceFixture,
     [switch]$EnableUpdateInstall,
+    [switch]$UseDeploymentScopedStorage,
     [switch]$EnableSignedDecision
 )
 $ErrorActionPreference='Stop'
@@ -99,6 +100,7 @@ $out=Join-Path $PSScriptRoot ('build-licensed-candidate-'+[Guid]::NewGuid().ToSt
 [void](New-Item -ItemType Directory -Path $out)
 try {
     $decision=if ($EnableSignedDecision) {'true'} else {'false'}
+    $scopedStorage=if ($UseDeploymentScopedStorage) {'true'} else {'false'}
     $trust=Join-Path $out 'CandidateTrust.cs'
     $origin64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Origin))
     @"
@@ -107,6 +109,7 @@ using System.Text;
 internal static class CandidateTrust {
     internal static readonly string Origin=Encoding.UTF8.GetString(Convert.FromBase64String("$origin64"));
     internal static readonly byte[] DllHash=Convert.FromBase64String("$(HexBase64 $SdkSha256)");
+    internal const bool DeploymentScopedStorage=$scopedStorage;
     internal static readonly byte[] Scope=Convert.FromBase64String("$(HexBase64 $Deployment)");
     internal static readonly byte[] SigningKey=Convert.FromBase64String("$(HexBase64 $SigningKey)");
     internal static readonly byte[] CA=$ca;
@@ -174,6 +177,7 @@ internal static class CandidateTrust {
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }
+    if ($UseDeploymentScopedStorage) { $manifest.deploymentScopedStorage=$true }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'candidate-manifest.json') -Encoding UTF8
     Write-Host "NON-RELEASE candidate: $out"
 } catch {
