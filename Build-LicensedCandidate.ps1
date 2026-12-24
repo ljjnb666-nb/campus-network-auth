@@ -205,7 +205,10 @@ internal static class CandidateTrust {
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }
-    if ($AuthorizationOnlyTrial) { $manifest.authorizationOnlyTrialArgument='--authorization-only' }
+    if ($AuthorizationOnlyTrial) {
+        $manifest.authorizationOnlyTrialArgument='--authorization-only'
+        $manifest.fullWindowTrialArgument='--skip-startup-auto-connect'
+    }
     if ($UseDeploymentScopedStorage) {
         & (Join-Path $PSScriptRoot 'scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $ManagedSdkCheckout -ExpectedSource $ReviewedManagedSdkSource
         $manifest.deploymentScopedStorage=$true

@@ -118,6 +118,7 @@ internal static class Program
         string updateNonce = null;
 #if CHEZHI_AUTHORIZATION_ONLY_TRIAL && CHEZHI_LICENSED
         bool authorizationOnly = args.Length == 1 && args[0] == "--authorization-only";
+        bool skipStartupAutoConnect = args.Length == 1 && args[0] == "--skip-startup-auto-connect";
 #endif
 #if CHEZHI_VELOPACK
         updateNonce = DesktopUpdateHealth.GetNonce(args);
@@ -157,7 +158,7 @@ internal static class Program
         // Production-shaped candidate accepts no offline self-test commands.
         if (args.Length != 0 && updateNonce == null
 #if CHEZHI_AUTHORIZATION_ONLY_TRIAL
-            && !authorizationOnly
+            && !authorizationOnly && !skipStartupAutoConnect
 #endif
             ) return 2;
 #endif
@@ -189,7 +190,7 @@ internal static class Program
         if (args.Length == 2 && args[0] == "--self-test-credential-read") return CredentialReadTest(args[1]);
         if (args.Length != 0 && updateNonce == null
 #if CHEZHI_AUTHORIZATION_ONLY_TRIAL && CHEZHI_LICENSED
-            && !authorizationOnly
+            && !authorizationOnly && !skipStartupAutoConnect
 #endif
             ) return 2;
         Application.EnableVisualStyles();
@@ -203,7 +204,7 @@ internal static class Program
             if (!created)
             {
 #if CHEZHI_AUTHORIZATION_ONLY_TRIAL && CHEZHI_LICENSED
-                if (authorizationOnly) return 1;
+                if (authorizationOnly || skipStartupAutoConnect) return 1;
 #endif
                 if (updateNonce != null) return 1;
                 if (!SignalExistingWindow(eventName))
@@ -265,7 +266,11 @@ internal static class Program
             if (updateNonce != null) DesktopLicenseGate.CheckStartupSdk();
 #endif
             ExtractCore();
-            using (var window = new MainWindow())
+            using (var window = new MainWindow(
+#if CHEZHI_AUTHORIZATION_ONLY_TRIAL && CHEZHI_LICENSED
+                skipStartupAutoConnect: skipStartupAutoConnect
+#endif
+                ))
             {
                 var handle = window.Handle;
 #if CHEZHI_VELOPACK
@@ -1686,7 +1691,7 @@ internal static class Program
     {
         Guid id = Guid.Parse(File.ReadAllText(Path.Combine(root, "profile-id.txt")));
         string credentials = Path.Combine(root, "campus-credentials-fixture");
-        using (var window = new MainWindow(credentials, true, id))
+        using (var window = new MainWindow(credentials, true, licenseFixture: id))
         {
             int result = 32;
             window.Shown += async delegate {
@@ -1710,7 +1715,7 @@ internal static class Program
         string dir = Path.Combine(Path.GetTempPath(), "ChezhiOnlineMainWindow-" + Guid.NewGuid().ToString("N"));
         try
         {
-            using (var window = new MainWindow(dir, true, id))
+            using (var window = new MainWindow(dir, true, skipStartupAutoConnect: true, licenseFixture: id))
             {
                 window.Show();
                 await window.CheckOnlineLicenseForTest(card);
@@ -1718,7 +1723,7 @@ internal static class Program
                 if (!window.CheckDisposedResourcesForTest() || corePath != null)
                     throw new InvalidOperationException("Online main-window fixture cleanup failed.");
             }
-            using (var reopened = new MainWindow(dir, true, id))
+            using (var reopened = new MainWindow(dir, true, skipStartupAutoConnect: true, licenseFixture: id))
             {
                 reopened.Show();
                 File.WriteAllText(offlineMode, "unavailable");
@@ -2108,7 +2113,7 @@ internal static class Program
     }
 
 
-    private sealed class MainWindow : Form
+    internal sealed class MainWindow : Form
     {
         private static readonly Color FormBgColor = Color.FromArgb(247, 248, 255);
         private static readonly Color CardBgColor = Color.White;
@@ -2236,7 +2241,9 @@ internal static class Program
         private static readonly Color ToneWarn = Color.FromArgb(217, 119, 6);
         private static readonly Color ToneFail = Color.FromArgb(220, 38, 38);
 
-        internal MainWindow(string credentialDirectory = null, bool selfTest = false
+        private readonly bool skipStartupAutoConnect;
+
+        internal MainWindow(string credentialDirectory = null, bool selfTest = false, bool skipStartupAutoConnect = false
 #if CHEZHI_LICENSED && CHEZHI_LICENSE_UI_TEST
             , Guid? licenseFixture = null
 #endif
@@ -2248,6 +2255,7 @@ internal static class Program
             licenseGate = new DesktopLicenseGate(licenseFixture.Value);
 #endif
             isSelfTest = selfTest;
+            this.skipStartupAutoConnect = skipStartupAutoConnect;
             ReadPreferences();
 #if CHEZHI_LICENSED
             authorizationLocked = !selfTest;
@@ -6018,6 +6026,9 @@ internal static class Program
         private ServiceJournal pendingServiceJournal;
         private bool pollingService;
         private Func<string> readServiceState = CurrentServiceState;
+        internal static bool ShouldAutoConnectAtStartup(bool enabled, bool skipForThisLaunch)
+        { return enabled && !skipForThisLaunch; }
+
         private async void RunStartupChecksAsync()
         {
             int generation = taskGeneration;
@@ -6027,7 +6038,7 @@ internal static class Program
 #if CHEZHI_LICENSED
             if (authorizationLocked || licenseManagementPending || !licenseGate.Allowed) return;
 #endif
-            if (autoConnect && loadedCredential && loadedAtChange == credentialChanges && remember.Checked && !isSelfTest &&
+            if (ShouldAutoConnectAtStartup(autoConnect, skipStartupAutoConnect) && loadedCredential && loadedAtChange == credentialChanges && remember.Checked && !isSelfTest &&
                 !HandoffCancelled(generation,false) && !connectCheckPending && !serviceBusy && activeTask==null &&
                 !userStopped && connect.Enabled && Visible)
                 await ConnectCommandAsync();

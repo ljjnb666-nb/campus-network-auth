@@ -878,7 +878,8 @@ internal static class DesktopLicenseOnlineSmoke
         }
 #if CHEZHI_AUTHORIZATION_ONLY_TRIAL
         bool trialOnly=args.Length==5&&args[4]=="--authorization-only-fixture";
-        if(args.Length!=4&&!trialOnly)return 2;
+        bool fullWindow=args.Length==5&&args[4]=="--full-window-fixture";
+        if(args.Length!=4&&!trialOnly&&!fullWindow)return 2;
 #else
         if(args.Length!=4)return 2;
 #endif
@@ -902,6 +903,20 @@ internal static class DesktopLicenseOnlineSmoke
                     try
                     {
 #if CHEZHI_AUTHORIZATION_ONLY_TRIAL
+                        if(fullWindow)
+                        {
+                            foreach(bool enabled in new[]{false,true})
+                            {
+                                Check(Program.MainWindow.ShouldAutoConnectAtStartup(enabled,false)==enabled,"ordinary startup preference");
+                                Check(!Program.MainWindow.ShouldAutoConnectAtStartup(enabled,true),"one-launch preference suppression");
+                            }
+                            string directory=Path.GetDirectoryName(Path.GetFullPath(args[0]));
+                            await Program.CheckOnlineMainWindowFixture(id,FixtureCard,Path.Combine(directory,"offline-mode"));
+                            await CheckAutomaticLeaseRuntime(owner,id,directory);
+                            Console.WriteLine("PASS full desktop window, startup preference matrix, manual connection admission fence and saved authorization lifecycle");
+                            result=0;
+                            return;
+                        }
                         if(trialOnly)
                         {
                             using(var enrollment=new DesktopLicenseGate(id){FixtureCard=FixtureCard,FixtureRemember=true})
@@ -930,7 +945,7 @@ internal static class DesktopLicenseOnlineSmoke
                 Application.Run(owner);
             }
 #if CHEZHI_AUTHORIZATION_ONLY_TRIAL
-            if(trialOnly)return result;
+            if(trialOnly||fullWindow)return result;
 #endif
             if(result==0)Console.WriteLine("PASS actual desktop modal first enrollment, explicit confirmation/cancel/decline, duplicate enrollment rejection, real DLL/CNG/TLS, verified DPAPI save, invalidate, renew, denial, reload, forget and manual recovery");
             return result;
