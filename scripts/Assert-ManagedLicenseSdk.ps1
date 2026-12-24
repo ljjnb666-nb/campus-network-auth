@@ -1,9 +1,9 @@
 param(
     [Parameter(Mandatory=$true)][string]$SdkCheckout,
-    [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ExpectedSource = '3d00563b0ff232bb315f0d40d13c4623cbc3bf9c'
+    [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ExpectedSource = 'ff153ecd7c773a60b75024621a32d7965ae5d63a'
 )
 $ErrorActionPreference = 'Stop'
-$pin = '3d00563b0ff232bb315f0d40d13c4623cbc3bf9c'
+$pin = 'ff153ecd7c773a60b75024621a32d7965ae5d63a'
 if ($ExpectedSource -cne $pin) { throw 'Managed SDK source is not the desktop pin' }
 $desktop = Split-Path -Parent $PSScriptRoot
 $sdk = (Resolve-Path -LiteralPath $SdkCheckout).Path
