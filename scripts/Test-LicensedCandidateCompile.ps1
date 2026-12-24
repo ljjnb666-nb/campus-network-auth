@@ -43,6 +43,7 @@ try {
 internal static class CandidateTrust {
     internal static readonly string Origin="https://compile-only.invalid";
     internal const bool SignedDecision=false;
+    internal const bool DeploymentScopedStorage=false;
     internal static readonly byte[] DllHash=new byte[32], Scope=new byte[32], SigningKey=new byte[32], CA=null;
 }
 '@ | Set-Content -LiteralPath $trust -Encoding UTF8
@@ -52,6 +53,13 @@ internal static class CandidateTrust {
     $exe=Join-Path $temp 'compile-only.exe'
     & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED "/out:$exe" $refs $sources $trust
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'Licensed candidate source compile failed' }
+    $scopedTrust=Join-Path $temp 'ScopedCandidateTrust.cs'
+    (Get-Content -LiteralPath $trust -Raw).Replace('DeploymentScopedStorage=false','DeploymentScopedStorage=true') |
+        Set-Content -LiteralPath $scopedTrust -Encoding UTF8
+    $scoped=Join-Path $temp 'scoped-compile-only.exe'
+    & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED "/out:$scoped" $refs $sources $scopedTrust
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $scoped)) { throw 'Deployment-scoped candidate compile failed' }
+    Write-Host 'PASS legacy and deployment-scoped candidate compile'
     $previewTrust=Join-Path $temp 'UpdateTrust.cs'
     'internal static class UpdateBuildInfo { internal const string Version = "1.2.0"; internal static readonly string HelperHash = new string(''0'',64); }' |
         Set-Content -LiteralPath $previewTrust -Encoding UTF8
@@ -154,7 +162,10 @@ internal static class CandidateTrust {
     $journalExe=Join-Path $temp 'journal-process-smoke.exe'
     & $csc /nologo /target:exe /platform:x64 /define:CHEZHI_JOURNAL_PROCESS_TEST "/out:$journalExe" /r:System.dll /r:System.Core.dll /r:System.Security.dll /r:System.Web.Extensions.dll $journalSources
     if ($LASTEXITCODE -ne 0) { throw 'Journal process fixture compilation failed' }
-    $p=Start-Process -FilePath $journalExe -PassThru -NoNewWindow
+    $journalStart=[Diagnostics.ProcessStartInfo]::new($journalExe)
+    $journalStart.UseShellExecute=$false
+    $journalStart.CreateNoWindow=$true
+    $p=[Diagnostics.Process]::Start($journalStart)
     try {
         if (-not $p.WaitForExit(45000)) { $p.Kill(); [void]$p.WaitForExit(5000); throw 'Journal process fixture timed out' }
         if ($p.ExitCode -ne 0) { throw "Journal process fixture failed: $($p.ExitCode)" }

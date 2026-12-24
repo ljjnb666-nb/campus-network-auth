@@ -39,7 +39,9 @@ jobs:
           [void](New-Item -ItemType Directory -Path $temp)
           try {
             $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-            $src = (Resolve-Path -LiteralPath 'licensing/LicenseCardStore.cs').Path
+            $src = @('LicenseCardStore.cs', 'DeviceEnrollment.cs', 'WindowsDeviceKey.cs') | ForEach-Object {
+              (Resolve-Path -LiteralPath (Join-Path 'licensing' $_)).Path
+            }
             $test = (Resolve-Path -LiteralPath 'licensing/LicenseCardStoreSmoke.cs').Path
             $exe = Join-Path $temp 'LicenseCardStoreSmoke.exe'
             & $csc /nologo /target:exe /platform:x64 /define:CHEZHI_CARD_TEST /r:System.Core.dll /r:System.Security.dll "/out:$exe" $src $test
@@ -555,7 +557,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ljjnb666-nb/chezhi-license
-          ref: 0ddc002026dc411f44924fa60a410fdfb2059240
+          ref: ff153ecd7c773a60b75024621a32d7965ae5d63a
           path: sdk-fixture-source
           persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5

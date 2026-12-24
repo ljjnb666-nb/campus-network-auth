@@ -18,6 +18,10 @@ param(
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$SourceCommit,
     [switch]$HostedSourceFixture,
     [switch]$EnableUpdateInstall,
+    [switch]$UseDeploymentScopedStorage,
+    [string]$ManagedSdkCheckout,
+    [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedNativeSdkSource,
+    [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedManagedSdkSource,
     [switch]$EnableSignedDecision
 )
 $ErrorActionPreference='Stop'
@@ -43,6 +47,14 @@ if ($HostedSourceFixture) {
     if ($SourceCommit -and $actualSource -cne $SourceCommit) { throw 'Requested SourceCommit differs from checkout HEAD.' }
     $sourceKind='TRACKED_CHECKOUT'
 }
+if ($UseDeploymentScopedStorage) {
+    if (!$EnableSignedDecision -or !$SourceCommit -or !$ManagedSdkCheckout -or !$ReviewedManagedSdkSource -or $HostedSourceFixture) {
+        throw 'Deployment-scoped build requires signed decisions, reviewed desktop source and pinned managed SDK'
+    }
+    & (Join-Path $PSScriptRoot 'scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $ManagedSdkCheckout -ExpectedSource $ReviewedManagedSdkSource
+} elseif ($ManagedSdkCheckout -or $ReviewedManagedSdkSource) {
+    throw 'Reviewed managed SDK inputs require deployment-scoped storage'
+}
 $uri=$null
 if (-not [Uri]::TryCreate($Origin,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -cne 'https' -or
     $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/' -or
@@ -57,7 +69,16 @@ if ($pins.Count -ne 1) { throw 'Expected exactly one authentication core pin in 
 $pin=$pins[0].Groups[1]
 $coreHash=if ($ReviewedCoreSha256) { $ReviewedCoreSha256.ToUpperInvariant() } else { $pin.Value }
 if ((Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash -ne $coreHash) { throw 'Core hash mismatch: supply the exact reviewed core and digest' }
-if ((Get-FileHash -LiteralPath $sdk -Algorithm SHA256).Hash -ne $SdkSha256) { throw 'SDK hash mismatch' }
+$nativeSdkDigest = (Get-FileHash -LiteralPath $sdk -Algorithm SHA256).Hash
+if ($nativeSdkDigest -ine $SdkSha256) { throw 'SDK hash mismatch' }
+# Auditor-reviewed native build input, independent of the vendored managed files.
+$approvedNativeSdkSource = '0ddc002026dc411f44924fa60a410fdfb2059240'
+$approvedNativeSdkDigest = 'b0fd90e4c758ff78f2cb8a05bd5f392db9b5d65f28e68de4f4ecd79747b3dcce'
+$nativeSdkSourceVerified = $nativeSdkDigest -ieq $approvedNativeSdkDigest
+if ($ReviewedNativeSdkSource -and
+    ($ReviewedNativeSdkSource -cne $approvedNativeSdkSource -or !$nativeSdkSourceVerified)) {
+    throw 'Native SDK does not match the approved source and digest'
+}
 $ca='null'
 if ($CaDerPath) {
     $caBytes=[IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $CaDerPath).Path)
@@ -99,6 +120,7 @@ $out=Join-Path $PSScriptRoot ('build-licensed-candidate-'+[Guid]::NewGuid().ToSt
 [void](New-Item -ItemType Directory -Path $out)
 try {
     $decision=if ($EnableSignedDecision) {'true'} else {'false'}
+    $scopedStorage=if ($UseDeploymentScopedStorage) {'true'} else {'false'}
     $trust=Join-Path $out 'CandidateTrust.cs'
     $origin64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Origin))
     @"
@@ -107,6 +129,8 @@ using System.Text;
 internal static class CandidateTrust {
     internal static readonly string Origin=Encoding.UTF8.GetString(Convert.FromBase64String("$origin64"));
     internal static readonly byte[] DllHash=Convert.FromBase64String("$(HexBase64 $SdkSha256)");
+    internal const bool DeploymentScopedStorage=$scopedStorage;
+    internal const string ManagedSdkSource="$ReviewedManagedSdkSource";
     internal static readonly byte[] Scope=Convert.FromBase64String("$(HexBase64 $Deployment)");
     internal static readonly byte[] SigningKey=Convert.FromBase64String("$(HexBase64 $SigningKey)");
     internal static readonly byte[] CA=$ca;
@@ -169,11 +193,18 @@ internal static class CandidateTrust {
     Remove-Item -LiteralPath $trust,$coreCopy -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($exe+'.config')
     if (!$HostedSourceFixture -and (Resolve-CleanCandidateSource) -cne $actualSource) { throw 'Candidate checkout changed during the build.' }
-    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sourceCommit=$actualSource;sourceKind=$sourceKind;sdkSourceVerified=$false;sdkExpectedSource='0ddc002026dc411f44924fa60a410fdfb2059240';sdkSha256=$SdkSha256;coreSha256=$coreHash;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
+    $manifest=[ordered]@{status='NON_RELEASE_CANDIDATE';sourceCommit=$actualSource;sourceKind=$sourceKind;managedSdkSourceVerified=$false;managedSdkSource=$null;nativeSdkSourceVerified=$nativeSdkSourceVerified;nativeSdkSource=$(if ($nativeSdkSourceVerified) { $approvedNativeSdkSource } else { $null });sdkSha256=$SdkSha256;coreSha256=$coreHash;origin=$Origin;deployment=$Deployment;signingKey=$SigningKey;exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }
+    if ($UseDeploymentScopedStorage) {
+        & (Join-Path $PSScriptRoot 'scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $ManagedSdkCheckout -ExpectedSource $ReviewedManagedSdkSource
+        $manifest.deploymentScopedStorage=$true
+        $manifest.managedSdkSourceVerified=$true
+        $manifest.managedSdkSource=$ReviewedManagedSdkSource
+        $manifest.configSha256=(Get-FileHash -LiteralPath ($exe+'.config') -Algorithm SHA256).Hash
+    }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'candidate-manifest.json') -Encoding UTF8
     Write-Host "NON-RELEASE candidate: $out"
 } catch {

@@ -60,7 +60,7 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
         return DeviceEnrollment.Fixture(fixture);
 #else
-        return new DeviceEnrollment();
+        return new DeviceEnrollment(CandidateTrust.DeploymentScopedStorage?CandidateTrust.Scope:null);
 #endif
     }
     private LicenseCardStore CardStore()
@@ -68,7 +68,7 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
         return LicenseCardStore.Fixture(fixture);
 #else
-        return new LicenseCardStore();
+        return new LicenseCardStore(CandidateTrust.DeploymentScopedStorage?CandidateTrust.Scope:null);
 #endif
     }
     private bool HasPriorLicense()
@@ -76,21 +76,14 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
         return CardStore().MayHaveHistory()||OfflineLicenseStore.MayHaveHistory(fixture);
 #else
-        return CardStore().MayHaveHistory()||OfflineLicenseStore.MayHaveHistory(Guid.Empty);
+        return CardStore().MayHaveHistory()||OfflineLicenseStore.MayHaveHistory(Guid.Empty,CandidateTrust.DeploymentScopedStorage?CandidateTrust.Scope:null);
 #endif
     }
     // The pinned SDK owns the enrollment record and serializes creation.
-    // Only check whether its HKCU key exists; never parse or mutate it here.
-    // Keep the fixture check on the SDK-supplied path.
+    // Only check presence here; never parse or mutate the enrollment record.
     private bool IsFirstUse()
     {
-#if CHEZHI_LICENSE_UI_TEST
-        string path=Enrollment().FixturePath;
-#else
-        const string path=@"Software\CheZhiTech\LicenseIdentity\v1";
-#endif
-        using(var record=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path))
-            return record==null&&!HasPriorLicense();
+        return !Enrollment().MayHaveHistory()&&!HasPriorLicense();
     }
     private WindowsDeviceKey OpenForActivation(bool firstUseConfirmed)
     {
@@ -162,10 +155,7 @@ internal sealed class DesktopLicenseGate : IDisposable
         {
             try
             {
-                if(probe.IsEphemeral||probe.IsMachineKey||
-                    !String.Equals(probe.Provider.Provider,provider.Provider,StringComparison.Ordinal)||
-                    probe.KeySize!=256||probe.ExportPolicy!=CngExportPolicies.None||probe.KeyUsage!=CngKeyUsages.Signing)
-                    throw new CryptographicException("TPM probe key policy mismatch.");
+                WindowsDeviceKey.VerifiedPublicBlob(probe,provider);
                 try
                 {
                     using(var signer=new ECDsaCng(probe))
@@ -300,7 +290,7 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
                 var store=OfflineLicenseStore.Fixture(fixture,fingerprint,CandidateTrust.Scope);
 #else
-                var store=new OfflineLicenseStore(fingerprint,CandidateTrust.Scope);
+                var store=new OfflineLicenseStore(fingerprint,CandidateTrust.Scope,CandidateTrust.DeploymentScopedStorage);
 #endif
                 return store.VerifyStoredForRevalidation(CreateClient(),key,digest)!=null;
             }
@@ -406,7 +396,7 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
                     var store=OfflineLicenseStore.Fixture(fixture,actual,CandidateTrust.Scope);
 #else
-                    var store=new OfflineLicenseStore(actual,CandidateTrust.Scope);
+                    var store=new OfflineLicenseStore(actual,CandidateTrust.Scope,CandidateTrust.DeploymentScopedStorage);
 #endif
                     OfflineLicenseStore.RevalidationCheckpoint checkpoint;
                     OfflineGrantState state;
@@ -933,7 +923,7 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
                     var store=OfflineLicenseStore.Fixture(fixture,key.Fingerprint,CandidateTrust.Scope);
 #else
-                    var store=new OfflineLicenseStore(key.Fingerprint,CandidateTrust.Scope);
+                    var store=new OfflineLicenseStore(key.Fingerprint,CandidateTrust.Scope,CandidateTrust.DeploymentScopedStorage);
 #endif
                     stage=OfflineOperationStage.Transfer;
                     if(action==0){store.Export(sdk,key,path);return null;}

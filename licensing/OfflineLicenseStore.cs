@@ -39,7 +39,8 @@ namespace Chezhi.Licensing
         private readonly SecurityIdentifier user;
         private static readonly SecurityIdentifier SystemSid=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
 
-        internal OfflineLicenseStore(byte[] fingerprint,byte[] scope):this(Path,fingerprint,scope){}
+        internal OfflineLicenseStore(byte[] fingerprint,byte[] scope,bool deploymentScoped=false)
+            :this(DeviceEnrollment.DeploymentPath(Path,deploymentScoped?scope:null),fingerprint,scope){}
 #if CHEZHI_LICENSE_UI_TEST
         internal static OfflineLicenseStore Fixture(Guid id,byte[] fingerprint,byte[] scope)
         {
@@ -50,9 +51,9 @@ namespace Chezhi.Licensing
         internal long? FixtureUnixNow;
         internal void FixtureWhileLeaseHeld(Action action) {Lease(delegate{action();return true;});}
 #endif
-        internal static bool MayHaveHistory(Guid fixture)
+        internal static bool MayHaveHistory(Guid fixture,byte[] deploymentScope=null)
         {
-            string location=Path;
+            string location=DeviceEnrollment.DeploymentPath(Path,deploymentScope);
 #if CHEZHI_LICENSE_UI_TEST
             if(fixture==Guid.Empty)throw new ArgumentException("fixture");
             location+=@"-Fixtures\"+fixture.ToString("N");
