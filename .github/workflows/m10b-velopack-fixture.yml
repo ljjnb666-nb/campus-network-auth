@@ -1,10 +1,7 @@
-name: M10-B Windows Velopack installation fixture
+name: CheZhi 91 isolated Windows standard-user test
 on:
-  pull_request:
-    paths: ['updater/**', 'licensing/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
   push:
-    branches: [codex/m10b-client-updates]
-    paths: ['updater/**', 'licensing/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
+    branches: [codex/chezhi-91-windows-test]
 permissions:
   contents: read
 jobs:
@@ -14,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trust: [authenticode, ed25519]
+        trust: [ed25519]
+        standard_user_run: [A, B]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

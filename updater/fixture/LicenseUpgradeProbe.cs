@@ -53,6 +53,11 @@ internal static class LicenseUpgradeProbe
                         gate.FixtureRemember = true;
                     }
                     if (!await gate.VerifyAsync(owner, seed) || !gate.Allowed || (!seed && gate.FixtureDialogCount != 0)) return;
+                    if (seed) {
+                        gate.FixtureRenewDue();
+                        if (!await gate.RenewIfDueAsync() || !gate.Allowed) return;
+                        Console.WriteLine("CHEZHI_91_STANDARD_USER_ACTIVATE_AND_RENEW_PASS");
+                    }
                     using (var key = enrollment.OpenExisting()) {
                         string fp = Convert.ToBase64String(key.Fingerprint);
                         byte[] saved = cardStore.Load(key.Fingerprint, CandidateTrust.Scope);
