@@ -23,9 +23,11 @@ param(
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedNativeSdkSource,
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedManagedSdkSource,
     [switch]$EnableSignedDecision,
-    [switch]$AuthorizationOnlyTrial
+    [switch]$AuthorizationOnlyTrial,
+    [switch]$LocalPortableV1
 )
 $ErrorActionPreference='Stop'
+if ($LocalPortableV1 -and !$AuthorizationOnlyTrial) { throw 'Local portable v1 requires the scoped portable build' }
 if ($AuthorizationOnlyTrial -and (!$UseDeploymentScopedStorage -or !$EnableSignedDecision -or
     $HostedSourceFixture -or $UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion -or
     $VelopackAssemblyPath -or $NewtonsoftAssemblyPath -or $EnableUpdateInstall)) {
@@ -162,6 +164,7 @@ internal static class CandidateTrust {
     $arguments=@('/nologo','/target:winexe','/platform:x64','/optimize+',"/out:$exe",('/win32icon:'+(Join-Path $PSScriptRoot 'chezhi.ico')),('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),("/resource:$coreCopy"+',Chezhi.AuthCore'),('/resource:'+(Join-Path $PSScriptRoot 'Licenses.txt')+',Chezhi.Licenses'))
     $defines=@('CHEZHI_LICENSED')
     if ($AuthorizationOnlyTrial) { $defines += 'CHEZHI_AUTHORIZATION_ONLY_TRIAL' }
+    if ($LocalPortableV1) { $defines += 'CHEZHI_LOCAL_PORTABLE_V1' }
     $updateStamp=$null
     if ($UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion) {
         if (!$UpdateHelperPath -or !$UpdateHelperSha256 -or !$UpdateVersion) { throw 'Update preview requires helper, trusted digest and version together' }
@@ -205,6 +208,7 @@ internal static class CandidateTrust {
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }
+    if ($LocalPortableV1) { $manifest.localPortableVersion='1.0.0' }
     if ($AuthorizationOnlyTrial) {
         $manifest.authorizationOnlyTrialArgument='--authorization-only'
         $manifest.fullWindowTrialArgument='--skip-startup-auto-connect'

@@ -27,8 +27,18 @@ using System.Windows.Forms;
 #if CHEZHI_UPDATE_PREVIEW
 [assembly: AssemblyFileVersion(UpdateBuildInfo.Version + ".0")]
 [assembly: AssemblyInformationalVersion(UpdateBuildInfo.Version)]
+#elif CHEZHI_LOCAL_PORTABLE_V1
+[assembly: AssemblyFileVersion(LocalPortableVersion.Display + ".0")]
+[assembly: AssemblyInformationalVersion(LocalPortableVersion.Display + ".0")]
 #else
 [assembly: AssemblyFileVersion("1.2.0.0")]
+#endif
+
+#if CHEZHI_LOCAL_PORTABLE_V1
+internal static class LocalPortableVersion
+{
+    internal const string Display = "1.0.0";
+}
 #endif
 
 internal static class Program
@@ -1719,6 +1729,9 @@ internal static class Program
             {
                 window.Show();
                 await window.CheckOnlineLicenseForTest(card);
+#if CHEZHI_LOCAL_PORTABLE_V1
+                window.CheckLocalPortableVersionForTest();
+#endif
                 window.Dispose();
                 if (!window.CheckDisposedResourcesForTest() || corePath != null)
                     throw new InvalidOperationException("Online main-window fixture cleanup failed.");
@@ -7368,6 +7381,8 @@ internal static class Program
             {
 #if CHEZHI_UPDATE_PREVIEW
                 string version = UpdateBuildInfo.Version;
+#elif CHEZHI_LOCAL_PORTABLE_V1
+                string version = LocalPortableVersion.Display;
 #else
                 string version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
 #endif
@@ -7790,6 +7805,24 @@ internal static class Program
             dialog.Shown+=delegate { if (!isSelfTest) test.PerformClick(); };
             ShowDetail(dialog,3);
         }
+
+#if CHEZHI_LOCAL_PORTABLE_V1 && CHEZHI_LICENSE_UI_TEST
+        internal void CheckLocalPortableVersionForTest()
+        {
+            RequireFixture(railVersion.Text == "版本  1.0.0", "local portable sidebar version");
+            ShowAboutPage();
+            RequireFixture(HasVersionLabel(this), "local portable About page version");
+            Console.WriteLine("PASS rendered sidebar and About display 1.0.0");
+        }
+
+        private static bool HasVersionLabel(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+                if (child.Text.StartsWith("1.0.0 · 授权候选版", StringComparison.Ordinal) ||
+                    HasVersionLabel(child)) return true;
+            return false;
+        }
+#endif
 
         private void ShowAboutPage()
         {
