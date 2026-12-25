@@ -24,9 +24,15 @@ param(
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedManagedSdkSource,
     [switch]$EnableSignedDecision,
     [switch]$AuthorizationOnlyTrial,
-    [switch]$LocalPortableV1
+    [switch]$LocalPortableV1,
+    [switch]$PublicFirstInstall
 )
 $ErrorActionPreference='Stop'
+if ($PublicFirstInstall -and (!$UseDeploymentScopedStorage -or !$EnableSignedDecision -or !$UpdateVersion -or
+    !$UpdateHelperPath -or !$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath -or
+    $EnableUpdateInstall -or $AuthorizationOnlyTrial -or $HostedSourceFixture)) {
+    throw 'Public first-install requires the scoped signed-license manual installation build'
+}
 if ($LocalPortableV1 -and !$AuthorizationOnlyTrial) { throw 'Local portable v1 requires the scoped portable build' }
 if ($AuthorizationOnlyTrial -and (!$UseDeploymentScopedStorage -or !$EnableSignedDecision -or
     $HostedSourceFixture -or $UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion -or
@@ -165,6 +171,7 @@ internal static class CandidateTrust {
     $defines=@('CHEZHI_LICENSED')
     if ($AuthorizationOnlyTrial) { $defines += 'CHEZHI_AUTHORIZATION_ONLY_TRIAL' }
     if ($LocalPortableV1) { $defines += 'CHEZHI_LOCAL_PORTABLE_V1' }
+    if ($PublicFirstInstall) { $defines += 'CHEZHI_PUBLIC_FIRST_INSTALL' }
     $updateStamp=$null
     if ($UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion) {
         if (!$UpdateHelperPath -or !$UpdateHelperSha256 -or !$UpdateVersion) { throw 'Update preview requires helper, trusted digest and version together' }
@@ -207,6 +214,7 @@ internal static class CandidateTrust {
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
+    if ($PublicFirstInstall) { $manifest.publicFirstInstallProduct='CheZhiCampusPublic' }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }
     if ($LocalPortableV1) { $manifest.localPortableVersion='1.0.0' }
     if ($AuthorizationOnlyTrial) {

@@ -16,7 +16,11 @@ using Microsoft.Win32;
 
 internal static class ManualInstaller
 {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+    internal const string Product = "CheZhiCampusPublic";
+#else
     internal const string Product = "CheZhiCampus";
+#endif
     private const string MainExe = "CheZhi-LicensedCandidate.exe";
     private const string DestinationFile = "destination.txt";
 
@@ -28,7 +32,7 @@ internal static class ManualInstaller
         var root = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
         if (!String.Equals(Path.GetFileName(root), Product, StringComparison.OrdinalIgnoreCase) ||
             root.StartsWith(transactionRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("安装目录必须是独立的 CheZhiCampus 文件夹。");
+            throw new IOException("安装目录必须是独立的 " + Product + " 文件夹。");
         if (new DriveInfo(Path.GetPathRoot(root)).DriveType != DriveType.Fixed)
             throw new IOException("请选择本机固定磁盘上的安装目录。");
         for (var parent = Directory.GetParent(root); parent != null; parent = parent.Parent)
@@ -279,7 +283,7 @@ internal static class ManualInstaller
 
     private static string BackupDirectory(string work, string root, string id)
     {
-        return id == "" ? work : Path.Combine(Path.GetDirectoryName(root), ".CheZhiCampus-rollback-" + id);
+        return id == "" ? work : Path.Combine(Path.GetDirectoryName(root), "." + Product + "-rollback-" + id);
     }
 
     private static string[] ReadDestination(string work)
@@ -449,7 +453,7 @@ internal static class ManualInstaller
             if (installed == null)
             {
                 using (var picker = new FolderBrowserDialog {
-                    Description = "选择安装位置。安装器将在所选位置下创建 CheZhiCampus 文件夹。",
+                    Description = "选择安装位置。安装器将在所选位置下创建 " + Product + " 文件夹。",
                     SelectedPath = local,
                     ShowNewFolderButton = true })
                 {

@@ -2674,7 +2674,7 @@ internal static class Program
             trayRecover = trayMenu.Items.Add("核对遗留服务事务", null, async delegate { ShowFromTray(); await RecoverInterruptedJournalAsync(); });
             trayMenu.Opening += delegate { RefreshOperationPermissions(); };
             trayMenu.Items.Add(new ToolStripSeparator());
-#if CHEZHI_UPDATE_PREVIEW
+#if CHEZHI_UPDATE_PREVIEW && !CHEZHI_PUBLIC_FIRST_INSTALL
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
 #if CHEZHI_DESKTOP_HANDOFF
                 using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
@@ -2766,7 +2766,7 @@ internal static class Program
 #endif
                     SubscribeNetworkChanges(); RunStartupChecksAsync();
                 }
-#if CHEZHI_UPDATE_PREVIEW
+#if CHEZHI_UPDATE_PREVIEW && !CHEZHI_PUBLIC_FIRST_INSTALL
                 if (!isSelfTest) CheckStartupUpdate();
 #endif
             };
@@ -7395,7 +7395,11 @@ internal static class Program
         }
 
         private const string LoginPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        private const string LoginName = "CheZhiCampusPublic";
+#else
         private const string LoginName = "CheZhiCampus";
+#endif
         private static string LoginCommand { get { return "\"" + Application.ExecutablePath + "\""; } }
         private static bool LoginEnabled()
         {

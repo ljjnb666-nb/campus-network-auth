@@ -8,12 +8,17 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory, ParameterSetName='Upgrade')][string]$PreviousPackageManifest,
     [Parameter(Mandatory, ParameterSetName='Initial')][switch]$InitialInstall,
+    [Parameter(Mandatory, ParameterSetName='PublicInitial')][switch]$PublicFirstInstall,
     [switch]$HostedSourceFixture,
     [switch]$IncludeManualInstaller
 )
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $main = 'CheZhi-LicensedCandidate.exe'
-$product = 'CheZhiCampus'
+$product = if ($PublicFirstInstall) { 'CheZhiCampusPublic' } else { 'CheZhiCampus' }
+if ($PublicFirstInstall -and ($HostedSourceFixture -or !$IncludeManualInstaller)) {
+    throw 'Public first-install requires the tracked, guarded manual installer'
+}
 $source = Get-Item -LiteralPath $CandidateDirectory
 if (!$source.PSIsContainer -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'Expected the licensed build directory.'
@@ -29,8 +34,15 @@ function Get-VerifiedFile([string]$Path, [string]$Digest) {
 }
 $manifest = Get-Content -LiteralPath (Join-Path $source.FullName 'candidate-manifest.json') -Raw | ConvertFrom-Json
 $version = $manifest.updateVersion
-if ($manifest.status -cne 'NON_RELEASE_CANDIDATE' -or $manifest.updateInstall -isnot [bool] -or
-    !$manifest.updateInstall -or $manifest.velopackVersion -cne '1.2.161' -or
+if ($PublicFirstInstall) {
+    if ($manifest.publicFirstInstallProduct -cne $product -or $manifest.updateInstall -or
+        $manifest.signedDecision -ne $true -or $manifest.deploymentScopedStorage -ne $true) {
+        throw 'Expected the independent manual-only public candidate'
+    }
+} elseif ($manifest.publicFirstInstallProduct -or $manifest.updateInstall -isnot [bool] -or !$manifest.updateInstall) {
+    throw 'Expected an installation-enabled historical product candidate'
+}
+if ($manifest.status -cne 'NON_RELEASE_CANDIDATE' -or $manifest.velopackVersion -cne '1.2.161' -or
     $version -notmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z' -or
     $manifest.sourceCommit -cnotmatch '\A[0-9a-f]{40}\z') {
     throw 'Expected an installation-enabled licensed candidate built with Velopack 1.2.161.'
@@ -73,7 +85,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Upgrade') {
         if ($LASTEXITCODE -ne 0) { throw 'Previous full package did not match its declared identity.' }
     } finally { Pop-Location }
     $previousRecord = [ordered]@{ version = $previous.version; sha256 = $previousPackage[0].sha256 }
-} elseif (!$InitialInstall) {
+} elseif (!$InitialInstall -and !$PublicFirstInstall) {
     throw 'First-time packaging requires explicit -InitialInstall.'
 }
 $config = Join-Path $PSScriptRoot '../app.config'
@@ -121,7 +133,8 @@ try {
     if ($setups.Count -ne 1 -or $packages.Count -ne 1) { throw 'Expected one full package and one installer.' }
     Push-Location -LiteralPath $PSScriptRoot
     try {
-        go run ./cmd/audit-bundle $setups[0].FullName $packages[0].FullName $version
+        [string[]]$auditOptions = @(if ($PublicFirstInstall) { '--public-first-install' })
+        go run ./cmd/audit-bundle @auditOptions $setups[0].FullName $packages[0].FullName $version
         if ($LASTEXITCODE -ne 0) { throw 'Setup and full package verification failed.' }
     } finally { Pop-Location }
     $packagedFiles = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
@@ -142,7 +155,7 @@ try {
     } finally { $zip.Dispose() }
     $manual = $null
     if ($IncludeManualInstaller) {
-        $manual = Join-Path $temp 'CheZhiCampus-Manual-Setup.exe'
+        $manual = Join-Path $temp "$product-Manual-Setup.exe"
         $settings = Join-Path $temp 'ManualInstallerBuild.cs'
         $expectedFiles = foreach ($entry in $files.GetEnumerator()) {
             '        {{ "{0}", "{1}" }},' -f $entry.Key, $entry.Value.ToUpperInvariant()
@@ -157,7 +170,8 @@ $($expectedFiles -join [Environment]::NewLine)
 }
 "@ | Set-Content -LiteralPath $settings -Encoding utf8
         $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-        & $csc /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Xml.dll "/out:$manual" `
+        [string[]]$manualDefines = @(if ($PublicFirstInstall) { '/define:CHEZHI_PUBLIC_FIRST_INSTALL' })
+        & $csc @manualDefines /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Xml.dll "/out:$manual" `
             "/resource:$($setups[0].FullName),VelopackSetup" $settings `
             (Join-Path $PSScriptRoot 'desktop/ManualInstaller.cs') (Join-Path $PSScriptRoot 'desktop/ManualInstallerProcess.cs') `
             (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')
