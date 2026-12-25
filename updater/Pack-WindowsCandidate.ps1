@@ -9,6 +9,8 @@ param(
     [Parameter(Mandatory, ParameterSetName='Upgrade')][string]$PreviousPackageManifest,
     [Parameter(Mandatory, ParameterSetName='Initial')][switch]$InitialInstall,
     [Parameter(Mandatory, ParameterSetName='PublicInitial')][switch]$PublicFirstInstall,
+    [Parameter(Mandatory, ParameterSetName='PublicInitial')][string]$PublicNativeSourceArchive,
+    [Parameter(Mandatory, ParameterSetName='PublicInitial')][string]$PublicManagedSdkCheckout,
     [switch]$HostedSourceFixture,
     [switch]$IncludeManualInstaller
 )
@@ -60,6 +62,18 @@ if ($HostedSourceFixture) {
     $changes = & git --no-optional-locks -C $PSScriptRoot status --porcelain=v1 --untracked-files=no
     if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Packaging checkout contains tracked changes.' }
 }
+$publicSdk = $null
+if ($PublicFirstInstall) {
+    $publicSdk = & (Join-Path $PSScriptRoot '../scripts/Assert-PublicFirstInstallSdk.ps1') -NativeSourceArchive $PublicNativeSourceArchive -NativeDll (Join-Path $source.FullName 'chezhi_license_sdk.dll') -DesktopSource $checkout -Version $version
+    & (Join-Path $PSScriptRoot '../scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $PublicManagedSdkCheckout -ExpectedSource $publicSdk.managedSdkCommit
+    if ($manifest.nativeSdkSourceVerified -ne $true -or $manifest.managedSdkSourceVerified -ne $true -or
+        $manifest.nativeSdkSource -cne $publicSdk.nativeSdkCommit -or $manifest.nativeSdkTree -cne $publicSdk.nativeSdkTree -or
+        $manifest.sdkSha256 -ine $publicSdk.nativeDllSha256 -or $manifest.managedSdkSource -cne $publicSdk.managedSdkCommit -or
+        $manifest.nativeSourceArchiveSha256 -cne $publicSdk.nativeSourceArchiveSha256 -or
+        $manifest.publicSdkRegistrySha256 -cne $publicSdk.registrySha256) {
+        throw 'Candidate does not bind the registered public SDK sources'
+    }
+}
 $previousRecord = $null
 if ($PSCmdlet.ParameterSetName -eq 'Upgrade') {
     $previousFile = Get-Item -LiteralPath $PreviousPackageManifest
@@ -97,6 +111,9 @@ $files = [ordered]@{
     'Velopack.dll' = '56CE5247B40CA20F6EBFFA7CB388FB847BD666BA778D85B7494FD8F10F263E17'
     'Newtonsoft.Json.dll' = 'E0C40CFC6AA59C6DCA061D5054FAA9DD6EC8C8F1E626E34B713C157A9EB202B3'
 }
+if ($publicSdk -and $DotnetSha256 -ine '64A0B49BE5CCE1C90C1D980FC195EB851BE503FC6C66A314DF5CCFD06308B0CD') {
+    throw 'Public first-install runtime host digest is not the approved .NET 10.0.16 Windows x64 host'
+}
 $runtime = Get-VerifiedFile $Dotnet $DotnetSha256
 $vpkDigest = '2b56ce117f803fc70c103cb423bd040e395e40370f6ff6e10818e9ff9c26a323'
 $vpk = Get-VerifiedFile $VpkArchive $vpkDigest
@@ -113,6 +130,22 @@ try {
         $staged = Join-Path $stage $name
         [IO.File]::Copy($inputFile, $staged)
         $null = Get-VerifiedFile $staged $files[$name]
+    }
+    if ($publicSdk) {
+        $app = [Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes((Join-Path $stage $main)))
+        $metadata = @($app.GetCustomAttributesData() | Where-Object { $_.AttributeType.FullName -ceq 'System.Reflection.AssemblyMetadataAttribute' })
+        foreach ($entry in @{
+            SourceCommit = $checkout
+            PublicSdkRegistrySHA256 = $publicSdk.registrySha256
+        }.GetEnumerator()) {
+            $matches = @($metadata | Where-Object {
+                $_.ConstructorArguments[0].Value -ceq $entry.Key -and $_.ConstructorArguments[1].Value -ceq $entry.Value
+            })
+            if ($matches.Count -ne 1) { throw "Executable does not bind $($entry.Key)" }
+        }
+        if ((Get-FileHash -LiteralPath (Join-Path $stage 'chezhi_license_sdk.dll')).Hash -cne $publicSdk.nativeDllSha256) {
+            throw 'Staged public DLL digest mismatch'
+        }
     }
     $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $stage $main))
     if ($versionInfo.FileVersion -cne "$version.0" -or $versionInfo.ProductVersion -cne $version) {
@@ -193,9 +226,9 @@ $($expectedFiles -join [Environment]::NewLine)
         version = $version
         sourceCommit = $manifest.sourceCommit
         sourceKind = $manifest.sourceKind
-        # Packaging checks bytes and does not independently verify SDK sources.
-        managedSdkSourceVerified = $false
-        nativeSdkSourceVerified = $false
+        # Public packaging rechecks registered source inputs. The historical path retains its existing checks.
+        managedSdkSourceVerified = [bool]$publicSdk
+        nativeSdkSourceVerified = [bool]$publicSdk
         previousPackage = $previousRecord
         runtime = 'win-x64'
         mainExe = $main
@@ -209,7 +242,8 @@ $($expectedFiles -join [Environment]::NewLine)
             [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
         })
     }
-    $record | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $targetStage 'package-manifest.json') -Encoding utf8
+    if ($publicSdk) { $record.publicSdkRegistration = $publicSdk }
+    $record | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $targetStage 'package-manifest.json') -Encoding utf8
     [IO.Directory]::Move($targetStage, $destination)
     $targetStage = $null
     Write-Output $destination

@@ -25,7 +25,8 @@ param(
     [switch]$EnableSignedDecision,
     [switch]$AuthorizationOnlyTrial,
     [switch]$LocalPortableV1,
-    [switch]$PublicFirstInstall
+    [switch]$PublicFirstInstall,
+    [string]$PublicNativeSourceArchive
 )
 $ErrorActionPreference='Stop'
 if ($PublicFirstInstall -and (!$UseDeploymentScopedStorage -or !$EnableSignedDecision -or !$UpdateVersion -or
@@ -88,6 +89,16 @@ if ($nativeSdkDigest -ine $SdkSha256) { throw 'SDK hash mismatch' }
 # Auditor-reviewed native build input, independent of the vendored managed files.
 $approvedNativeSdkSource = '0ddc002026dc411f44924fa60a410fdfb2059240'
 $approvedNativeSdkDigest = 'b0fd90e4c758ff78f2cb8a05bd5f392db9b5d65f28e68de4f4ecd79747b3dcce'
+$publicSdk = $null
+if ($PublicFirstInstall) {
+    if (!$PublicNativeSourceArchive -or !$ReviewedNativeSdkSource) { throw 'Public SDK source registration and archive are required' }
+    $publicSdk = & (Join-Path $PSScriptRoot 'scripts/Assert-PublicFirstInstallSdk.ps1') -NativeSourceArchive $PublicNativeSourceArchive -NativeDll $sdk -DesktopSource $actualSource -Version $UpdateVersion
+    if ($ReviewedManagedSdkSource -cne $publicSdk.managedSdkCommit) { throw 'Public managed SDK registration mismatch' }
+    $approvedNativeSdkSource = $publicSdk.nativeSdkCommit
+    $approvedNativeSdkDigest = $publicSdk.nativeDllSha256
+} elseif ($PublicNativeSourceArchive) {
+    throw 'Public SDK archive is only supported for the independent public installer'
+}
 $nativeSdkSourceVerified = $nativeSdkDigest -ieq $approvedNativeSdkDigest
 if ($ReviewedNativeSdkSource -and
     ($ReviewedNativeSdkSource -cne $approvedNativeSdkSource -or !$nativeSdkSourceVerified)) {
@@ -136,10 +147,12 @@ try {
     $decision=if ($EnableSignedDecision) {'true'} else {'false'}
     $scopedStorage=if ($UseDeploymentScopedStorage) {'true'} else {'false'}
     $trust=Join-Path $out 'CandidateTrust.cs'
+    $registeredMetadata = if ($publicSdk) { "[assembly: System.Reflection.AssemblyMetadata(""PublicSdkRegistrySHA256"", ""$($publicSdk.registrySha256)"")]" } else { "" }
     $origin64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Origin))
     @"
 using System;
 using System.Text;
+$registeredMetadata
 internal static class CandidateTrust {
     internal static readonly string Origin=Encoding.UTF8.GetString(Convert.FromBase64String("$origin64"));
     internal static readonly byte[] DllHash=Convert.FromBase64String("$(HexBase64 $SdkSha256)");
@@ -214,7 +227,12 @@ internal static class CandidateTrust {
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
-    if ($PublicFirstInstall) { $manifest.publicFirstInstallProduct='CheZhiCampusPublic' }
+    if ($publicSdk) {
+        $manifest.publicFirstInstallProduct = $publicSdk.product
+        $manifest.publicSdkRegistrySha256 = $publicSdk.registrySha256
+        $manifest.nativeSdkTree = $publicSdk.nativeSdkTree
+        $manifest.nativeSourceArchiveSha256 = $publicSdk.nativeSourceArchiveSha256
+    }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }
     if ($LocalPortableV1) { $manifest.localPortableVersion='1.0.0' }
     if ($AuthorizationOnlyTrial) {
