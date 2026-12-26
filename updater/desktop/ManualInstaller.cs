@@ -236,6 +236,15 @@ internal static class ManualInstaller
         var preparation = Path.Combine(work, "preparing");
         WriteJournalFile(preparation, installed == null ? "fresh" :
             (damagedManifest ? "damaged:" : "") + installed.ToString());
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        if (installed == null)
+        {
+            using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath))
+                CaptureFreshShellBaseline(work, target, uninstall,
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs));
+        }
+#endif
         File.Move(preparation, pending);
         try
         {
@@ -306,7 +315,7 @@ internal static class ManualInstaller
         }
     }
 
-    internal static void RestoreInterrupted(string worker, string root)
+    internal static void RestoreInterrupted(string worker, string root, Action<string, string> restorePublicShell = null)
     {
         var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
         if (!DesktopUpdateLease.HasManualRecovery(work)) return;
@@ -349,17 +358,150 @@ internal static class ManualInstaller
             {
                 if (installed != null && ReadRecoveryVersion(previous, damaged) != installed)
                     throw new IOException("旧版备份未通过版本校验。");
-                if (Directory.Exists(root))
+                if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                    throw new SecurityException("待恢复安装目录类型无效。");
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                if (installed == null)
                 {
-                    if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
-                        throw new SecurityException("待恢复安装目录类型无效。");
-                    Directory.Move(root, Path.Combine(backup, "interrupted-" + Guid.NewGuid().ToString("N")));
+                    if (PathExists(root) && (File.GetAttributes(root) & FileAttributes.Directory) == 0)
+                        throw new SecurityException("Public recovery destination is not an installation directory.");
+                    if (restorePublicShell != null) restorePublicShell(work, root);
+                    else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
+                        RestoreFreshShell(work, root, uninstall,
+                            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                            Environment.GetFolderPath(Environment.SpecialFolder.Programs));
                 }
+#endif
+                if (Directory.Exists(root))
+                    Directory.Move(root, Path.Combine(backup, "interrupted-" + Guid.NewGuid().ToString("N")));
                 if (installed != null) Directory.Move(previous, root);
             }
         }
         RetireJournal(worker, work);
     }
+
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+    private const string FreshShellFile = "fresh-shell-version";
+    private const string UninstallPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+
+    private static bool PathExists(string path)
+    {
+        try { File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    private static string[] PublicLinks(string desktop, string programs)
+    {
+        var paths = new System.Collections.Generic.List<string>();
+        foreach (var folder in new[] { desktop, programs })
+        {
+            if (String.IsNullOrEmpty(folder) || !Path.IsPathRooted(folder) ||
+                new DriveInfo(Path.GetPathRoot(folder)).DriveType != DriveType.Fixed)
+                throw new SecurityException("Cannot identify the current user's local shortcut folder.");
+            for (var dir = new DirectoryInfo(folder); dir != null; dir = dir.Parent)
+                if (PathExists(dir.FullName) &&
+                    (File.GetAttributes(dir.FullName) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                    throw new SecurityException("Shortcut folder is not a normal local directory.");
+            var path = Path.Combine(folder, Product + ".lnk");
+            if (!paths.Exists(existing => EqualPath(existing, path))) paths.Add(path);
+        }
+        return paths.ToArray();
+    }
+
+    internal static void CaptureFreshShellBaseline(string work, Version target, RegistryKey uninstall, string desktop, string programs)
+    {
+        using (var entry = uninstall == null ? null : uninstall.OpenSubKey(Product))
+        {
+            if (entry != null) throw new SecurityException("Public uninstall registration already exists.");
+        }
+        var links = PublicLinks(desktop, programs);
+        foreach (var link in links)
+            if (PathExists(link)) throw new SecurityException("A public shortcut already exists.");
+        WriteJournalFile(Path.Combine(work, FreshShellFile), target.ToString(3) + "\n" + String.Join("\n", links));
+    }
+
+    private static bool EqualPath(string first, string second)
+    {
+        return String.Equals(first, second, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string RegistryText(RegistryKey entry, string name)
+    {
+        return entry.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+    }
+
+    private static bool CheckOwnedRegistration(RegistryKey uninstall, string root, string version)
+    {
+        using (var entry = uninstall == null ? null : uninstall.OpenSubKey(Product))
+        {
+            if (entry == null) return false;
+            var command = "\"" + Path.Combine(root, "Update.exe") + "\" --uninstall";
+            if (entry.SubKeyCount != 0 ||
+                RegistryText(entry, "DisplayName") != Product ||
+                RegistryText(entry, "DisplayVersion") != version ||
+                !EqualPath(RegistryText(entry, "InstallLocation"), root) ||
+                !EqualPath(RegistryText(entry, "DisplayIcon"), Path.Combine(root, "current", MainExe)) ||
+                !EqualPath(RegistryText(entry, "UninstallString"), command) ||
+                !EqualPath(RegistryText(entry, "QuietUninstallString"), command + " --silent"))
+                throw new SecurityException("Public uninstall registration does not belong to this transaction.");
+            string[] knownValues = { "DisplayName", "DisplayVersion", "InstallLocation", "DisplayIcon", "UninstallString",
+                "QuietUninstallString", "InstallDate", "Publisher", "EstimatedSize", "NoModify", "NoRepair", "Language" };
+            foreach (var name in entry.GetValueNames())
+                if (!Array.Exists(knownValues, value => EqualPath(name, value)))
+                    throw new SecurityException("Public uninstall registration contains unrecognized data.");
+            return true;
+        }
+    }
+
+    private static bool CheckOwnedShortcut(string path, string root)
+    {
+        if (!PathExists(path)) return false;
+        if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new SecurityException("Public shortcut is not a normal file.");
+        object shell = null, shortcut = null;
+        try
+        {
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            shortcut = ((dynamic)shell).CreateShortcut(path);
+            dynamic link = shortcut;
+            var current = Path.Combine(root, "current");
+            if (!EqualPath((string)link.TargetPath, Path.Combine(current, MainExe)) ||
+                !EqualPath((string)link.WorkingDirectory, current) || (string)link.Arguments != "")
+                throw new SecurityException("Public shortcut does not belong to this transaction.");
+            return true;
+        }
+        finally
+        {
+            if (shortcut != null) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
+            if (shell != null) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+        }
+    }
+
+    internal static void RestoreFreshShell(string work, string root, RegistryKey uninstall, string desktop, string programs)
+    {
+        var baseline = Path.Combine(work, FreshShellFile);
+        var meta = new FileInfo(baseline);
+        if (!meta.Exists || (meta.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || meta.Length > 16384)
+            throw new SecurityException("Missing or invalid fresh public shell baseline. Recovery remains pending.");
+        var paths = PublicLinks(desktop, programs);
+        var version = ManualInstallerBuild.Version;
+        if (File.ReadAllText(baseline) != version + "\n" + String.Join("\n", paths))
+            throw new SecurityException("Public shell baseline does not match the installer version or shortcut folders.");
+        // Validate every artifact before mutating any. Missing artifacts are also valid on retry.
+        CheckOwnedRegistration(uninstall, root, version);
+        foreach (var path in paths) CheckOwnedShortcut(path, root);
+        foreach (var path in paths)
+            if (CheckOwnedShortcut(path, root)) File.Delete(path);
+        if (CheckOwnedRegistration(uninstall, root, version))
+            uninstall.DeleteSubKey(Product, false);
+        // Leave pending in place on any failure. RetireJournal is only called after shell and files recover.
+        foreach (var path in paths)
+            if (PathExists(path)) throw new IOException("Public shortcut remains after recovery.");
+        using (var entry = uninstall == null ? null : uninstall.OpenSubKey(Product))
+            if (entry != null) throw new IOException("Public uninstall registration remains after recovery.");
+    }
+#endif
 
     private static Version ReadRecoveryVersion(string root, bool damaged)
     {
