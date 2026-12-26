@@ -75,17 +75,21 @@ internal static class PublicFreshRecovery
                 string worker = Path.Combine(scratch, "worker");
                 string root = Path.Combine(scratch, ManualInstaller.Product);
                 string work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
-                string desktop = Path.Combine(scratch, "desktop"), programs = Path.Combine(scratch, "programs");
+                string desktop = Path.Combine(scratch, "desktop"), startMenu = Path.Combine(scratch, "start-menu");
+                string programs = Path.Combine(startMenu, "Programs");
+                string redirectedPrograms = Path.Combine(scratch, "redirectedPrograms");
                 string current = Path.Combine(root, "current");
-                foreach (var path in new[] { work, desktop, programs }) Directory.CreateDirectory(path);
+                foreach (var path in new[] { work, desktop, programs, redirectedPrograms }) Directory.CreateDirectory(path);
                 string pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
                 string name = ManualInstaller.Product + ".lnk";
                 string first = Path.Combine(desktop, name), second = Path.Combine(programs, name);
                 string other = Path.Combine(programs, "CheZhiCampus.lnk");
                 using (registry.CreateSubKey("CheZhiCampus")) {}
                 WriteLink(other, current);
+                string redirectedLink = Path.Combine(redirectedPrograms, name);
+                WriteLink(redirectedLink, current);
                 var target = Version.Parse("1.0.0");
-                Action capture = () => ManualInstaller.CaptureFreshShellBaseline(work, target, registry, desktop, programs);
+                Action capture = () => ManualInstaller.CaptureFreshShellBaseline(work, root, "", target, registry, desktop, startMenu);
                 Register(registry, root);
                 Refuses<SecurityException>(capture);
                 registry.DeleteSubKey(ManualInstaller.Product);
@@ -96,13 +100,43 @@ internal static class PublicFreshRecovery
 
                 Directory.CreateDirectory(current);
                 File.WriteAllText(pending, "fresh");
-                File.WriteAllText(Path.Combine(work, "destination.txt"), root + "\n");
+                string destinationFile = Path.Combine(work, "destination.txt");
+                File.WriteAllText(destinationFile, root + "\n");
                 File.WriteAllText(Path.Combine(work, "VelopackSetup.exe"), "fixture");
                 WriteLink(first, current);
                 WriteLink(second, current);
                 Register(registry, root);
                 Action restore = () => ManualInstaller.RestoreInterrupted(worker, root,
-                    (journal, destination) => ManualInstaller.RestoreFreshShell(journal, destination, registry, desktop, programs));
+                    (journal, destination, record) => ManualInstaller.RestoreFreshShell(journal, destination, record, registry, desktop, startMenu));
+
+
+                string otherFile = Path.Combine(root, "unrelated.txt");
+                File.WriteAllText(otherFile, "keep");
+                Action unchanged = () => Require(File.Exists(pending) && File.ReadAllText(otherFile) == "keep" &&
+                    File.Exists(first) && File.Exists(second) && Has(registry, ManualInstaller.Product) &&
+                    Directory.GetDirectories(worker, "manual-history-*").Length == 0 &&
+                    Directory.GetDirectories(work, "interrupted-*").Length == 0);
+                File.Delete(destinationFile);
+                Refuses<SecurityException>(restore);
+                unchanged();
+                File.WriteAllText(destinationFile, Path.Combine(scratch, "DifferentProduct") + "\n");
+                Refuses<SecurityException>(restore);
+                unchanged();
+                File.WriteAllText(destinationFile, scratch + @"\.\CheZhiCampusPublic" + "\n");
+                Refuses<SecurityException>(restore);
+                unchanged();
+                File.WriteAllText(destinationFile, root + "\n");
+                string ownership = Path.Combine(work, "fresh-shell-version");
+                string originalOwnership = File.ReadAllText(ownership);
+                File.WriteAllText(ownership, originalOwnership.Replace(root, Path.Combine(scratch, "DifferentProduct")));
+                Refuses<SecurityException>(restore);
+                unchanged();
+                File.WriteAllText(ownership, originalOwnership);
+                using (var entry = registry.OpenSubKey(ManualInstaller.Product, true)) entry.DeleteValue("QuietUninstallString");
+                Refuses<SecurityException>(restore);
+                unchanged();
+                Register(registry, root);
+                Console.WriteLine("PASS missing, mismatched and noncanonical destination; wrong owner root; partial registry write leaves all state unchanged");
 
                 // Reproduce the observed rollback boundary: the installation directory has already been moved.
                 Directory.Move(root, Path.Combine(work, "interrupted-fixture"));
@@ -111,7 +145,7 @@ internal static class PublicFreshRecovery
                 File.Delete(baseline);
                 Refuses<SecurityException>(restore);
                 File.WriteAllText(baseline, evidence);
-                Refuses<SecurityException>(() => ManualInstaller.RestoreFreshShell(work, root, registry, desktop, scratch));
+                Refuses<SecurityException>(() => ManualInstaller.RestoreFreshShell(work, root, new[] { root, "" }, registry, desktop, scratch));
                 Register(registry, Path.Combine(scratch, "DifferentProduct"));
                 Refuses<SecurityException>(restore);
                 Require(File.Exists(pending) && File.Exists(first) && File.Exists(second) && Has(registry, ManualInstaller.Product));
@@ -127,10 +161,10 @@ internal static class PublicFreshRecovery
                 restore();
                 restore();
                 Require(!File.Exists(pending) && !Directory.Exists(root) && !File.Exists(first) && !File.Exists(second));
-                Require(!Has(registry, ManualInstaller.Product) && Has(registry, "CheZhiCampus") && File.Exists(other));
+                Require(!Has(registry, ManualInstaller.Product) && Has(registry, "CheZhiCampus") && File.Exists(other) && File.Exists(redirectedLink));
                 string[] archives = Directory.GetDirectories(worker, "manual-history-*");
                 Require(archives.Length == 1 && File.ReadAllText(Path.Combine(archives[0], "finished")) == "fresh");
-                Console.WriteLine("PASS absent destination with stale registration and shortcuts; mismatch refusal; partial cleanup retry; unrelated artifacts preserved");
+                Console.WriteLine("PASS absent destination with stale registration and shortcuts; mismatch refusal; partial cleanup retry; unrelated artifacts and independently redirected Programs link preserved");
             }
         }
         finally

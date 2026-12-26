@@ -240,9 +240,8 @@ internal static class ManualInstaller
         if (installed == null)
         {
             using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath))
-                CaptureFreshShellBaseline(work, target, uninstall,
-                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                    Environment.GetFolderPath(Environment.SpecialFolder.Programs));
+                CaptureFreshShellBaseline(work, root, backupId, target, uninstall,
+                    PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
         }
 #endif
         File.Move(preparation, pending);
@@ -315,11 +314,16 @@ internal static class ManualInstaller
         }
     }
 
-    internal static void RestoreInterrupted(string worker, string root, Action<string, string> restorePublicShell = null)
+    internal static void RestoreInterrupted(string worker, string root, Action<string, string, string[]> restorePublicShell = null)
     {
         var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
         if (!DesktopUpdateLease.HasManualRecovery(work)) return;
         var destination = ReadDestination(work);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        if (destination == null || !String.Equals(root, destination[0], StringComparison.Ordinal) ||
+            !String.Equals(root, ValidateInstallRoot(root, worker), StringComparison.Ordinal))
+            throw new SecurityException("Missing or noncanonical public recovery destination.");
+#endif
         string id = destination == null ? "" : destination[1];
         if (destination != null && (!String.Equals(destination[0], root, StringComparison.OrdinalIgnoreCase) ||
             (id == "") != SameVolume(worker, root)))
@@ -365,11 +369,10 @@ internal static class ManualInstaller
                 {
                     if (PathExists(root) && (File.GetAttributes(root) & FileAttributes.Directory) == 0)
                         throw new SecurityException("Public recovery destination is not an installation directory.");
-                    if (restorePublicShell != null) restorePublicShell(work, root);
+                    if (restorePublicShell != null) restorePublicShell(work, root, destination);
                     else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
-                        RestoreFreshShell(work, root, uninstall,
-                            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                            Environment.GetFolderPath(Environment.SpecialFolder.Programs));
+                        RestoreFreshShell(work, root, destination, uninstall,
+                            PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
                 }
 #endif
                 if (Directory.Exists(root))
@@ -391,10 +394,30 @@ internal static class ManualInstaller
         catch (DirectoryNotFoundException) { return false; }
     }
 
-    private static string[] PublicLinks(string desktop, string programs)
+    private static readonly Guid PublicDesktop = new Guid("B4BFCC3A-DB2C-424C-B029-7FE99A87C641");
+    private static readonly Guid PublicStartMenu = new Guid("625B53C3-AB48-4EC1-BA1F-A1EF4146FC19");
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(ref Guid folder, uint flags, IntPtr token, out IntPtr path);
+
+    private static string PublicKnownFolder(Guid folder)
+    {
+        IntPtr path;
+        int result = SHGetKnownFolderPath(ref folder, 0, IntPtr.Zero, out path);
+        try
+        {
+            if (result != 0 || path == IntPtr.Zero) throw new SecurityException("Cannot resolve the public shortcut folder.");
+            return System.Runtime.InteropServices.Marshal.PtrToStringUni(path);
+        }
+        finally { System.Runtime.InteropServices.Marshal.FreeCoTaskMem(path); }
+    }
+
+    private static string[] PublicLinks(string desktop, string startMenu)
     {
         var paths = new System.Collections.Generic.List<string>();
-        foreach (var folder in new[] { desktop, programs })
+        if (String.IsNullOrEmpty(startMenu)) throw new SecurityException("Cannot identify the current user Start Menu.");
+        // Velopack 1.2.161 uses FOLDERID_StartMenu + Programs, even if FOLDERID_Programs is redirected.
+        foreach (var folder in new[] { desktop, Path.Combine(startMenu, "Programs") })
         {
             if (String.IsNullOrEmpty(folder) || !Path.IsPathRooted(folder) ||
                 new DriveInfo(Path.GetPathRoot(folder)).DriveType != DriveType.Fixed)
@@ -409,16 +432,16 @@ internal static class ManualInstaller
         return paths.ToArray();
     }
 
-    internal static void CaptureFreshShellBaseline(string work, Version target, RegistryKey uninstall, string desktop, string programs)
+    internal static void CaptureFreshShellBaseline(string work, string root, string backupId, Version target, RegistryKey uninstall, string desktop, string startMenu)
     {
         using (var entry = uninstall == null ? null : uninstall.OpenSubKey(Product))
         {
             if (entry != null) throw new SecurityException("Public uninstall registration already exists.");
         }
-        var links = PublicLinks(desktop, programs);
+        var links = PublicLinks(desktop, startMenu);
         foreach (var link in links)
             if (PathExists(link)) throw new SecurityException("A public shortcut already exists.");
-        WriteJournalFile(Path.Combine(work, FreshShellFile), target.ToString(3) + "\n" + String.Join("\n", links));
+        WriteJournalFile(Path.Combine(work, FreshShellFile), FreshShellRecord(root, backupId, target.ToString(3), links));
     }
 
     private static bool EqualPath(string first, string second)
@@ -478,16 +501,22 @@ internal static class ManualInstaller
         }
     }
 
-    internal static void RestoreFreshShell(string work, string root, RegistryKey uninstall, string desktop, string programs)
+    private static string FreshShellRecord(string root, string backupId, string version, string[] paths)
+    {
+        return version + "\n" + root + "\n" + backupId + "\n" + String.Join("\n", paths);
+    }
+
+    internal static void RestoreFreshShell(string work, string root, string[] destination, RegistryKey uninstall, string desktop, string startMenu)
     {
         var baseline = Path.Combine(work, FreshShellFile);
         var meta = new FileInfo(baseline);
         if (!meta.Exists || (meta.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || meta.Length > 16384)
             throw new SecurityException("Missing or invalid fresh public shell baseline. Recovery remains pending.");
-        var paths = PublicLinks(desktop, programs);
+        var paths = PublicLinks(desktop, startMenu);
         var version = ManualInstallerBuild.Version;
-        if (File.ReadAllText(baseline) != version + "\n" + String.Join("\n", paths))
-            throw new SecurityException("Public shell baseline does not match the installer version or shortcut folders.");
+        if (destination == null || destination.Length != 2 || destination[0] != root ||
+            File.ReadAllText(baseline) != FreshShellRecord(root, destination[1], version, paths))
+            throw new SecurityException("Public shell baseline does not match the install destination, version, or shortcut folders.");
         // Validate every artifact before mutating any. Missing artifacts are also valid on retry.
         CheckOwnedRegistration(uninstall, root, version);
         foreach (var path in paths) CheckOwnedShortcut(path, root);
@@ -575,6 +604,9 @@ internal static class ManualInstaller
                 {
                     var worker = DesktopUpdateLease.PrepareWorkerDirectory();
                     var destination = ReadDestination(Path.Combine(worker, DesktopUpdateLease.ManualDirectory));
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    if (destination == null) throw new SecurityException("Missing public recovery destination.");
+#endif
                     var recoveryRoot = ValidateInstallRoot(destination == null ? defaultRoot : destination[0], transactionRoot);
                     RestoreInterrupted(worker, recoveryRoot);
                 }
