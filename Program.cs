@@ -2695,7 +2695,7 @@ internal static class Program
                 };
                 trayMenu.Items.Add(toggle);
                 var checkUpdate = trayMenu.Items.Add("检查更新", null, delegate {
-                    if (PublicUpdatesEnabled && !publicAutomaticUpdateRunning) ShowPublicUpdatePanel();
+                    if (PublicUpdatesEnabled && !publicAutomaticUpdateRunning && publicUpdatePanel == null) ShowPublicUpdatePanel();
                 });
                 trayMenu.Opening += delegate { checkUpdate.Enabled = PublicUpdatesEnabled && !publicAutomaticUpdateRunning; };
             }
@@ -2703,7 +2703,7 @@ internal static class Program
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
 #if CHEZHI_DESKTOP_HANDOFF
                 using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
-                    DesktopInstallHandoff.IsInstalled() ? (Func<UpdatePanel.Offer, Task<bool>>)PrepareUpdateHandoffAsync : null))
+                    DesktopInstallHandoff.IsInstalled() ? (Func<UpdatePanel.Offer, Task<bool>>)(offer => PrepareUpdateHandoffAsync(offer)) : null))
                     if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate();
 #else
                 using (var updates = new UpdatePanel(null, ObserveReleaseOffer)) updates.ShowDialog(this);
@@ -6952,7 +6952,9 @@ internal static class Program
 #if CHEZHI_PUBLIC_FIRST_INSTALL
         private readonly Timer publicUpdateTimer = new Timer();
         private bool publicAutomaticUpdateRunning;
-        private bool publicUpdatePanelOpen;
+        private UpdatePanel publicUpdatePanel;
+        private System.Threading.CancellationTokenSource publicDownload;
+        private int publicHandoffConsent;
         private int publicUpdateConsentGeneration;
 
         private bool PublicUpdatesEnabled
@@ -6976,6 +6978,8 @@ internal static class Program
             if (!UpdateBuildInfo.PublicUpdatesConfigured) return;
             publicUpdateConsentGeneration++;
             updateQueryGeneration++;
+            if (publicUpdatePanel != null) publicUpdatePanel.RevokeConsent();
+            if (publicDownload != null) publicDownload.Cancel();
             try
             {
                 using (var key = Registry.CurrentUser.CreateSubKey(PrefPath))
@@ -6986,16 +6990,35 @@ internal static class Program
             catch (IOException) { SetStatus("无法保存更新设置。", ToneWarn); }
         }
 
+        private bool HasPublicUpdateConsent(int generation)
+        {
+            return generation == publicUpdateConsentGeneration && PublicUpdatesEnabled;
+        }
+
+        private async Task<bool> PreparePublicUpdateAsync(UpdatePanel.Offer offer, int generation)
+        {
+            if (!HasPublicUpdateConsent(generation) || !DesktopInstallHandoff.IsInstalled()) return false;
+            if (!await PrepareUpdateHandoffAsync(offer, () => HasPublicUpdateConsent(generation))) return false;
+            publicHandoffConsent = generation;
+            return true;
+        }
+
         private void ShowPublicUpdatePanel()
         {
-            publicUpdatePanelOpen = true;
-            try
+            if (!DesktopInstallHandoff.IsInstalled())
             {
-                using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
-                    DesktopInstallHandoff.IsInstalled() ? (Func<UpdatePanel.Offer, Task<bool>>)PrepareUpdateHandoffAsync : null))
-                    if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate();
+                DialogUI.Show(this, "当前安装目录不支持内置更新。请从获准发布渠道取得并验证安装包，按该目录的手动更新流程操作。",
+                    "软件更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
             }
-            finally { publicUpdatePanelOpen = false; }
+            int consent = publicUpdateConsentGeneration;
+            using (var updates = new UpdatePanel(null, ObserveReleaseOffer, offer => PreparePublicUpdateAsync(offer, consent),
+                () => HasPublicUpdateConsent(consent)))
+            {
+                publicUpdatePanel = updates;
+                try { if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate(); }
+                finally { publicUpdatePanel = null; }
+            }
         }
 #endif
 
@@ -7003,21 +7026,20 @@ internal static class Program
         {
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             if (!PublicUpdatesEnabled || !DesktopInstallHandoff.IsInstalled() || publicAutomaticUpdateRunning ||
-                publicUpdatePanelOpen || !IsIdleForUpdate()) return;
+                publicUpdatePanel != null || !IsIdleForUpdate()) return;
             publicAutomaticUpdateRunning = true;
             try
             {
                 int consent = publicUpdateConsentGeneration;
                 var offer = await RefreshReleaseOfferAsync();
-                if (offer == null || !PublicUpdatesEnabled || consent != publicUpdateConsentGeneration || !IsIdleForUpdate()) return;
+                if (offer == null || !HasPublicUpdateConsent(consent) || !IsIdleForUpdate()) return;
                 using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(5)))
-                    if (await UpdatePanel.Query(offer, null, timeout.Token) == null) return;
-                if (!PublicUpdatesEnabled || consent != publicUpdateConsentGeneration || !IsIdleForUpdate()) return;
-                if (await PrepareUpdateHandoffAsync(offer))
                 {
-                    if (!PublicUpdatesEnabled || consent != publicUpdateConsentGeneration) { updateHandoff.Dispose(); updateHandoff = null; }
-                    else CloseForUpdate();
+                    publicDownload = timeout;
+                    try { if (await UpdatePanel.Query(offer, null, timeout.Token) == null) return; }
+                    finally { publicDownload = null; }
                 }
+                if (await PreparePublicUpdateAsync(offer, consent)) CloseForUpdate();
             }
             catch (Exception ex)
             {
@@ -7103,9 +7125,9 @@ internal static class Program
 #endif
 #endif
 
-        private async Task<bool> PrepareUpdateHandoffAsync(UpdatePanel.Offer offer)
+        private async Task<bool> PrepareUpdateHandoffAsync(UpdatePanel.Offer offer, Func<bool> allowed = null)
         {
-            if (updateHandoff != null || !IsIdleForUpdate() || exitRequested) return false;
+            if (updateHandoff != null || !IsIdleForUpdate() || exitRequested || (allowed != null && !allowed())) return false;
             DesktopInstallHandoff handoff;
             try { handoff = await DesktopInstallHandoff.PrepareAsync(offer.offer_sha256); }
             catch (DesktopUpdateSpaceException) { throw; }
@@ -7115,7 +7137,7 @@ internal static class Program
                     e is System.ComponentModel.Win32Exception || e is System.Security.SecurityException) return false;
                 throw;
             }
-            if (IsIdleForUpdate() && !exitRequested)
+            if (IsIdleForUpdate() && !exitRequested && (allowed == null || allowed()))
             {
                 updateHandoff = handoff;
                 return true;
@@ -7141,7 +7163,11 @@ internal static class Program
                 updateHandoff = null;
                 using (handoff)
                 {
-                    if (e.CloseReason == CloseReason.UserClosing && exitRequested && IsIdleForUpdate())
+                    if (e.CloseReason == CloseReason.UserClosing && exitRequested && IsIdleForUpdate()
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                        && HasPublicUpdateConsent(publicHandoffConsent)
+#endif
+                        )
                     {
                         try
                         {

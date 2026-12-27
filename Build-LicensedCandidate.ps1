@@ -211,6 +211,14 @@ internal static class CandidateTrust {
                 @($roles | Select-Object -Unique).Count -ne 3) { throw 'Expected three separate public verification roles' }
             $linker += @("-X main.publicUpdateHost=$($configuration.hostname)", "-X main.minimumSequence=$($configuration.minimumSequence)",
                 "-X main.trustedKeys=$($roles[0])", "-X main.trustedPackageKeys=$($roles[1])", "-X main.recoveryAuthority=$($roles[2])")
+            if ($configuration.recoveryGrantHex -or $configuration.recoverySignatureHex) {
+                if ($configuration.recoveryGrantHex -cnotmatch '\A(?:[0-9a-f]{2}){1,1024}\z' -or
+                    $configuration.recoverySignatureHex -cnotmatch '\A[0-9a-f]{128}\z') {
+                    throw 'Expected an exact canonical recovery grant and detached signature in hexadecimal'
+                }
+                $linker += @("-X main.recoveryGrant=$($configuration.recoveryGrantHex)",
+                    "-X main.recoverySignature=$($configuration.recoverySignatureHex)")
+            }
             $publicUpdatesConfigured = $true
         }
         Push-Location -LiteralPath (Join-Path $PSScriptRoot 'updater')
@@ -221,6 +229,10 @@ internal static class CandidateTrust {
             $env:CGO_ENABLED = '0'
             & go build -trimpath -buildvcs=false -ldflags ($linker -join ' ') -o $UpdateHelperPath .
             if ($LASTEXITCODE -ne 0) { throw 'Public update helper build failed' }
+            if ($publicUpdatesConfigured) {
+                & $UpdateHelperPath validate-public-config
+                if ($LASTEXITCODE -ne 0) { throw 'Public updater trust configuration did not validate offline' }
+            }
         } finally {
             $env:GOARCH = $savedGoArch
             $env:CGO_ENABLED = $savedCgo

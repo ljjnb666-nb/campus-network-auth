@@ -316,7 +316,34 @@ func evaluateLocalOffer(catalog updatefeed.Catalog, root, installed string) (upd
 	return updatefeed.EvaluateOffer(catalog, installed, cohort)
 }
 
+func validatePublicDistribution() error {
+	if channel != updatefeed.PublicStable || updateTrustScope != updatefeed.SelfSignedSchema ||
+		installProduct != desktopProduct() || !validDistributionHost(publicUpdateHost) ||
+		distributionOrigin() == origin || packageMirrorHost != "" {
+		return errors.New("public update distribution is not configured")
+	}
+	return nil
+}
+
 func run(operation, approved string, desktopPID uint32) error {
+	if operation == "validate-public-config" {
+		if approved != "" || desktopPID != 0 {
+			return errors.New("configuration validation takes no arguments")
+		}
+		if err := validatePublicDistribution(); err != nil {
+			return err
+		}
+		floor, keys, err := releaseTrust()
+		if err != nil {
+			return err
+		}
+		packages, err := configuredPackageKeys(keys)
+		if err != nil {
+			return err
+		}
+		_, _, err = recoveryTrustForScope(updateTrustScope, channel, floor, keys, packages)
+		return err
+	}
 	switch operation {
 	case "check", "stats":
 		if approved != "" {
@@ -353,9 +380,8 @@ func run(operation, approved string, desktopPID uint32) error {
 		return errors.New("invalid updater build scope")
 	}
 	if channel == updatefeed.PublicStable {
-		if updateTrustScope != updatefeed.SelfSignedSchema || installProduct != desktopProduct() ||
-			!validDistributionHost(publicUpdateHost) || distributionOrigin() == origin || packageMirrorHost != "" {
-			return errors.New("public update distribution is not configured")
+		if err := validatePublicDistribution(); err != nil {
+			return err
 		}
 	}
 	if operation != "stats" {

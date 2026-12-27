@@ -47,6 +47,17 @@ internal sealed class UpdatePanel : Form
     private CancellationTokenSource operation;
     private Offer selectedOffer;
     private readonly Action<Offer> onOffer;
+    private readonly Func<bool> canUpdate;
+
+    internal void RevokeConsent()
+    {
+        if (operation != null) operation.Cancel();
+        check.Enabled = download.Enabled = false;
+#if CHEZHI_DESKTOP_HANDOFF
+        install.Enabled = false;
+#endif
+        state.Text = "自动更新已关闭。";
+    }
 #if CHEZHI_DESKTOP_HANDOFF
 #if CHEZHI_LICENSED
     private readonly Button install = Program.DialogUI.ActionButton("退出并安装");
@@ -64,9 +75,10 @@ internal sealed class UpdatePanel : Form
 #if CHEZHI_DESKTOP_HANDOFF
         , Func<Offer, Task<bool>> onInstall = null
 #endif
-        )
+        , Func<bool> canUpdate = null)
     {
         this.onOffer = onOffer;
+        this.canUpdate = canUpdate ?? (() => true);
         Text = "软件更新";
         BackColor = Color.FromArgb(247,248,255);
         ForeColor = Color.FromArgb(23,30,54);
@@ -160,6 +172,7 @@ internal sealed class UpdatePanel : Form
 
     private async Task Perform(bool stage)
     {
+        if (!canUpdate()) { RevokeConsent(); return; }
         var approved = stage ? selectedOffer : null;
         if (operation != null || (stage && approved == null)) return;
         using (var tokenSource = new CancellationTokenSource()) {
@@ -178,6 +191,7 @@ internal sealed class UpdatePanel : Form
             try {
                 var offer = await Query(approved, progress, tokenSource.Token);
                 if (IsDisposed) return;
+                if (!canUpdate()) { RevokeConsent(); return; }
                 SetOffer(offer);
                 if (onOffer != null) onOffer(offer);
                 if (stage && offer != null) {
@@ -204,7 +218,8 @@ internal sealed class UpdatePanel : Form
             } finally {
                 operation = null;
                 if (!IsDisposed) {
-                    check.Enabled = true;
+                    if (!canUpdate()) RevokeConsent();
+                    else check.Enabled = true;
                     cancel.Enabled = false;
                 }
             }
@@ -219,6 +234,7 @@ internal sealed class UpdatePanel : Form
         if (UpdatePrompt.Show(this, "安装 " + offer.version + " 需要退出澈知科技。请先结束正在使用的认证会话，并选择可以短暂关闭软件的时间。现在继续？",
             "确认安装更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
+        if (!canUpdate()) { RevokeConsent(); return; }
         preparingInstall = true;
         check.Enabled = download.Enabled = install.Enabled = false;
         try {
@@ -235,7 +251,11 @@ internal sealed class UpdatePanel : Form
         }
         finally {
             preparingInstall = false;
-            if (!IsDisposed) check.Enabled = download.Enabled = install.Enabled = true;
+            if (!IsDisposed)
+            {
+                if (!canUpdate()) RevokeConsent();
+                else check.Enabled = download.Enabled = install.Enabled = true;
+            }
         }
     }
 #endif

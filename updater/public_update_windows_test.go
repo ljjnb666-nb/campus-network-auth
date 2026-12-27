@@ -30,21 +30,39 @@ func TestPublicStableCheckStage(t *testing.T) {
 	}
 	catalogKey, catalogSecret := pair()
 	setupKey, setupSecret := pair()
-	authority, _ := pair()
+	authority, authoritySecret := pair()
 	oldChannel, oldHost, oldVersion := channel, publicUpdateHost, currentVersion
 	oldScope, oldSetup, oldRecovery := updateTrustScope, trustedPackageKeys, recoveryAuthority
 	oldFloor, oldCatalog := minimumSequence, trustedKeys
+	oldProduct, oldGrant, oldSignature := installProduct, recoveryGrant, recoverySignature
+	installProduct = "CheZhiCampusPublic"
 	minimumSequence, trustedKeys = "41", hex.EncodeToString(catalogKey)
 	t.Cleanup(func() {
 		channel, publicUpdateHost, currentVersion = oldChannel, oldHost, oldVersion
 		updateTrustScope, trustedPackageKeys, recoveryAuthority = oldScope, oldSetup, oldRecovery
 		minimumSequence, trustedKeys = oldFloor, oldCatalog
+		installProduct, recoveryGrant, recoverySignature = oldProduct, oldGrant, oldSignature
 	})
 	channel, publicUpdateHost, currentVersion = updatefeed.PublicStable, "updates.example.test", "1.0.0"
 	updateTrustScope, trustedPackageKeys, recoveryAuthority = updatefeed.SelfSignedSchema, hex.EncodeToString(setupKey), hex.EncodeToString(authority)
 	if desktopProduct() != "CheZhiCampusPublic" || transactionRootName() != "CheZhiCampusPublic.Update.Transactions" {
 		t.Fatal("shared product state")
 	}
+	if err := run("validate-public-config", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := json.Marshal(updatefeed.RecoveryGrant{Schema: updatefeed.SelfSignedRecoverySchema, Channel: channel,
+		Epoch: 2, Floor: 41, CatalogKeys: []string{trustedKeys}, PackageKeys: []string{trustedPackageKeys}})
+	recoveryGrant = hex.EncodeToString(grant)
+	recoverySignature = hex.EncodeToString(ed25519.Sign(setupSecret, grant))
+	if err := run("validate-public-config", "", 0); err == nil {
+		t.Fatal("wrong recovery signer accepted")
+	}
+	recoverySignature = hex.EncodeToString(ed25519.Sign(authoritySecret, grant))
+	if err := run("validate-public-config", "", 0); err != nil {
+		t.Fatal("valid recovery configuration rejected", err)
+	}
+	recoveryGrant, recoverySignature = "", ""
 	packages, err := configuredPackageKeys([]ed25519.PublicKey{catalogKey})
 	if err != nil {
 		t.Fatal(err)
