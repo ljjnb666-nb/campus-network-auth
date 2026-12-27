@@ -60,7 +60,18 @@ internal sealed class DesktopLicenseGate : IDisposable
 #if CHEZHI_LICENSE_UI_TEST
         return DeviceEnrollment.Fixture(fixture);
 #else
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        // This namespace is local to the enrollment store. Keep the original
+        // deployment scope for the native client and signed wire protocol.
+        byte[] prefix = System.Text.Encoding.UTF8.GetBytes("CheZhiTech.CampusPublic.DeviceEnrollment.v1");
+        byte[] localScope = new byte[prefix.Length + CandidateTrust.Scope.Length];
+        Buffer.BlockCopy(prefix, 0, localScope, 0, prefix.Length);
+        Buffer.BlockCopy(CandidateTrust.Scope, 0, localScope, prefix.Length, CandidateTrust.Scope.Length);
+        using (var sha = SHA256.Create())
+            return new DeviceEnrollment(sha.ComputeHash(localScope));
+#else
         return new DeviceEnrollment(CandidateTrust.DeploymentScopedStorage?CandidateTrust.Scope:null);
+#endif
 #endif
     }
     private LicenseCardStore CardStore()

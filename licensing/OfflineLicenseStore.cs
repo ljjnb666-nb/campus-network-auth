@@ -30,7 +30,11 @@ namespace Chezhi.Licensing
     // together. Restoring an entire old Windows user profile is outside this local boundary.
     internal sealed class OfflineLicenseStore
     {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        private const string Path=@"Software\CheZhiTech\CampusPublic\CampusOfflineLicense\v1";
+#else
         private const string Path=@"Software\CheZhiTech\CampusOfflineLicense\v1";
+#endif
         private const string Value="State";
         private const int RecordLength=1+32+32+12+8+8+271;
         private const int AttemptLength=16;

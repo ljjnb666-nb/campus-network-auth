@@ -207,7 +207,12 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         string identity = WindowsIdentity.GetCurrent().User.Value;
         string mutexName = @"Local\CheZhiCampus-" + identity + "-instance";
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        // Keep the shared exclusion mutex for the campus service, but never signal the daily edition.
+        string eventName = @"Local\CheZhiCampusPublic-" + identity + "-show";
+#else
         string eventName = @"Local\CheZhiCampus-" + identity + "-show";
+#endif
         bool created;
         using (var mutex = new System.Threading.Mutex(false, mutexName, out created))
         {
@@ -2865,7 +2870,11 @@ internal static class Program
         [System.Runtime.InteropServices.DllImport("iphlpapi.dll")]
         private static extern uint GetBestInterface(uint destination, out uint index);
 
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        private const string PrefPath = @"Software\CheZhiTech\CampusPublic\Desktop";
+#else
         private const string PrefPath = @"Software\CheZhiTech\Campus\Desktop";
+#endif
         private bool publicPing, autoConnect, chartEnabled = true, reconnect = true;
         private long lastIdleSample = -30000, lastHotspotSample = -15000;
         private readonly ThroughputGraph graph = new ThroughputGraph();
