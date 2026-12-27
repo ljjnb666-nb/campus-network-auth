@@ -20,7 +20,11 @@ internal sealed class DesktopInstallHandoff : IDisposable
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return !String.IsNullOrEmpty(local) && String.Equals(
             AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar),
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            Path.Combine(local, "CheZhiCampusPublic", "current"), StringComparison.OrdinalIgnoreCase);
+#else
             Path.Combine(local, "CheZhiCampus", "current"), StringComparison.OrdinalIgnoreCase);
+#endif
     }
 
     internal static async Task<DesktopInstallHandoff> PrepareAsync(string offer)

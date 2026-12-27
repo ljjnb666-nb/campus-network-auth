@@ -37,9 +37,11 @@ function Get-VerifiedFile([string]$Path, [string]$Digest) {
 $manifest = Get-Content -LiteralPath (Join-Path $source.FullName 'candidate-manifest.json') -Raw | ConvertFrom-Json
 $version = $manifest.updateVersion
 if ($PublicFirstInstall) {
-    if ($manifest.publicFirstInstallProduct -cne $product -or $manifest.updateInstall -or
+    if ($manifest.publicFirstInstallProduct -cne $product -or $manifest.updateInstall -ne $true -or
+        $manifest.publicUpdateChannel -cne 'public-stable' -or $manifest.publicUpdatesConfigured -isnot [bool] -or
+        ($manifest.publicUpdatesConfigured -and $manifest.publicUpdateConfigurationSha256 -cnotmatch '\A[0-9A-F]{64}\z') -or
         $manifest.signedDecision -ne $true -or $manifest.deploymentScopedStorage -ne $true) {
-        throw 'Expected the independent manual-only public candidate'
+        throw 'Expected an isolated public installation candidate with its own updater'
     }
 } elseif ($manifest.publicFirstInstallProduct -or $manifest.updateInstall -isnot [bool] -or !$manifest.updateInstall) {
     throw 'Expected an installation-enabled historical product candidate'
@@ -242,7 +244,13 @@ $($expectedFiles -join [Environment]::NewLine)
             [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
         })
     }
-    if ($publicSdk) { $record.publicSdkRegistration = $publicSdk }
+    if ($publicSdk) {
+        $record.publicSdkRegistration = $publicSdk
+        $record.publicUpdateChannel = $manifest.publicUpdateChannel
+        $record.publicUpdatesConfigured = $manifest.publicUpdatesConfigured
+        $record.publicUpdateConfigurationSha256 = $manifest.publicUpdateConfigurationSha256
+        $record.publicUpdatesDefaultEnabled = $false
+    }
     $record | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $targetStage 'package-manifest.json') -Encoding utf8
     [IO.Directory]::Move($targetStage, $destination)
     $targetStage = $null

@@ -85,7 +85,7 @@ func (t *desktopTransaction) recover(journal string) error {
 }
 
 func recoverInstalled(desktopPID uint32) error {
-	if installProduct != desktopProduct {
+	if installProduct != desktopProduct() {
 		return errors.New("this build does not enable desktop recovery")
 	}
 	dropMutex, err := mutex()
@@ -97,7 +97,7 @@ func recoverInstalled(desktopPID uint32) error {
 	if err != nil {
 		return err
 	}
-	state, root := filepath.Join(local, wintransaction.RootName), filepath.Join(local, desktopProduct)
+	state, root := filepath.Join(local, transactionRootName()), filepath.Join(local, desktopProduct())
 	closeState, err := wintransaction.LeaseDirectories(state)
 	if err != nil {
 		return err
@@ -141,7 +141,7 @@ func recoverInstalled(desktopPID uint32) error {
 	if err != nil || hex.EncodeToString(image) != expected || currentVersion != version {
 		return errors.New("recovery worker does not match the retained desktop version")
 	}
-	t.old = velopackbundle.Identity{ID: desktopProduct, Version: version, MainExe: desktopExe}
+	t.old = velopackbundle.Identity{ID: desktopProduct(), Version: version, MainExe: desktopExe}
 	if err := verifyRecoveryWorker(journal, actual, t.old); err != nil {
 		return err
 	}

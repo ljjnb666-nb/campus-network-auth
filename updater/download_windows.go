@@ -22,17 +22,24 @@ var packageMirrorHost string
 var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var errDistributionInterrupted = errors.New("package distribution interrupted")
 
+func validDistributionHost(host string) bool {
+	if len(host) > 253 || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
 func mirrorOrigin(host string) (string, error) {
 	if host == "" {
 		return "", nil
 	}
-	if len(host) > 253 || !strings.Contains(host, ".") || net.ParseIP(host) != nil || "https://"+host == origin {
+	if !validDistributionHost(host) || "https://"+host == distributionOrigin() {
 		return "", errors.New("invalid package mirror hostname")
-	}
-	for _, label := range strings.Split(host, ".") {
-		if !hostLabel.MatchString(label) {
-			return "", errors.New("invalid package mirror hostname")
-		}
 	}
 	return "https://" + host, nil
 }
@@ -55,7 +62,7 @@ func downloadPackage(client *http.Client, partial *os.File, release updatefeed.R
 		return err
 	}
 	path := "/packages/" + release.PackageSHA256 + ".exe"
-	err = downloadAttempt(client, partial, release.Bytes, origin+path)
+	err = downloadAttempt(client, partial, release.Bytes, distributionOrigin()+path)
 	if errors.Is(err, errDistributionInterrupted) && mirror != "" {
 		err = downloadAttempt(client, partial, release.Bytes, mirror+path)
 	}

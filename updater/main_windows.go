@@ -31,6 +31,16 @@ import (
 
 const origin = "https://update.082515.online"
 
+// Public distribution is an independent, binary-pinned HTTPS hostname.
+var publicUpdateHost string
+
+func distributionOrigin() string {
+	if channel == updatefeed.PublicStable {
+		return "https://" + publicUpdateHost
+	}
+	return origin
+}
+
 var trustedKeys string // Release tooling must pin distinct Ed25519 public keys.
 var currentVersion string
 var minimumSequence string // Linker-pinned initial replay protection.
@@ -45,7 +55,7 @@ func readLimited(reader io.Reader, max int64) ([]byte, error) {
 }
 
 func get(client *http.Client, path string, max int64) ([]byte, error) {
-	res, err := distributionResponse(client, origin+path, 0)
+	res, err := distributionResponse(client, distributionOrigin()+path, 0)
 	if err != nil {
 		return nil, errDistributionInterrupted
 	}
@@ -317,13 +327,13 @@ func run(operation, approved string, desktopPID uint32) error {
 			approved != strings.ToLower(approved) {
 			return errors.New("operation requires the selected offer digest")
 		}
-		if operation == "install" && (installProduct != desktopProduct || desktopPID == 0) {
+		if operation == "install" && (installProduct != desktopProduct() || desktopPID == 0) {
 			return errors.New("this build does not enable desktop installation")
 		}
 	default:
 		return errors.New("use check, stats, stage <offer_sha256>, or install <offer_sha256>")
 	}
-	if channel != "stable" && channel != "internal" {
+	if !updatefeed.SupportedChannel(channel) {
 		return errors.New("unsupported update channel")
 	}
 	var floor uint64
@@ -341,6 +351,12 @@ func run(operation, approved string, desktopPID uint32) error {
 		cachePrefix = "CheZhi.Update.SelfSigned."
 	default:
 		return errors.New("invalid updater build scope")
+	}
+	if channel == updatefeed.PublicStable {
+		if updateTrustScope != updatefeed.SelfSignedSchema || installProduct != desktopProduct() ||
+			!validDistributionHost(publicUpdateHost) || distributionOrigin() == origin || packageMirrorHost != "" {
+			return errors.New("public update distribution is not configured")
+		}
 	}
 	if operation != "stats" {
 		var err error
@@ -399,7 +415,7 @@ func run(operation, approved string, desktopPID uint32) error {
 }
 
 func releaseTrust() (uint64, []ed25519.PublicKey, error) {
-	if channel != "stable" && channel != "internal" {
+	if !updatefeed.SupportedChannel(channel) {
 		return 0, nil, errors.New("unsupported update channel")
 	}
 	if _, err := updatefeed.IsNewer(currentVersion, currentVersion); err != nil {

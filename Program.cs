@@ -2679,7 +2679,27 @@ internal static class Program
             trayRecover = trayMenu.Items.Add("核对遗留服务事务", null, async delegate { ShowFromTray(); await RecoverInterruptedJournalAsync(); });
             trayMenu.Opening += delegate { RefreshOperationPermissions(); };
             trayMenu.Items.Add(new ToolStripSeparator());
-#if CHEZHI_UPDATE_PREVIEW && !CHEZHI_PUBLIC_FIRST_INSTALL
+#if CHEZHI_UPDATE_PREVIEW
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            if (!isSelfTest)
+            {
+                var toggle = new ToolStripMenuItem("自动更新") {
+                    Checked = PublicUpdatesEnabled, Enabled = UpdateBuildInfo.PublicUpdatesConfigured,
+                    ToolTipText = "空闲时自动检查、下载并退出安装。"
+                };
+                toggle.Click += delegate
+                {
+                    SetPublicUpdatesEnabled(!PublicUpdatesEnabled);
+                    toggle.Checked = PublicUpdatesEnabled;
+                    if (PublicUpdatesEnabled) CheckStartupUpdate();
+                };
+                trayMenu.Items.Add(toggle);
+                var checkUpdate = trayMenu.Items.Add("检查更新", null, delegate {
+                    if (PublicUpdatesEnabled && !publicAutomaticUpdateRunning) ShowPublicUpdatePanel();
+                });
+                trayMenu.Opening += delegate { checkUpdate.Enabled = PublicUpdatesEnabled && !publicAutomaticUpdateRunning; };
+            }
+#else
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
 #if CHEZHI_DESKTOP_HANDOFF
                 using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
@@ -2689,6 +2709,7 @@ internal static class Program
                 using (var updates = new UpdatePanel(null, ObserveReleaseOffer)) updates.ShowDialog(this);
 #endif
             });
+#endif
 #endif
             trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); exitRequested = true; Close(); });
             tray.ContextMenuStrip = trayMenu;
@@ -2771,8 +2792,16 @@ internal static class Program
 #endif
                     SubscribeNetworkChanges(); RunStartupChecksAsync();
                 }
-#if CHEZHI_UPDATE_PREVIEW && !CHEZHI_PUBLIC_FIRST_INSTALL
-                if (!isSelfTest) CheckStartupUpdate();
+#if CHEZHI_UPDATE_PREVIEW
+                if (!isSelfTest)
+                {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    publicUpdateTimer.Interval = (int)TimeSpan.FromHours(6).TotalMilliseconds;
+                    publicUpdateTimer.Tick += delegate { CheckStartupUpdate(); };
+                    if (UpdateBuildInfo.PublicUpdatesConfigured) publicUpdateTimer.Start();
+#endif
+                    CheckStartupUpdate();
+                }
 #endif
             };
             evidenceTimer.Interval = 5000;
@@ -2839,6 +2868,9 @@ internal static class Program
                     UnsubscribeNetworkChanges();
                     timer.Stop(); animTimer.Stop(); retryTimer.Stop(); evidenceTimer.Stop();
                     timer.Dispose(); animTimer.Dispose(); retryTimer.Dispose(); evidenceTimer.Dispose();
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    publicUpdateTimer.Dispose();
+#endif
                     metricsTimer.Dispose(); SaveCounters();
                     password.Clear(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); tips.Dispose();
                     if (running != null) DisposeCoreProcess(running);
@@ -6263,7 +6295,7 @@ internal static class Program
             bool ready = false;
             try
             {
-#if CHEZHI_UPDATE_INSTALL
+#if CHEZHI_UPDATE_INSTALL && !CHEZHI_PUBLIC_FIRST_INSTALL
                 if (!isSelfTest && !automaticRetry)
                 {
                     await RefreshReleaseOfferAsync();
@@ -6917,13 +6949,91 @@ internal static class Program
             return null;
         }
 
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        private readonly Timer publicUpdateTimer = new Timer();
+        private bool publicAutomaticUpdateRunning;
+        private bool publicUpdatePanelOpen;
+        private int publicUpdateConsentGeneration;
+
+        private bool PublicUpdatesEnabled
+        {
+            get
+            {
+                if (!UpdateBuildInfo.PublicUpdatesConfigured) return false;
+                try
+                {
+                    using (var key = Registry.CurrentUser.OpenSubKey(PrefPath))
+                        return key != null && Object.Equals(key.GetValue("AutomaticUpdates"), 1);
+                }
+                catch (UnauthorizedAccessException) { return false; }
+                catch (System.Security.SecurityException) { return false; }
+                catch (IOException) { return false; }
+            }
+        }
+
+        private void SetPublicUpdatesEnabled(bool enabled)
+        {
+            if (!UpdateBuildInfo.PublicUpdatesConfigured) return;
+            publicUpdateConsentGeneration++;
+            updateQueryGeneration++;
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(PrefPath))
+                    key.SetValue("AutomaticUpdates", enabled ? 1 : 0, RegistryValueKind.DWord);
+            }
+            catch (UnauthorizedAccessException) { SetStatus("无法保存更新设置。", ToneWarn); }
+            catch (System.Security.SecurityException) { SetStatus("无法保存更新设置。", ToneWarn); }
+            catch (IOException) { SetStatus("无法保存更新设置。", ToneWarn); }
+        }
+
+        private void ShowPublicUpdatePanel()
+        {
+            publicUpdatePanelOpen = true;
+            try
+            {
+                using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
+                    DesktopInstallHandoff.IsInstalled() ? (Func<UpdatePanel.Offer, Task<bool>>)PrepareUpdateHandoffAsync : null))
+                    if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate();
+            }
+            finally { publicUpdatePanelOpen = false; }
+        }
+#endif
+
         private async void CheckStartupUpdate()
         {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            if (!PublicUpdatesEnabled || !DesktopInstallHandoff.IsInstalled() || publicAutomaticUpdateRunning ||
+                publicUpdatePanelOpen || !IsIdleForUpdate()) return;
+            publicAutomaticUpdateRunning = true;
+            try
+            {
+                int consent = publicUpdateConsentGeneration;
+                var offer = await RefreshReleaseOfferAsync();
+                if (offer == null || !PublicUpdatesEnabled || consent != publicUpdateConsentGeneration || !IsIdleForUpdate()) return;
+                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(5)))
+                    if (await UpdatePanel.Query(offer, null, timeout.Token) == null) return;
+                if (!PublicUpdatesEnabled || consent != publicUpdateConsentGeneration || !IsIdleForUpdate()) return;
+                if (await PrepareUpdateHandoffAsync(offer))
+                {
+                    if (!PublicUpdatesEnabled || consent != publicUpdateConsentGeneration) { updateHandoff.Dispose(); updateHandoff = null; }
+                    else CloseForUpdate();
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!(ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException ||
+                    ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException ||
+                    ex is OperationCanceledException || ex is ArgumentException)) throw;
+                if (!IsDisposed && !Disposing) SetStatus("自动更新暂未完成，可从托盘重试。", ToneWarn);
+            }
+            finally { publicAutomaticUpdateRunning = false; }
+#else
             var offer = await RefreshReleaseOfferAsync();
             if (offer == null || IsDisposed || Disposing) return;
             tray.BalloonTipTitle = offer.required ? "澈知科技需要更新" : offer.policy == "recommended" ? "澈知科技推荐更新" : "澈知科技有新版本";
             tray.BalloonTipText = "版本 " + offer.version + "。可从托盘菜单查看更新。";
             tray.ShowBalloonTip(4000);
+#endif
         }
 #endif
 

@@ -26,14 +26,17 @@ param(
     [switch]$AuthorizationOnlyTrial,
     [switch]$LocalPortableV1,
     [switch]$PublicFirstInstall,
-    [string]$PublicNativeSourceArchive
+    [string]$PublicNativeSourceArchive,
+    [string]$PublicUpdateConfiguration
 )
 $ErrorActionPreference='Stop'
 if ($PublicFirstInstall -and (!$UseDeploymentScopedStorage -or !$EnableSignedDecision -or !$UpdateVersion -or
-    !$UpdateHelperPath -or !$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath -or
-    $EnableUpdateInstall -or $AuthorizationOnlyTrial -or $HostedSourceFixture)) {
-    throw 'Public first-install requires the scoped signed-license manual installation build'
+    $UpdateHelperPath -or $UpdateHelperSha256 -or !$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath -or
+    $AuthorizationOnlyTrial -or $HostedSourceFixture)) {
+    throw 'Public installation requires a source-built helper and scoped signed licensing'
 }
+if ($PublicUpdateConfiguration -and !$PublicFirstInstall) { throw 'Public distribution configuration requires public product packaging' }
+if ($PublicFirstInstall) { $EnableUpdateInstall = $true }
 if ($LocalPortableV1 -and !$AuthorizationOnlyTrial) { throw 'Local portable v1 requires the scoped portable build' }
 if ($AuthorizationOnlyTrial -and (!$UseDeploymentScopedStorage -or !$EnableSignedDecision -or
     $HostedSourceFixture -or $UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion -or
@@ -186,6 +189,45 @@ internal static class CandidateTrust {
     if ($LocalPortableV1) { $defines += 'CHEZHI_LOCAL_PORTABLE_V1' }
     if ($PublicFirstInstall) { $defines += 'CHEZHI_PUBLIC_FIRST_INSTALL' }
     $updateStamp=$null
+    $publicUpdatesConfigured = $false
+    $publicUpdateConfigHash = $null
+    if ($PublicFirstInstall) {
+        $UpdateHelperPath = Join-Path $out 'public-helper-source-build.exe'
+        $linker = @('-X main.channel=public-stable', '-X main.installProduct=CheZhiCampusPublic',
+            "-X main.currentVersion=$UpdateVersion", '-X main.updateTrustScope=chezhi.windows-update.self-signed.v1')
+        if ($PublicUpdateConfiguration) {
+            $configurationBytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $PublicUpdateConfiguration).Path)
+            $configuration = [Text.UTF8Encoding]::new($false, $true).GetString($configurationBytes) | ConvertFrom-Json
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $publicUpdateConfigHash = [BitConverter]::ToString($sha.ComputeHash($configurationBytes)).Replace('-', '') }
+            finally { $sha.Dispose() }
+            if ($configuration.hostname -cnotmatch '\A(?=.{1,253}\z)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z' -or
+                $configuration.hostname -ceq 'update.082515.online' -or
+                $configuration.hostname -match '\A[0-9.]+\z' -or
+                $configuration.minimumSequence.ToString() -cnotmatch '\A[1-9][0-9]{0,9}\z' -or
+                [long]$configuration.minimumSequence -gt [uint32]::MaxValue) { throw 'Invalid public distribution hostname or sequence floor' }
+            $roles = @($configuration.catalogPublic, $configuration.setupPublic, $configuration.recoveryPublic)
+            if (@($roles | Where-Object { $_ -cnotmatch '\A[0-9a-f]{64}\z' -or $_ -match '\A0+\z' }).Count -ne 0 -or
+                @($roles | Select-Object -Unique).Count -ne 3) { throw 'Expected three separate public verification roles' }
+            $linker += @("-X main.publicUpdateHost=$($configuration.hostname)", "-X main.minimumSequence=$($configuration.minimumSequence)",
+                "-X main.trustedKeys=$($roles[0])", "-X main.trustedPackageKeys=$($roles[1])", "-X main.recoveryAuthority=$($roles[2])")
+            $publicUpdatesConfigured = $true
+        }
+        Push-Location -LiteralPath (Join-Path $PSScriptRoot 'updater')
+        try {
+            $savedGoArch = $env:GOARCH
+            $savedCgo = $env:CGO_ENABLED
+            $env:GOARCH = 'amd64'
+            $env:CGO_ENABLED = '0'
+            & go build -trimpath -buildvcs=false -ldflags ($linker -join ' ') -o $UpdateHelperPath .
+            if ($LASTEXITCODE -ne 0) { throw 'Public update helper build failed' }
+        } finally {
+            $env:GOARCH = $savedGoArch
+            $env:CGO_ENABLED = $savedCgo
+            Pop-Location
+        }
+        $UpdateHelperSha256 = (Get-FileHash -LiteralPath $UpdateHelperPath).Hash
+    }
     if ($UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion) {
         if (!$UpdateHelperPath -or !$UpdateHelperSha256 -or !$UpdateVersion) { throw 'Update preview requires helper, trusted digest and version together' }
         $helperSource=Get-Item -LiteralPath $UpdateHelperPath
@@ -194,8 +236,9 @@ internal static class CandidateTrust {
         Copy-Item -LiteralPath $helperSource.FullName -Destination $helperTarget
         if ((Get-FileHash -LiteralPath $helperTarget -Algorithm SHA256).Hash -ne $UpdateHelperSha256) { throw 'Unknown update helper digest' }
         Assert-X64UpdateHelper $helperTarget
+        if ($PublicFirstInstall) { Remove-Item -LiteralPath $UpdateHelperPath -Force }
         $updateStamp=Join-Path $out 'UpdateBuildInfo.cs'
-        "[assembly: System.Reflection.AssemblyMetadata(""SourceCommit"", ""$actualSource"")] internal static class UpdateBuildInfo { internal const string Version = ""$UpdateVersion""; internal const string HelperHash = ""$UpdateHelperSha256""; }" |
+        "[assembly: System.Reflection.AssemblyMetadata(""SourceCommit"", ""$actualSource"")] internal static class UpdateBuildInfo { internal const string Version = ""$UpdateVersion""; internal const string HelperHash = ""$UpdateHelperSha256""; internal const bool PublicUpdatesConfigured = $($publicUpdatesConfigured.ToString().ToLowerInvariant()); }" |
             Set-Content -LiteralPath $updateStamp -Encoding UTF8
         $defines += 'CHEZHI_UPDATE_PREVIEW'
         $sources += @((Join-Path $PSScriptRoot 'updater/desktop/UpdatePanel.cs'), $updateStamp)
@@ -229,6 +272,9 @@ internal static class CandidateTrust {
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
     if ($publicSdk) {
         $manifest.publicFirstInstallProduct = $publicSdk.product
+        $manifest.publicUpdateChannel = 'public-stable'
+        $manifest.publicUpdatesConfigured = $publicUpdatesConfigured
+        $manifest.publicUpdateConfigurationSha256 = $publicUpdateConfigHash
         $manifest.publicSdkRegistrySha256 = $publicSdk.registrySha256
         $manifest.nativeSdkTree = $publicSdk.nativeSdkTree
         $manifest.nativeSourceArchiveSha256 = $publicSdk.nativeSourceArchiveSha256

@@ -29,11 +29,11 @@ import (
 var installProduct string
 
 const (
-	desktopProduct = "CheZhiCampus"
-	desktopExe     = "CheZhi-LicensedCandidate.exe"
-	workerDir      = "worker"
-	workerExe      = "CheZhi.Update.exe"
-	journalPrefix  = "transaction-"
+	legacyDesktopProduct = "CheZhiCampus"
+	desktopExe           = "CheZhi-LicensedCandidate.exe"
+	workerDir            = "worker"
+	workerExe            = "CheZhi.Update.exe"
+	journalPrefix        = "transaction-"
 )
 
 type desktopTransaction struct {
@@ -191,7 +191,7 @@ func checkDetachedWorker(state, root string) error {
 }
 
 func awaitDesktopExit(pid uint32, input *os.File, output *os.File) error {
-	if installProduct != desktopProduct || pid == 0 || pid == uint32(os.Getpid()) ||
+	if installProduct != desktopProduct() || pid == 0 || pid == uint32(os.Getpid()) ||
 		currentVersion == "" || trustedKeys == "" || minimumSequence == "" {
 		return errors.New("install handoff requires a configured desktop updater")
 	}
@@ -199,7 +199,7 @@ func awaitDesktopExit(pid uint32, input *os.File, output *os.File) error {
 	if err != nil {
 		return err
 	}
-	root, state := filepath.Join(local, desktopProduct), filepath.Join(local, wintransaction.RootName)
+	root, state := filepath.Join(local, desktopProduct()), filepath.Join(local, transactionRootName())
 	if err := checkDetachedWorker(state, root); err != nil {
 		return err
 	}
@@ -312,7 +312,7 @@ func findRecoveryJournal(state string) (string, error) {
 }
 
 func installStaged(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), desktopPID uint32) error {
-	if installProduct != desktopProduct {
+	if installProduct != desktopProduct() {
 		return errors.New("this build does not enable desktop installation")
 	}
 	local, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
@@ -324,7 +324,7 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 		return err
 	}
 	defer closeLocal()
-	state, root := filepath.Join(local, wintransaction.RootName), filepath.Join(local, desktopProduct)
+	state, root := filepath.Join(local, transactionRootName()), filepath.Join(local, desktopProduct())
 	if err := wintransaction.EnsurePrivateDirectory(state); err != nil {
 		return err
 	}
@@ -340,8 +340,8 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 	defer closeRoot()
 
 	tx := &desktopTransaction{root: root, state: state,
-		old:       velopackbundle.Identity{ID: desktopProduct, MainExe: desktopExe, Version: currentVersion},
-		candidate: velopackbundle.Identity{ID: desktopProduct, MainExe: desktopExe, Version: release.Version}}
+		old:       velopackbundle.Identity{ID: desktopProduct(), MainExe: desktopExe, Version: currentVersion},
+		candidate: velopackbundle.Identity{ID: desktopProduct(), MainExe: desktopExe, Version: release.Version}}
 	if err := checkDetachedWorker(state, root); err != nil {
 		return err
 	}
