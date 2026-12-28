@@ -636,6 +636,12 @@ internal static class Program
 
     private enum DirectAdapterState { Idle, Active, Unknown }
 
+    private static string HotspotStatusText(uint? clients, bool upstreamOff, DirectAdapterState direct)
+    {
+        if (clients.HasValue) return "热点 " + clients.Value + " 台";
+        return upstreamOff && direct == DirectAdapterState.Idle ? "热点已关闭" : "热点状态未知";
+    }
+
     private static DirectAdapterState DirectAdaptersState()
     {
         try
@@ -1362,6 +1368,11 @@ internal static class Program
             && ClassifyDirectAdapter(null, null) == DirectAdapterState.Unknown
             && ClassifyDirectAdapter(null, OperationalStatus.Dormant) == DirectAdapterState.Unknown
             && ClassifyDirectAdapter(2, OperationalStatus.Down) == DirectAdapterState.Active
+            && HotspotStatusText(0, true, DirectAdapterState.Active) == "热点 0 台"
+            && HotspotStatusText(null, true, DirectAdapterState.Active) == "热点状态未知"
+            && HotspotStatusText(null, true, DirectAdapterState.Unknown) == "热点状态未知"
+            && HotspotStatusText(null, true, DirectAdapterState.Idle) == "热点已关闭"
+            && HotspotStatusText(null, false, DirectAdapterState.Idle) == "热点状态未知"
             && !ServiceIdentity.IsKnownPublisher("fake telecom", "CN=fake telecom");
         Console.WriteLine(ok ? "LOGIC_PASS" : "LOGIC_FAIL");
         return ok ? 0 : 1;
@@ -3107,14 +3118,41 @@ internal static class Program
             {
                 const string winrt = ", Windows, ContentType=WindowsRuntime";
                 Type network = Type.GetType("Windows.Networking.Connectivity.NetworkInformation" + winrt, true);
+                Type profileType = Type.GetType("Windows.Networking.Connectivity.ConnectionProfile" + winrt, true);
+                Type adapterType = Type.GetType("Windows.Networking.Connectivity.NetworkAdapter" + winrt, true);
                 Type manager = Type.GetType("Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager" + winrt, true);
-                object profile = network.GetMethod("GetInternetConnectionProfile").Invoke(null, null);
-                if (profile==null) return "热点状态未知";
                 var create = manager.GetMethods().First(m=>m.Name=="CreateFromConnectionProfile" && m.GetParameters().Length==1);
-                object instance = create.Invoke(null,new[]{profile});
-                string mode = manager.GetProperty("TetheringOperationalState").GetValue(instance,null).ToString();
-                if (mode=="Off") return "热点已关闭";
-                if (mode=="On") return "热点 " + manager.GetProperty("ClientCount").GetValue(instance,null) + " 台";
+                var getAdapter = profileType.GetProperty("NetworkAdapter");
+                var getIanaType = adapterType.GetProperty("IanaInterfaceType");
+                var getMode = manager.GetProperty("TetheringOperationalState");
+                bool upstreamOff = false, transitioning = false;
+                var profiles = (System.Collections.IEnumerable)network.GetMethod("GetConnectionProfiles").Invoke(null, null);
+                // The preferred Internet profile can be a TUN even while Windows shares Ethernet.
+                // A confirmed On wins across profiles, regardless of their Internet reachability.
+                foreach (object profile in profiles)
+                {
+                    try
+                    {
+                        object instance = create.Invoke(null, new[] { profile });
+                        string mode = getMode.GetValue(instance, null).ToString();
+                        if (mode == "On")
+                        {
+                            try
+                            {
+                                uint clients = Convert.ToUInt32(manager.GetProperty("ClientCount").GetValue(instance, null));
+                                return HotspotStatusText(clients, false, DirectAdapterState.Unknown);
+                            }
+                            catch (Exception) { return "热点已开启"; }
+                        }
+                        object adapter = getAdapter.GetValue(profile, null);
+                        if (adapter == null) continue;
+                        uint ianaType = Convert.ToUInt32(getIanaType.GetValue(adapter, null));
+                        if (mode == "Off" && (ianaType == 6 || ianaType == 71)) upstreamOff = true;
+                        if (mode == "InTransition") transitioning = true;
+                    }
+                    catch (Exception) { }
+                }
+                if (!transitioning && upstreamOff) return HotspotStatusText(null, true, DirectAdaptersState());
             }
             catch (Exception) { }
             return "热点状态未知";
@@ -3286,9 +3324,13 @@ internal static class Program
             if (readingHotspot || isSelfTest) return;
             readingHotspot = true;
             lastHotspotSample = evidenceClock.ElapsedMilliseconds;
+            int epoch = System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0);
             try {
-                hotspotSummary = await Task.Run((Func<string>)ReadHotspot);
-                if(!resourcesDisposed && !hotspotReading.IsDisposed) hotspotReading.Text=hotspotSummary;
+                string summary = await Task.Run((Func<string>)ReadHotspot);
+                if (resourcesDisposed || hotspotReading.IsDisposed ||
+                    epoch != System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0)) return;
+                hotspotSummary = summary;
+                hotspotReading.Text = summary;
             }
             finally { readingHotspot = false; }
         }
@@ -6637,6 +6679,8 @@ internal static class Program
                     if (IsDisposed || Disposing || resourcesDisposed) return;
                     lastIdleObservation = null;
                     ResetLinkMetrics(); trafficBaseline = null; lastHotspotSample = -15000;
+                    hotspotSummary = "热点待检查";
+                    hotspotReading.Text = hotspotSummary;
 #if CHEZHI_LICENSED
                     licenseGate.Invalidate(recheckWhenIdle: true, networkChange: true);
 #endif
@@ -8065,7 +8109,15 @@ internal static class Program
         private static string CheckNetworkNow()
         {
             var link=ReadDefaultLink(null,true,false);
-            string lines=link==null?"默认网卡不可用":"默认网卡可用，网关延迟 "+Latency(link.LatencyMs);
+            string lines = "未读到默认 IPv4 路由";
+            if (link != null)
+            {
+                var type = link.Adapter.NetworkInterfaceType;
+                const int proprietaryVirtualIanaType = 53;
+                string kind = type == NetworkInterfaceType.Tunnel || (int)type == proprietaryVirtualIanaType
+                    ? "虚拟接口" : "接口";
+                lines = "默认 IPv4 路由 · " + kind + " " + link.Index + "，网关延迟 " + Latency(link.LatencyMs);
+            }
             try
             {
                 var query=System.Net.Dns.GetHostAddressesAsync("www.apple.com.cn");
