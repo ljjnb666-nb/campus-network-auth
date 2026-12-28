@@ -2694,10 +2694,7 @@ internal static class Program
                     if (PublicUpdatesEnabled) CheckStartupUpdate();
                 };
                 trayMenu.Items.Add(toggle);
-                var checkUpdate = trayMenu.Items.Add("检查更新", null, delegate {
-                    if (PublicUpdatesEnabled && !publicAutomaticUpdateRunning && publicUpdatePanel == null) ShowPublicUpdatePanel();
-                });
-                trayMenu.Opening += delegate { checkUpdate.Enabled = PublicUpdatesEnabled && !publicAutomaticUpdateRunning; };
+                trayMenu.Items.Add("检查更新", null, delegate { ShowPublicUpdatePanel(); });
             }
 #else
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
@@ -7005,10 +7002,25 @@ internal static class Program
 
         private void ShowPublicUpdatePanel()
         {
-            if (!DesktopInstallHandoff.IsInstalled())
+            if (!UpdateBuildInfo.PublicUpdatesConfigured || publicAutomaticUpdateRunning)
             {
-                DialogUI.Show(this, "当前安装目录不支持内置更新。请从获准发布渠道取得并验证安装包，按该目录的手动更新流程操作。",
+                DialogUI.Show(this, publicAutomaticUpdateRunning ? "正在自动更新，请稍后再检查。" : "当前构建未配置公开更新源。",
                     "软件更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (publicUpdatePanel != null)
+            {
+                publicUpdatePanel.Activate();
+                return;
+            }
+            if (!PublicUpdatesEnabled || !DesktopInstallHandoff.IsInstalled())
+            {
+                using (var updates = new UpdatePanel(null, checkOnly: true))
+                {
+                    publicUpdatePanel = updates;
+                    try { updates.ShowDialog(this); }
+                    finally { publicUpdatePanel = null; }
+                }
                 return;
             }
             int consent = publicUpdateConsentGeneration;
@@ -7981,12 +7993,17 @@ internal static class Program
             intro.Add("校园网客户端",BuildLabel+"   ·   构建 "+SourceRevision);
             var support=new PageGroup(body,"帮助与维护");
 #if CHEZHI_UPDATE_PREVIEW
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            if (!isSelfTest)
+                support.Add("软件更新","查看当前版本与可用的更新信息。",PageButton("检查更新",ShowPublicUpdatePanel));
+#else
             foreach(ToolStripItem entry in trayMenu.Items)
             {
                 if(entry.Text!="检查更新") continue;
                 var target=entry;
                 support.Add("软件更新","查看当前版本与可用的更新信息。",PageButton("检查更新",delegate { target.PerformClick(); }));
             }
+#endif
 #endif
             support.Add("使用指南与许可","了解首次连接、服务恢复和第三方组件许可。",PageButton("阅读说明",ShowAbout));
             var app=new PageGroup(body,"");

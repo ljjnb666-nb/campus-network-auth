@@ -48,9 +48,11 @@ internal sealed class UpdatePanel : Form
     private Offer selectedOffer;
     private readonly Action<Offer> onOffer;
     private readonly Func<bool> canUpdate;
+    private readonly bool checkOnly;
 
     internal void RevokeConsent()
     {
+        if (checkOnly) return;
         if (operation != null) operation.Cancel();
         check.Enabled = download.Enabled = false;
 #if CHEZHI_DESKTOP_HANDOFF
@@ -75,8 +77,9 @@ internal sealed class UpdatePanel : Form
 #if CHEZHI_DESKTOP_HANDOFF
         , Func<Offer, Task<bool>> onInstall = null
 #endif
-        , Func<bool> canUpdate = null)
+        , Func<bool> canUpdate = null, bool checkOnly = false)
     {
+        this.checkOnly = checkOnly;
         this.onOffer = onOffer;
         this.canUpdate = canUpdate ?? (() => true);
         Text = "软件更新";
@@ -116,7 +119,7 @@ internal sealed class UpdatePanel : Form
         install.AutoSize = true;
         actions.Controls.Add(install);
 #endif
-        install.Visible = onInstall != null;
+        install.Visible = !checkOnly && onInstall != null;
         install.Click += async delegate { await ConfirmInstall(); };
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
             if (preparingInstall && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
@@ -156,7 +159,7 @@ internal sealed class UpdatePanel : Form
     private void SetOffer(Offer offer)
     {
         selectedOffer = offer;
-        download.Enabled = offer != null;
+        download.Enabled = !checkOnly && offer != null;
         cancel.Enabled = false;
 #if CHEZHI_DESKTOP_HANDOFF
         install.Enabled = false;
@@ -166,12 +169,13 @@ internal sealed class UpdatePanel : Form
             notes.Clear();
         } else {
             state.Text = (offer.required ? "必须更新 " : offer.policy == "recommended" ? "推荐更新 " : "发现版本 ") + offer.version;
-            notes.Text = offer.notes;
+            notes.Text = checkOnly ? "本次仅检查。请从正式发布渠道取得并验证安装包。\r\n" + offer.notes : offer.notes;
         }
     }
 
     private async Task Perform(bool stage)
     {
+        if (stage && checkOnly) return;
         if (!canUpdate()) { RevokeConsent(); return; }
         var approved = stage ? selectedOffer : null;
         if (operation != null || (stage && approved == null)) return;
@@ -230,7 +234,7 @@ internal sealed class UpdatePanel : Form
     private async Task ConfirmInstall()
     {
         var offer = selectedOffer;
-        if (preparingInstall || operation != null || !install.Enabled || offer == null || onInstall == null) return;
+        if (checkOnly || preparingInstall || operation != null || !install.Enabled || offer == null || onInstall == null) return;
         if (UpdatePrompt.Show(this, "安装 " + offer.version + " 需要退出澈知科技。请先结束正在使用的认证会话，并选择可以短暂关闭软件的时间。现在继续？",
             "确认安装更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
