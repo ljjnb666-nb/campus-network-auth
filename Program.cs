@@ -6938,7 +6938,14 @@ internal static class Program
             int generation = ++updateQueryGeneration;
             try {
                 using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4))) {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    publicDownload = timeout;
+                    UpdatePanel.Offer offer;
+                    try { offer = await UpdatePanel.Query(null, null, timeout.Token); }
+                    finally { publicDownload = null; }
+#else
                     var offer = await UpdatePanel.Query(null, null, timeout.Token);
+#endif
                     if (generation != updateQueryGeneration || IsDisposed || Disposing) return null;
                     ObserveReleaseOffer(offer);
                     return offer;
@@ -6953,6 +6960,9 @@ internal static class Program
         private UpdatePanel publicUpdatePanel;
         private System.Threading.CancellationTokenSource publicDownload;
         private int publicHandoffConsent;
+        private bool publicManualHandoff;
+        private int publicAutomaticAttempt;
+        private TaskCompletionSource<bool> publicAutomaticCompletion;
         private int publicUpdateConsentGeneration;
 
         private bool PublicUpdatesEnabled
@@ -6994,19 +7004,27 @@ internal static class Program
             return generation == publicUpdateConsentGeneration && PublicUpdatesEnabled;
         }
 
-        private async Task<bool> PreparePublicUpdateAsync(UpdatePanel.Offer offer, int generation)
+        private bool PublicChoiceValid(int generation, bool manual)
         {
-            if (!HasPublicUpdateConsent(generation) || !DesktopInstallHandoff.IsInstalled()) return false;
-            if (!await PrepareUpdateHandoffAsync(offer, () => HasPublicUpdateConsent(generation))) return false;
+            return generation == publicUpdateConsentGeneration && (manual || PublicUpdatesEnabled)
+                && DesktopInstallHandoff.IsInstalled();
+        }
+
+        private async Task<bool> PreparePublicUpdateAsync(UpdatePanel.Offer offer, int generation, bool manual, int attempt)
+        {
+            Func<bool> allowed = () => PublicChoiceValid(generation, manual) &&
+                (manual ? publicUpdatePanel != null : attempt == publicAutomaticAttempt && publicUpdatePanel == null);
+            if (!allowed() || !await PrepareUpdateHandoffAsync(offer, allowed)) return false;
             publicHandoffConsent = generation;
+            publicManualHandoff = manual;
             return true;
         }
 
         private void ShowPublicUpdatePanel()
         {
-            if (!UpdateBuildInfo.PublicUpdatesConfigured || publicAutomaticUpdateRunning)
+            if (!UpdateBuildInfo.PublicUpdatesConfigured)
             {
-                DialogUI.Show(this, publicAutomaticUpdateRunning ? "正在自动更新，请稍后再检查。" : "当前构建未配置公开更新源。",
+                DialogUI.Show(this, "当前版本 " + UpdateBuildInfo.Version + "，未配置公开更新源。",
                     "软件更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -7015,19 +7033,17 @@ internal static class Program
                 publicUpdatePanel.Activate();
                 return;
             }
-            if (!PublicUpdatesEnabled || !DesktopInstallHandoff.IsInstalled())
-            {
-                using (var updates = new UpdatePanel(null, checkOnly: true))
-                {
-                    publicUpdatePanel = updates;
-                    try { updates.ShowDialog(this); }
-                    finally { publicUpdatePanel = null; }
-                }
-                return;
-            }
+            // Supersede pending checks, staging and handoff even if this dialog closes immediately.
+            publicAutomaticAttempt++;
+            updateQueryGeneration++;
+            if (publicDownload != null) publicDownload.Cancel();
+            if (publicUpdateTimer.Enabled) { publicUpdateTimer.Stop(); publicUpdateTimer.Start(); }
             int consent = publicUpdateConsentGeneration;
-            using (var updates = new UpdatePanel(null, ObserveReleaseOffer, offer => PreparePublicUpdateAsync(offer, consent),
-                () => HasPublicUpdateConsent(consent)))
+            bool installed = DesktopInstallHandoff.IsInstalled();
+            using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
+                offer => PreparePublicUpdateAsync(offer, consent, true, 0),
+                () => !installed || PublicChoiceValid(consent, true), checkOnly: !installed,
+                priorOperation: publicAutomaticCompletion == null ? null : publicAutomaticCompletion.Task))
             {
                 publicUpdatePanel = updates;
                 try { if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate(); }
@@ -7041,28 +7057,36 @@ internal static class Program
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             if (!PublicUpdatesEnabled || !DesktopInstallHandoff.IsInstalled() || publicAutomaticUpdateRunning ||
                 publicUpdatePanel != null || !IsIdleForUpdate()) return;
+            int attempt = ++publicAutomaticAttempt;
+            publicAutomaticCompletion = new TaskCompletionSource<bool>();
             publicAutomaticUpdateRunning = true;
             try
             {
                 int consent = publicUpdateConsentGeneration;
                 var offer = await RefreshReleaseOfferAsync();
-                if (offer == null || !HasPublicUpdateConsent(consent) || !IsIdleForUpdate()) return;
+                if (offer == null || attempt != publicAutomaticAttempt || !HasPublicUpdateConsent(consent) || !IsIdleForUpdate()) return;
                 using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(5)))
                 {
                     publicDownload = timeout;
                     try { if (await UpdatePanel.Query(offer, null, timeout.Token) == null) return; }
                     finally { publicDownload = null; }
                 }
-                if (await PreparePublicUpdateAsync(offer, consent)) CloseForUpdate();
+                if (await PreparePublicUpdateAsync(offer, consent, false, attempt)) CloseForUpdate();
             }
             catch (Exception ex)
             {
                 if (!(ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException ||
                     ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException ||
                     ex is OperationCanceledException || ex is ArgumentException)) throw;
-                if (!IsDisposed && !Disposing) SetStatus("自动更新暂未完成，可从托盘重试。", ToneWarn);
+                if (attempt == publicAutomaticAttempt && !IsDisposed && !Disposing) SetStatus("自动更新暂未完成，可从托盘重试。", ToneWarn);
             }
-            finally { publicAutomaticUpdateRunning = false; }
+            finally
+            {
+                var completed = publicAutomaticCompletion;
+                publicAutomaticCompletion = null;
+                publicAutomaticUpdateRunning = false;
+                completed.SetResult(true);
+            }
 #else
             var offer = await RefreshReleaseOfferAsync();
             if (offer == null || IsDisposed || Disposing) return;
@@ -7179,7 +7203,7 @@ internal static class Program
                 {
                     if (e.CloseReason == CloseReason.UserClosing && exitRequested && IsIdleForUpdate()
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                        && HasPublicUpdateConsent(publicHandoffConsent)
+                        && PublicChoiceValid(publicHandoffConsent, publicManualHandoff)
 #endif
                         )
                     {

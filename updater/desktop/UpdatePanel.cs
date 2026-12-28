@@ -49,6 +49,7 @@ internal sealed class UpdatePanel : Form
     private readonly Action<Offer> onOffer;
     private readonly Func<bool> canUpdate;
     private readonly bool checkOnly;
+    private readonly Task priorOperation;
 
     internal void RevokeConsent()
     {
@@ -58,7 +59,7 @@ internal sealed class UpdatePanel : Form
 #if CHEZHI_DESKTOP_HANDOFF
         install.Enabled = false;
 #endif
-        state.Text = "自动更新已关闭。";
+        state.Text = "更新设置已变更，请关闭后重新检查。";
     }
 #if CHEZHI_DESKTOP_HANDOFF
 #if CHEZHI_LICENSED
@@ -77,9 +78,10 @@ internal sealed class UpdatePanel : Form
 #if CHEZHI_DESKTOP_HANDOFF
         , Func<Offer, Task<bool>> onInstall = null
 #endif
-        , Func<bool> canUpdate = null, bool checkOnly = false)
+        , Func<bool> canUpdate = null, bool checkOnly = false, Task priorOperation = null)
     {
         this.checkOnly = checkOnly;
+        this.priorOperation = priorOperation;
         this.onOffer = onOffer;
         this.canUpdate = canUpdate ?? (() => true);
         Text = "软件更新";
@@ -149,12 +151,49 @@ internal sealed class UpdatePanel : Form
         Controls.Add(layout);
 #endif
         check.Click += async delegate { await Perform(false); };
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        download.Text = checkOnly ? "选择下载地址" : "更新";
+        cancel.Text = "暂不更新";
+        download.Click += async delegate {
+            var offer = selectedOffer;
+            if (operation != null || offer == null || !this.canUpdate()) return;
+            if (checkOnly) {
+                // Never use a URL from release notes or execute a downloaded file.
+                notes.Text = ManualInstructions() + "\r\n\r\n" + Description(offer);
+                notes.Focus();
+                notes.Select(notes.Text.IndexOf(UpdateBuildInfo.ManualDownloadUrl, StringComparison.Ordinal), UpdateBuildInfo.ManualDownloadUrl.Length);
+                notes.ScrollToCaret();
+                return;
+            }
+            if (UpdatePrompt.Show(this, "下载并验证版本 " + offer.version + "？安装前还会再次确认。",
+                "确认更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2, "更新") == DialogResult.Yes && selectedOffer == offer && !IsDisposed)
+                await Perform(true);
+        };
+        cancel.Click += delegate { if (!preparingInstall && (operation == null || selectedOffer == null)) Close(); };
+#else
         download.Click += async delegate { await Perform(true); };
+#endif
         cancel.Click += delegate { if (operation != null) operation.Cancel(); };
         FormClosing += delegate { if (operation != null) operation.Cancel(); };
         SetOffer(initial);
         Shown += async delegate { if (initial == null) await Perform(false); };
     }
+
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+    private static string ManualInstructions()
+    {
+        return "当前运行方式不支持原地更新。请从正式渠道下载安装包，核对发行签名和摘要后再安装。\r\n" +
+            UpdateBuildInfo.ManualDownloadUrl;
+    }
+
+    private static string Description(Offer offer)
+    {
+        string value = (offer.notes ?? "").Trim();
+        if (value.Length == 0 || value == "CheZhi Campus Public " + offer.version) return "暂无更新说明。";
+        return "更新内容\r\n" + value;
+    }
+#endif
 
     private void SetOffer(Offer offer)
     {
@@ -168,8 +207,15 @@ internal sealed class UpdatePanel : Form
             state.Text = "暂无可用更新";
             notes.Clear();
         } else {
+#if !CHEZHI_PUBLIC_FIRST_INSTALL
             state.Text = (offer.required ? "必须更新 " : offer.policy == "recommended" ? "推荐更新 " : "发现版本 ") + offer.version;
             notes.Text = checkOnly ? "本次仅检查。请从正式发布渠道取得并验证安装包。\r\n" + offer.notes : offer.notes;
+#else
+            state.Text = "最新版本 " + offer.version + (offer.required ? "（必须更新）" : offer.policy == "recommended" ? "（推荐更新）" : "");
+            notes.Text = Description(offer) + (checkOnly ? "\r\n\r\n" + ManualInstructions() : "");
+            download.Enabled = true;
+            cancel.Enabled = true;
+#endif
         }
     }
 
@@ -181,20 +227,33 @@ internal sealed class UpdatePanel : Form
         if (operation != null || (stage && approved == null)) return;
         using (var tokenSource = new CancellationTokenSource()) {
             operation = tokenSource;
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            if (!stage) SetOffer(null);
+            cancel.Text = stage ? "取消下载" : "暂不更新";
+#endif
             check.Enabled = download.Enabled = false;
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            cancel.Enabled = true;
+#else
             cancel.Enabled = stage;
+#endif
 #if CHEZHI_DESKTOP_HANDOFF
             install.Enabled = false;
 #endif
             state.Text = stage ? "正在下载并核验…" : "正在检查…";
             var progress = new Progress<Transfer>(value => {
-                if (!IsDisposed && !tokenSource.IsCancellationRequested)
+                if (stage && operation == tokenSource && !IsDisposed && !tokenSource.IsCancellationRequested)
                     state.Text = String.Format("已下载 {0:N1} MB，剩余 {1:N1} MB · {2:N0} KB/s",
                         value.downloaded / 1048576.0, Math.Max(value.remaining, 0) / 1048576.0, value.bytes_per_second / 1024.0);
             });
             try {
+                // The helper holds an exclusive mutex until its process exits.
+                if (priorOperation != null) await priorOperation;
+                tokenSource.Token.ThrowIfCancellationRequested();
+                if (!stage) tokenSource.CancelAfter(TimeSpan.FromSeconds(30));
                 bool noRelease = false;
                 var offer = await Query(approved, progress, tokenSource.Token, () => noRelease = true);
+                tokenSource.Token.ThrowIfCancellationRequested();
                 if (IsDisposed) return;
                 if (!canUpdate()) { RevokeConsent(); return; }
                 SetOffer(offer);
@@ -202,6 +261,9 @@ internal sealed class UpdatePanel : Form
                 if (onOffer != null) onOffer(offer);
                 if (stage && offer != null) {
                     state.Text = "已下载并核验版本 " + offer.version;
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    download.Enabled = false;
+#endif
 #if CHEZHI_DESKTOP_HANDOFF
                     install.Enabled = onInstall != null;
 #endif
@@ -213,7 +275,7 @@ internal sealed class UpdatePanel : Form
                 }
             } catch (OperationCanceledException) {
                 if (!IsDisposed) {
-                    state.Text = "已取消，可再次选择下载继续";
+                    state.Text = stage ? "已取消，可再次选择下载继续" : "检查超时，请重试。";
                     download.Enabled = stage;
                 }
             } catch {
@@ -226,7 +288,12 @@ internal sealed class UpdatePanel : Form
                 if (!IsDisposed) {
                     if (!canUpdate()) RevokeConsent();
                     else check.Enabled = true;
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    cancel.Text = "暂不更新";
+                    cancel.Enabled = true;
+#else
                     cancel.Enabled = false;
+#endif
                 }
             }
         }
@@ -260,7 +327,12 @@ internal sealed class UpdatePanel : Form
             if (!IsDisposed)
             {
                 if (!canUpdate()) RevokeConsent();
-                else check.Enabled = download.Enabled = install.Enabled = true;
+                else {
+                    check.Enabled = install.Enabled = true;
+#if !CHEZHI_PUBLIC_FIRST_INSTALL
+                    download.Enabled = true;
+#endif
+                }
             }
         }
     }
@@ -282,6 +354,7 @@ internal sealed class UpdatePanel : Form
                 if (!actual.Equals(UpdateBuildInfo.HelperHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Unexpected updater digest");
                 var info = new ProcessStartInfo(path, approved == null ? "check" : "stage " + digest) {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    StandardOutputEncoding = new System.Text.UTF8Encoding(false),
                 };
                 using (var process = new Process { StartInfo = info }) {
                     process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) {
