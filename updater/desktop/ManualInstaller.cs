@@ -478,15 +478,21 @@ internal static class ManualInstaller
             return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
     }
 
-    // This successor only allows a verified 1.0.0 rollback to release the startup gate.
+    // Only released versions with a complete, pinned file set may release the startup gate.
+    private static bool KnownRollbackVersion(Version installed)
+    {
+        return installed.ToString() == "1.0.0" || installed.ToString() == "1.0.1";
+    }
+
     private static void VerifyShellEvidence(string work, string root, string id, Version installed, bool create)
     {
         var current = Path.Combine(root, "current");
-        if (installed.ToString() != "1.0.0" || ReadInstalledVersion(root) != installed ||
-            !MatchesInstalledFile(current, "CheZhi-LicensedCandidate.exe", "71B342F4E2C89731242F1D3121ED4915EB684B50C117AAD2986E9109A04C72EF") ||
+        bool first = installed.ToString() == "1.0.0";
+        if (!KnownRollbackVersion(installed) || ReadInstalledVersion(root) != installed ||
+            !MatchesInstalledFile(current, "CheZhi-LicensedCandidate.exe", first ? "71B342F4E2C89731242F1D3121ED4915EB684B50C117AAD2986E9109A04C72EF" : "BFA8B1789F7C65FC315549F297F528741CE6E5F0D313ED1038E8FEE10F9BD54B") ||
             !MatchesInstalledFile(current, "CheZhi-LicensedCandidate.exe.config", "D2454CE86D947FCD72BB3A6A5056F63E98E590050DE4E5EC60A3872D35417DCC") ||
             !MatchesInstalledFile(current, "chezhi_license_sdk.dll", "2AA42930FAB6503EF077CAC1DA45D34E10517E28AB5ECA7D0FB58224F4BF8ADD") ||
-            !MatchesInstalledFile(current, "CheZhi.Update.exe", "72BDB889937A81570661F7A5CCFB8B02008FEB22DAE3D48F968C66F0B0D81D79") ||
+            !MatchesInstalledFile(current, "CheZhi.Update.exe", first ? "72BDB889937A81570661F7A5CCFB8B02008FEB22DAE3D48F968C66F0B0D81D79" : "EA45F0F5466AC6E9ABBF88F81D55519CA1D118F504C8F90D4E1C0B5759843654") ||
             !MatchesInstalledFile(current, "Velopack.dll", "56CE5247B40CA20F6EBFFA7CB388FB847BD666BA778D85B7494FD8F10F263E17") ||
             !MatchesInstalledFile(current, "Newtonsoft.Json.dll", "E0C40CFC6AA59C6DCA061D5054FAA9DD6EC8C8F1E626E34B713C157A9EB202B3"))
             throw new IOException("无法确认旧版安装文件完整，仍保留安装恢复标记。");
@@ -668,7 +674,7 @@ internal static class ManualInstaller
         foreach (var path in paths) snapshot += "\n" + LinkSnapshot(path, root);
         if (Encoding.UTF8.GetByteCount(snapshot) > 4194304) throw new IOException("Shell snapshot too large.");
         WriteJournalFile(Path.Combine(work, UpgradeShellFile), snapshot);
-        if (installed.ToString() == "1.0.0" && installed < target)
+        if (KnownRollbackVersion(installed) && installed < target)
         {
             WriteJournalFile(Path.Combine(work, SetupJob), Guid.NewGuid().ToString("N"));
             WriteJournalFile(Path.Combine(work, "upgrade-baseline-v1"), UpgradeBaseline(work, root, id, installed));
