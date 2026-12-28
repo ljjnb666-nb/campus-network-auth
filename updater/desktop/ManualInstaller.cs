@@ -364,12 +364,6 @@ internal static class ManualInstaller
             {
                 if (ReadRecoveryVersion(hasPrevious ? previous : root, damaged) != installed)
                     throw new IOException("旧版备份未通过版本校验。");
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                if (restorePublicShell != null) restorePublicShell(work, root, destination);
-                else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
-                    RestoreUpgradeShell(work, root, destination[1], installed, uninstall,
-                        PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
-#endif
             }
             if (installed == null || hasPrevious)
             {
@@ -390,6 +384,24 @@ internal static class ManualInstaller
                     Directory.Move(root, Path.Combine(backup, "interrupted-" + Guid.NewGuid().ToString("N")));
                 if (installed != null) Directory.Move(previous, root);
             }
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            // Once previous has moved back, a pending retry validates root in place
+            // and skips both moves. Shell ownership failures must not strand the old tree.
+            if (installed != null)
+            {
+                try
+                {
+                    if (restorePublicShell != null) restorePublicShell(work, root, destination);
+                    else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
+                        RestoreUpgradeShell(work, root, destination[1], installed, uninstall,
+                            PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
+                }
+                catch (Exception error)
+                {
+                    throw new IOException("旧版文件已在原位置。卸载登记或快捷方式尚未恢复，已保留恢复记录。请核对冲突后重新运行本安装包重试。" + error.Message, error);
+                }
+            }
+#endif
         }
         RetireJournal(worker, work);
     }
