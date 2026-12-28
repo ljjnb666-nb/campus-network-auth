@@ -481,18 +481,19 @@ internal static class ManualInstaller
     // Only released versions with a complete, pinned file set may release the startup gate.
     private static bool KnownRollbackVersion(Version installed)
     {
-        return installed.ToString() == "1.0.0" || installed.ToString() == "1.0.1";
+        return installed.ToString() == "1.0.0" || installed.ToString() == "1.0.1" || installed.ToString() == "1.0.2";
     }
 
     private static void VerifyShellEvidence(string work, string root, string id, Version installed, bool create)
     {
         var current = Path.Combine(root, "current");
         bool first = installed.ToString() == "1.0.0";
+        bool second = installed.ToString() == "1.0.1";
         if (!KnownRollbackVersion(installed) || ReadInstalledVersion(root) != installed ||
-            !MatchesInstalledFile(current, "CheZhi-LicensedCandidate.exe", first ? "71B342F4E2C89731242F1D3121ED4915EB684B50C117AAD2986E9109A04C72EF" : "BFA8B1789F7C65FC315549F297F528741CE6E5F0D313ED1038E8FEE10F9BD54B") ||
+            !MatchesInstalledFile(current, "CheZhi-LicensedCandidate.exe", first ? "71B342F4E2C89731242F1D3121ED4915EB684B50C117AAD2986E9109A04C72EF" : second ? "BFA8B1789F7C65FC315549F297F528741CE6E5F0D313ED1038E8FEE10F9BD54B" : "5813D581CC8078B0C6FB4028A33E7E1327E0F2A4BC6308BA104BC9E0E200DCFB") ||
             !MatchesInstalledFile(current, "CheZhi-LicensedCandidate.exe.config", "D2454CE86D947FCD72BB3A6A5056F63E98E590050DE4E5EC60A3872D35417DCC") ||
             !MatchesInstalledFile(current, "chezhi_license_sdk.dll", "2AA42930FAB6503EF077CAC1DA45D34E10517E28AB5ECA7D0FB58224F4BF8ADD") ||
-            !MatchesInstalledFile(current, "CheZhi.Update.exe", first ? "72BDB889937A81570661F7A5CCFB8B02008FEB22DAE3D48F968C66F0B0D81D79" : "EA45F0F5466AC6E9ABBF88F81D55519CA1D118F504C8F90D4E1C0B5759843654") ||
+            !MatchesInstalledFile(current, "CheZhi.Update.exe", first ? "72BDB889937A81570661F7A5CCFB8B02008FEB22DAE3D48F968C66F0B0D81D79" : second ? "EA45F0F5466AC6E9ABBF88F81D55519CA1D118F504C8F90D4E1C0B5759843654" : "19EA70E9C1CC14C86FCB320D4218ACE349A95A859BE0E19F1AFFF4936D845C23") ||
             !MatchesInstalledFile(current, "Velopack.dll", "56CE5247B40CA20F6EBFFA7CB388FB847BD666BA778D85B7494FD8F10F263E17") ||
             !MatchesInstalledFile(current, "Newtonsoft.Json.dll", "E0C40CFC6AA59C6DCA061D5054FAA9DD6EC8C8F1E626E34B713C157A9EB202B3"))
             throw new IOException("无法确认旧版安装文件完整，仍保留安装恢复标记。");
