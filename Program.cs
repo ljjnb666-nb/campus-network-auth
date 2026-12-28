@@ -2628,7 +2628,7 @@ internal static class Program
                     toolLayout.ResumeLayout(true); authLayout.ResumeLayout(true); layout.ResumeLayout(true); root.ResumeLayout(true); layoutBusy = false;
                 }
             };
-            root.SizeChanged += delegate { RefreshAdaptiveLayout(); };
+            root.SizeChanged += delegate { if(!restoringWindow) RefreshAdaptiveLayout(); };
             status.TextChanged += delegate { RefreshAdaptiveLayout(); };
             foreach (Control control in Descendants(layout))
                 if (control is Label || control is Button || control is CheckBox || control is TextBox ||
@@ -3385,7 +3385,7 @@ internal static class Program
 
         private void QueueAdaptiveLayout()
         {
-            if (layoutRefreshQueued || IsDisposed || Disposing || resourcesDisposed || !IsHandleCreated) return;
+            if (restoringWindow || iconic || layoutRefreshQueued || IsDisposed || Disposing || resourcesDisposed || !IsHandleCreated) return;
             layoutRefreshQueued = true;
             try { BeginInvoke((Action)delegate { layoutRefreshQueued = false; RefreshAdaptiveLayout(); }); }
             catch (InvalidOperationException) { layoutRefreshQueued = false; }
@@ -3393,7 +3393,7 @@ internal static class Program
 
         private void RefreshAdaptiveLayout()
         {
-            if (!IsDisposed && !Disposing && !resourcesDisposed && reflowLayout != null) reflowLayout();
+            if (!iconic && !IsDisposed && !Disposing && !resourcesDisposed && reflowLayout != null) reflowLayout();
         }
 
 
@@ -3530,7 +3530,7 @@ internal static class Program
             graphHost=dashboard;
             Controls.Add(home);
             Controls.Add(detail);
-            detail.SizeChanged+=SizeDetail;
+            detail.SizeChanged+=delegate { if(!restoringWindow) SizeDetail(null,EventArgs.Empty); };
             Controls.Add(rail);
             var brand=HomeLabel("澈知",16,true);
             var logo=new HeaderPanel {Dock=DockStyle.None};
@@ -3666,16 +3666,16 @@ internal static class Program
                 speedCard.Size=new Size(w,bottom+footer+px(6));
 
             };
-            Resize+=delegate { LayoutRail(); };
-            home.ClientSizeChanged+=delegate { PlaceHome(); QueuePageLayout(); };
-            home.VisibleChanged+=delegate { PlaceHome(); };
+            Resize+=delegate { if(!restoringWindow) LayoutRail(); };
+            home.ClientSizeChanged+=delegate { if(!restoringWindow && !iconic) { PlaceHome(); QueuePageLayout(); } };
+            home.VisibleChanged+=delegate { if(!restoringWindow) PlaceHome(); };
             LayoutRail(); Navigate(Workspace.Home); UpdateConnectionPill();
         }
 
         private bool arrangingRail;
         private void LayoutRail()
         {
-            if(arrangingRail || resourcesDisposed || WindowState==FormWindowState.Minimized) return;
+            if(iconic || arrangingRail || resourcesDisposed || WindowState==FormWindowState.Minimized) return;
             arrangingRail=true;
             try { ArrangeNavigation(); }
             finally { arrangingRail=false; }
@@ -3756,7 +3756,7 @@ internal static class Program
         private bool pageLayoutPending;
         private void QueuePageLayout()
         {
-            if(pageLayoutPending || !IsHandleCreated || Disposing || resourcesDisposed) return;
+            if(restoringWindow || iconic || pageLayoutPending || !IsHandleCreated || Disposing || resourcesDisposed) return;
             pageLayoutPending=true;
             BeginInvoke((MethodInvoker)delegate {
                 pageLayoutPending=false;
@@ -3766,9 +3766,9 @@ internal static class Program
             });
         }
 
-        private void PlaceHome()
+        private void PlaceHome(bool beforeShow=false)
         {
-            if(placingHome || arrangeCards==null || workspace!=Workspace.Home || resourcesDisposed || !home.Visible) return;
+            if(iconic || placingHome || arrangeCards==null || workspace!=Workspace.Home || resourcesDisposed || (!beforeShow && !home.Visible)) return;
             placingHome=true;
             try
             {
@@ -3838,7 +3838,7 @@ internal static class Program
 
         private void SizeDetail(object sender,EventArgs args)
         {
-            if(detail.Controls.Count<2 || resourcesDisposed || !detail.Visible) return;
+            if(iconic || detail.Controls.Count<2 || resourcesDisposed || (!detail.Visible && !restoringWindow)) return;
             using(var g=detail.CreateGraphics())
             {
                 float scale=g.DpiX/96f;
@@ -3972,24 +3972,92 @@ internal static class Program
                 work.Top + Math.Max(0, (work.Height - Height) / 2));
         }
 
+        private bool iconic, restoringWindow;
+        private FormWindowState lastOpenState=FormWindowState.Normal;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, uint flags);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hwnd, int command);
+
+        private void ArrangeRestoredPage()
+        {
+            LayoutRail();
+            // Visible includes ancestor visibility. While hidden, the existing
+            // detail children identify the page without rebuilding its controls.
+            if(detail.Controls.Count!=0) SizeDetail(null,EventArgs.Empty);
+            else if(workspace==Workspace.Home) PlaceHome(true);
+            else RefreshAdaptiveLayout();
+        }
+
+        private void PresentRestoredPage()
+        {
+            if(!IsHandleCreated || IsDisposed || Disposing || !Visible || iconic) return;
+            // Finish painting native children too, without a separate erase pass.
+            const uint RDW_INVALIDATE=1, RDW_ALLCHILDREN=128, RDW_UPDATENOW=256;
+            if(!RedrawWindow(Handle,IntPtr.Zero,IntPtr.Zero,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW))
+                Invalidate(true);
+        }
+
         protected override void WndProc(ref Message m)
         {
-            const int WM_DPICHANGED = 0x02E0;
+            const int WM_DPICHANGED=0x02E0, WM_SIZE=5, SIZE_RESTORED=0, SIZE_MINIMIZED=1, SIZE_MAXIMIZED=2;
+            if(m.Msg==WM_SIZE)
+            {
+                int size=m.WParam.ToInt32();
+                bool restore=iconic && (size==SIZE_RESTORED || size==SIZE_MAXIMIZED);
+                if(size==SIZE_MINIMIZED) iconic=true;
+                else if(size==SIZE_RESTORED || size==SIZE_MAXIMIZED)
+                {
+                    iconic=false;
+                    lastOpenState=size==SIZE_MAXIMIZED ? FormWindowState.Maximized : FormWindowState.Normal;
+                }
+                if(restore && !restoringWindow && Visible && !Disposing && !resourcesDisposed)
+                {
+                    // Let Windows restore the saved bounds/maximized state first.
+                    restoringWindow=true;
+                    try
+                    {
+                        base.WndProc(ref m);
+                        ArrangeRestoredPage();
+                        PresentRestoredPage();
+                    }
+                    finally { restoringWindow=false; }
+                    return;
+                }
+            }
             base.WndProc(ref m);
-            if (m.Msg == WM_DPICHANGED && IsHandleCreated && !IsDisposed)
+            if (m.Msg == WM_DPICHANGED && !restoringWindow && !iconic && IsHandleCreated && !IsDisposed)
                 try { BeginInvoke((Action)delegate { LayoutRail(); RefreshAdaptiveLayout(); PlaceHome(); }); } catch (InvalidOperationException) { }
         }
 
         internal void ShowFromTray()
         {
-            if (IsDisposed) return;
+            if (IsDisposed || Disposing || restoringWindow) return;
 #if CHEZHI_LICENSED
             if (exitRequested) return;
 #endif
-            Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            RefreshAdaptiveLayout();
-            BringToFront(); Activate();
+            if(Visible)
+            {
+                const int SW_RESTORE=9;
+                if(WindowState==FormWindowState.Minimized) ShowWindow(Handle,SW_RESTORE);
+                else Activate();
+                return;
+            }
+            restoringWindow=true;
+            try
+            {
+                if(WindowState==FormWindowState.Minimized) WindowState=lastOpenState;
+                iconic=false;
+                ArrangeRestoredPage();
+                Size prepared=ClientSize;
+                Show();
+                // Windows may move a maximized window to a different monitor.
+                if(ClientSize!=prepared) ArrangeRestoredPage();
+                PresentRestoredPage();
+            }
+            finally { restoringWindow=false; }
         }
 
         private void HideToTray()
