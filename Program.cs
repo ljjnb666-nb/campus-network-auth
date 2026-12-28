@@ -2689,11 +2689,12 @@ internal static class Program
                 };
                 toggle.Click += delegate
                 {
-                    SetPublicUpdatesEnabled(!PublicUpdatesEnabled);
+                    bool enabled = !PublicUpdatesEnabled;
+                    if (SetPublicUpdatesEnabled(enabled) && enabled) CheckStartupUpdate();
                     toggle.Checked = PublicUpdatesEnabled;
-                    if (PublicUpdatesEnabled) CheckStartupUpdate();
                 };
                 trayMenu.Items.Add(toggle);
+                trayMenu.Opening += delegate { toggle.Checked = PublicUpdatesEnabled; };
                 trayMenu.Items.Add("检查更新", null, delegate { ShowPublicUpdatePanel(); });
             }
 #else
@@ -6970,21 +6971,22 @@ internal static class Program
             }
         }
 
-        private void SetPublicUpdatesEnabled(bool enabled)
+        private bool SetPublicUpdatesEnabled(bool enabled)
         {
-            if (!UpdateBuildInfo.PublicUpdatesConfigured) return;
-            publicUpdateConsentGeneration++;
-            updateQueryGeneration++;
-            if (publicUpdatePanel != null) publicUpdatePanel.RevokeConsent();
-            if (publicDownload != null) publicDownload.Cancel();
+            if (!UpdateBuildInfo.PublicUpdatesConfigured) return false;
             try
             {
                 using (var key = Registry.CurrentUser.CreateSubKey(PrefPath))
                     key.SetValue("AutomaticUpdates", enabled ? 1 : 0, RegistryValueKind.DWord);
             }
-            catch (UnauthorizedAccessException) { SetStatus("无法保存更新设置。", ToneWarn); }
-            catch (System.Security.SecurityException) { SetStatus("无法保存更新设置。", ToneWarn); }
-            catch (IOException) { SetStatus("无法保存更新设置。", ToneWarn); }
+            catch (UnauthorizedAccessException) { SetStatus("无法保存更新设置。", ToneWarn); return false; }
+            catch (System.Security.SecurityException) { SetStatus("无法保存更新设置。", ToneWarn); return false; }
+            catch (IOException) { SetStatus("无法保存更新设置。", ToneWarn); return false; }
+            publicUpdateConsentGeneration++;
+            updateQueryGeneration++;
+            if (publicUpdatePanel != null) publicUpdatePanel.RevokeConsent();
+            if (publicDownload != null) publicDownload.Cancel();
+            return true;
         }
 
         private bool HasPublicUpdateConsent(int generation)
@@ -7835,6 +7837,12 @@ internal static class Program
             var display=new PageGroup(body,"网络显示");
             var chart=Option(display,"实时网速","在主页显示最近 60 秒的上传和下载曲线。",chartEnabled);
             var latency=Option(display,"公网延迟","联网时每 5 秒探测 223.5.5.5，关闭后显示网关延迟。",publicPing);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            var updatesGroup=new PageGroup(body,"软件更新");
+            bool initialUpdates=!isSelfTest && PublicUpdatesEnabled;
+            var automaticUpdates=Option(updatesGroup,"自动更新","保存后，空闲时自动检查、下载并退出安装。关闭时仍可手动检查。",initialUpdates);
+            automaticUpdates.Enabled=UpdateBuildInfo.PublicUpdatesConfigured;
+#endif
 #if CHEZHI_LICENSED
             string summary=isSelfTest ? null : licenseGate.DisplaySummary;
 #else
@@ -7872,7 +7880,16 @@ internal static class Program
                     }
                     publicPing=latency.Checked; chartEnabled=chart.Checked; reconnect=retry.Checked; autoConnect=auto.Checked;
                     if (!reconnect && state.Auth==ConnectionStates.AuthState.RetryScheduled) BeginStop();
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    bool startUpdates=automaticUpdates.Checked && !PublicUpdatesEnabled;
+                    if (automaticUpdates.Checked!=initialUpdates && automaticUpdates.Checked!=PublicUpdatesEnabled &&
+                        !SetPublicUpdatesEnabled(automaticUpdates.Checked))
+                        throw new IOException("无法保存更新设置。");
+#endif
                     ResetLinkMetrics(); Navigate(Workspace.Home);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    if (startUpdates && PublicUpdatesEnabled) CheckStartupUpdate();
+#endif
                 }
                 catch (Exception) { DialogUI.Show(this,"部分设置未能保存，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
             };

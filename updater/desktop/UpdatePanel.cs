@@ -193,10 +193,12 @@ internal sealed class UpdatePanel : Form
                         value.downloaded / 1048576.0, Math.Max(value.remaining, 0) / 1048576.0, value.bytes_per_second / 1024.0);
             });
             try {
-                var offer = await Query(approved, progress, tokenSource.Token);
+                bool noRelease = false;
+                var offer = await Query(approved, progress, tokenSource.Token, () => noRelease = true);
                 if (IsDisposed) return;
                 if (!canUpdate()) { RevokeConsent(); return; }
                 SetOffer(offer);
+                if (!stage && offer == null) state.Text = noRelease ? "检查完成：当前没有已发布版本。" : "检查完成：当前已是最新版。";
                 if (onOffer != null) onOffer(offer);
                 if (stage && offer != null) {
                     state.Text = "已下载并核验版本 " + offer.version;
@@ -216,7 +218,7 @@ internal sealed class UpdatePanel : Form
                 }
             } catch {
                 if (!IsDisposed) {
-                    state.Text = stage ? "下载或验证失败，可重试" : "暂时无法检查更新";
+                    state.Text = stage ? "下载或验证失败，可重试" : "暂时无法检查更新，请重试。";
                     download.Enabled = stage;
                 }
             } finally {
@@ -264,7 +266,8 @@ internal sealed class UpdatePanel : Form
     }
 #endif
 
-    internal static Task<Offer> Query(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation)
+    internal static Task<Offer> Query(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation,
+        Action onNoRelease = null)
     {
         return Task.Run(() => {
             cancellation.ThrowIfCancellationRequested();
@@ -296,7 +299,11 @@ internal sealed class UpdatePanel : Form
                         cancellation.ThrowIfCancellationRequested();
                         if (process.ExitCode != 0) throw new IOException("Update operation failed");
                         if (result == "offer-changed") throw new OfferChangedException();
-                        if (result == "up-to-date" || result == "no-release") return null;
+                        if (result == "no-release") {
+                            if (onNoRelease != null) onNoRelease();
+                            return null;
+                        }
+                        if (result == "up-to-date") return null;
                         var offer = new JavaScriptSerializer().Deserialize<Offer>(result);
                         if (offer == null || String.IsNullOrWhiteSpace(offer.version) ||
                             offer.offer_sha256 == null || !OfferDigest.IsMatch(offer.offer_sha256) ||
