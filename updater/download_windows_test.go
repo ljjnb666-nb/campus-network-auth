@@ -133,7 +133,7 @@ func testSignedPackageMirror(t *testing.T, setup []byte, release updatefeed.Rele
 	keys := []ed25519.PublicKey{secret.Public().(ed25519.PublicKey)}
 	var checkpoint updatefeed.Checkpoint
 	refresh := func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalog(client, keys, "internal", checkpoint, 51, now)
+		catalog, next, err := fetchCatalog(client, keys, "internal", checkpoint, 51, func() time.Time { return now })
 		if err == nil {
 			checkpoint = next
 		}

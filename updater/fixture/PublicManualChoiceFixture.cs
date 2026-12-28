@@ -34,9 +34,67 @@ internal static class ManualChoice {
         typeof(Button).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(button,new object[]{EventArgs.Empty});
     }
     static void Wait(UpdatePanel p, int seconds=10) {
+        Until(() => Field<object>(p,"operation")==null,seconds,"timed out");
+    }
+    static void Until(Func<bool> done,int seconds,string message) {
         var elapsed=Stopwatch.StartNew();
-        while(Field<object>(p,"operation")!=null && elapsed.Elapsed.TotalSeconds<seconds) { Application.DoEvents(); Thread.Sleep(10); }
-        Require(Field<object>(p,"operation")==null,"timed out");
+        while(!done() && elapsed.Elapsed.TotalSeconds<seconds) { Application.DoEvents(); Thread.Sleep(10); }
+        Require(done(),message);
+    }
+    static bool HelperIdle() {
+        return (int)typeof(UpdatePanel).GetField("helperInUse",BindingFlags.NonPublic|BindingFlags.Static).GetValue(null)==0;
+    }
+    static void StartHangingCheck(UpdatePanel panel,int starts) {
+        Environment.SetEnvironmentVariable("MANUAL_FIXTURE","hang");
+        Click(panel,"check");
+        Until(() => File.Exists("helper-starts") && File.ReadAllLines("helper-starts").Length==starts,5,"child did not start");
+    }
+    static void CheckTermination() {
+        using(var panel=new UpdatePanel(null)) {
+            StartHangingCheck(panel,1);
+            var elapsed=Stopwatch.StartNew();
+            Click(panel,"cancel");
+            Require(panel.IsDisposed && elapsed.ElapsedMilliseconds<750,"closing blocked on real helper cleanup");
+            Until(HelperIdle,5,"real termination did not release helper");
+        }
+        var queued=new TaskCompletionSource<bool>();
+        using(var stopEntered=new ManualResetEventSlim())
+        using(var finishStop=new ManualResetEventSlim())
+        using(var panel=new UpdatePanel(null,priorOperation:queued.Task)) {
+            UpdatePanel.FixtureTerminateHelper=process => {
+                stopEntered.Set();
+                finishStop.Wait(TimeSpan.FromSeconds(10));
+                throw new System.ComponentModel.Win32Exception(5);
+            };
+            try {
+                var elapsed=Stopwatch.StartNew();
+                Task.Delay(2000).ContinueWith(_ => queued.SetResult(true));
+                StartHangingCheck(panel,2);
+                Wait(panel,20);
+                Require(elapsed.Elapsed.TotalSeconds>=14 && elapsed.Elapsed.TotalSeconds<17,"check missed its deadline");
+                Require(Field<Label>(panel,"state").Text.Contains("检查超时"),"missing timeout");
+                Until(() => stopEntered.IsSet,3,"background termination was not attempted");
+                Require(!HelperIdle(),"helper was unlocked before exit");
+                var retry=Stopwatch.StartNew();
+                Click(panel,"check");
+                Require(Field<object>(panel,"operation")==null && retry.ElapsedMilliseconds<750 &&
+                    Field<Label>(panel,"state").Text.Contains("仍在结束"),"retry did not return promptly");
+                Require(File.ReadAllLines("helper-starts").Length==2,"duplicate process");
+                finishStop.Set();
+                File.WriteAllText("helper-release","");
+                Until(HelperIdle,5,"helper did not release after exit");
+                Require(Field<RichTextBox>(panel,"notes").Text.Length==0 &&
+                    Field<Label>(panel,"state").Text.Contains("仍在结束") &&
+                    !Field<Button>(panel,"download").Enabled,"late result was adopted");
+                Console.WriteLine("PASS real child termination, stalled and failed termination, queue and process share one deadline, responsive retry gate");
+                Check(panel,"same","已是最新版");
+            } finally {
+                finishStop.Set();
+                File.WriteAllText("helper-release","");
+                Until(HelperIdle,5,"fixture child still active");
+                UpdatePanel.FixtureTerminateHelper=null;
+            }
+        }
     }
     static void Require(bool b,string m) { if(!b) throw new Exception(m); }
     static void Check(UpdatePanel p,string mode,string expected) {
@@ -68,6 +126,8 @@ internal static class ManualChoice {
                 Wait(pending,20);
                 Require(!held.Task.IsCompleted && Field<Label>(pending,"state").Text.Contains("检查超时"),"background wait did not time out");
                 Console.WriteLine("Pending background check timed out after {0:F2}s",elapsed.Elapsed.TotalSeconds);
+                Click(pending,"check");
+                Require(Field<object>(pending,"operation")==null && Field<Label>(pending,"state").Text.Contains("仍在结束"),"queued retry did not return promptly");
                 held.SetResult(true);
                 Check(pending,"same","已是最新版");
             }
@@ -120,6 +180,7 @@ internal static class ManualChoice {
                 Click(p,"cancel");
                 Require(p.IsDisposed && installs==1,"defer");
             }
+            CheckTermination();
             Console.WriteLine("PASS current, pending, latest, retry, withdrawn, notes, no notes, decline, stage, install confirmation, busy, revoke, manual URL, defer");
             return 0;
         } catch(Exception e) { Console.Error.WriteLine(e);return 1; }

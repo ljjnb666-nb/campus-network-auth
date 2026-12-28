@@ -159,7 +159,7 @@ func catalogSessionForScope(root string, client *http.Client, keys []ed25519.Pub
 		}
 	}
 	return func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalogForScope(client, keys, scope, name, checkpoint, floor, time.Now())
+		catalog, next, err := fetchCatalogForScope(client, keys, scope, name, checkpoint, floor, time.Now)
 		if err != nil {
 			return updatefeed.Catalog{}, err
 		}

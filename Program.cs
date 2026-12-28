@@ -7056,6 +7056,7 @@ internal static class Program
         private readonly Timer publicUpdateTimer = new Timer();
         private bool publicAutomaticUpdateRunning;
         private UpdatePanel publicUpdatePanel;
+        // Query cancellation signals the caller and the worker. Only the worker stops the helper.
         private System.Threading.CancellationTokenSource publicDownload;
         private int publicHandoffConsent;
         private bool publicManualHandoff;

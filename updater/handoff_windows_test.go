@@ -118,7 +118,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	root := t.TempDir()
 	var checkpoint updatefeed.Checkpoint
 	refresh := func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalogForScope(client, []ed25519.PublicKey{key}, schema, "internal", checkpoint, 51, time.Now())
+		catalog, next, err := fetchCatalogForScope(client, []ed25519.PublicKey{key}, schema, "internal", checkpoint, 51, time.Now)
 		if err == nil {
 			checkpoint = next
 		}

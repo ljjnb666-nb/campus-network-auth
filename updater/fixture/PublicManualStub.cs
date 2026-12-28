@@ -1,9 +1,18 @@
 ﻿using System;
 using System.IO;
+using System.Diagnostics;
+using System.Threading;
 class Stub {
     static int Main(string[] args) {
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);
         string mode=Environment.GetEnvironmentVariable("MANUAL_FIXTURE");
+        if(mode=="hang") {
+            if(args.Length!=1 || args[0]!="check") return 2;
+            File.AppendAllText("helper-starts", Process.GetCurrentProcess().Id + Environment.NewLine);
+            var limit=Stopwatch.StartNew();
+            while(!File.Exists("helper-release") && limit.Elapsed.TotalSeconds<40) Thread.Sleep(20);
+            mode="same";
+        }
         if(mode=="error")return 1;
         if(mode=="same" || mode=="same-empty" || mode=="wrong-current") {
             if(args.Length!=1 || args[0]!="check") return 2;

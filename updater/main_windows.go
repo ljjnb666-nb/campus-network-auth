@@ -216,11 +216,11 @@ func publisher(path, expected string) error {
 	return nil
 }
 
-func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
+func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now func() time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
 	return fetchCatalogForScope(client, keys, updatefeed.Schema, channel, checkpoint, floor, now)
 }
 
-func fetchCatalogForScope(client *http.Client, keys []ed25519.PublicKey, scope, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
+func fetchCatalogForScope(client *http.Client, keys []ed25519.PublicKey, scope, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now func() time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
 	path := "/" + channel + "/catalog-envelope.json"
 	if scope == updatefeed.SelfSignedSchema {
 		path = "/self-signed" + path
@@ -238,7 +238,7 @@ func fetchCatalogForScope(client *http.Client, keys []ed25519.PublicKey, scope, 
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return updatefeed.Catalog{}, checkpoint, errors.New("invalid catalog envelope")
 	}
-	catalog, next, err := updatefeed.AcceptForSchema(envelope.Catalog, envelope.Signature, keys, scope, channel, checkpoint, now)
+	catalog, next, err := updatefeed.AcceptForSchema(envelope.Catalog, envelope.Signature, keys, scope, channel, checkpoint, now())
 	if err != nil {
 		return updatefeed.Catalog{}, checkpoint, err
 	}
