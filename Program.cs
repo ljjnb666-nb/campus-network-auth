@@ -7840,6 +7840,7 @@ internal static class Program
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             var updatesGroup=new PageGroup(body,"软件更新");
             bool initialUpdates=!isSelfTest && PublicUpdatesEnabled;
+            int settingsUpdateGeneration=publicUpdateConsentGeneration;
             var automaticUpdates=Option(updatesGroup,"自动更新","保存后，空闲时自动检查、下载并退出安装。关闭时仍可手动检查。",initialUpdates);
             automaticUpdates.Enabled=UpdateBuildInfo.PublicUpdatesConfigured;
 #endif
@@ -7868,6 +7869,18 @@ internal static class Program
             if (checkLayout) { using(dialog) CheckSettingsLayout(dialog,body,apply); return; }
             apply.Click+=delegate {
                 if(resourcesDisposed || isSelfTest) return;
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                if (automaticUpdates.Checked!=initialUpdates &&
+                    settingsUpdateGeneration!=publicUpdateConsentGeneration)
+                {
+                    initialUpdates=PublicUpdatesEnabled;
+                    automaticUpdates.Checked=initialUpdates;
+                    settingsUpdateGeneration=publicUpdateConsentGeneration;
+                    DialogUI.Show(this,"自动更新设置已在其他入口更改。已显示最新值，请核对后再保存。",
+                        "设置",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    return;
+                }
+#endif
                 try
                 {
                     if (login.Checked!=startup) ChangeLogin(login.Checked);
@@ -7881,14 +7894,14 @@ internal static class Program
                     publicPing=latency.Checked; chartEnabled=chart.Checked; reconnect=retry.Checked; autoConnect=auto.Checked;
                     if (!reconnect && state.Auth==ConnectionStates.AuthState.RetryScheduled) BeginStop();
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                    bool startUpdates=automaticUpdates.Checked && !PublicUpdatesEnabled;
-                    if (automaticUpdates.Checked!=initialUpdates && automaticUpdates.Checked!=PublicUpdatesEnabled &&
-                        !SetPublicUpdatesEnabled(automaticUpdates.Checked))
+                    bool updatesChanged=automaticUpdates.Checked!=initialUpdates &&
+                        automaticUpdates.Checked!=PublicUpdatesEnabled;
+                    if (updatesChanged && !SetPublicUpdatesEnabled(automaticUpdates.Checked))
                         throw new IOException("无法保存更新设置。");
 #endif
                     ResetLinkMetrics(); Navigate(Workspace.Home);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                    if (startUpdates && PublicUpdatesEnabled) CheckStartupUpdate();
+                    if (updatesChanged && PublicUpdatesEnabled) CheckStartupUpdate();
 #endif
                 }
                 catch (Exception) { DialogUI.Show(this,"部分设置未能保存，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
