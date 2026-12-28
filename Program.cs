@@ -3402,7 +3402,22 @@ internal static class Program
         private enum Workspace { Home, Account, Hotspot, All }
         private Workspace workspace;
         private readonly Panel home = new Panel { Dock=DockStyle.Fill, AutoScroll=true, BackColor=FormBgColor };
-        private readonly Panel detail=new Panel {Dock=DockStyle.Fill,Visible=false,BackColor=FormBgColor};
+        // Buffer nested child windows only on the detail pages. The main form's
+        // DoubleBuffered flag does not cover their native paint operations.
+        private sealed class DetailHost : Panel
+        {
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    const int WS_EX_COMPOSITED=0x02000000;
+                    var cp=base.CreateParams;
+                    cp.ExStyle|=WS_EX_COMPOSITED;
+                    return cp;
+                }
+            }
+        }
+        private readonly Panel detail=new DetailHost {Dock=DockStyle.Fill,Visible=false,BackColor=FormBgColor};
         private readonly Panel rail = new Panel { Dock=DockStyle.Left, AutoScroll=false, BackColor=Color.FromArgb(218,224,255) };
         private readonly ModernButton mainAction = new ModernButton { CornerRadius=18 };
         private readonly Label connectionTitle = HomeLabel("",17,true);
@@ -3785,11 +3800,14 @@ internal static class Program
 
         private void Navigate(Workspace page)
         {
-            ClearDetail();
             workspace=page;
             password.UseSystemPasswordChar=true; reveal.Text="显示";
             bool overview=page==Workspace.Home;
-            scrollRoot.Visible=!overview; home.Visible=overview;
+            // Keep a destination visible before retiring the previous surface.
+            if(overview) { home.Show(); scrollRoot.Hide(); }
+            else { scrollRoot.Show(); home.Hide(); }
+            detail.Hide();
+            DisposeDetailContent(detail.Controls.Cast<Control>().ToArray());
             if(overview)
             {
                 graph.Dock=DockStyle.None;
@@ -3810,13 +3828,12 @@ internal static class Program
             RefreshAdaptiveLayout(); PlaceHome();
         }
 
-        private void ClearDetail()
+        private void DisposeDetailContent(Control[] previous)
         {
 #if CHEZHI_LICENSED
             refreshLicensePage=null;
 #endif
-            detail.Hide();
-            while(detail.Controls.Count>0) detail.Controls[0].Dispose();
+            foreach(Control control in previous) control.Dispose();
         }
 
         private void SizeDetail(object sender,EventArgs args)
@@ -3835,11 +3852,9 @@ internal static class Program
 
         private void ShowDetail(Form page,int index)
         {
-            ClearDetail();
             password.UseSystemPasswordChar=true;
             reveal.Text="显示";
             AcceptButton=null;
-            home.Hide(); scrollRoot.Hide();
             for(int i=0;i<navigation.Length;i++)
             {
                 navigation[i].Selected=i==index;
@@ -3853,11 +3868,26 @@ internal static class Program
             page.MinimumSize=Size.Empty;
             page.Dock=DockStyle.Fill;
             page.BackColor=FormBgColor;
-            detail.Controls.Add(page);
-            detail.Controls.Add(heading);
-            detail.Show();
-            SizeDetail(null,EventArgs.Empty);
-            page.Show();
+            // Keep the host shown across detail-to-detail navigation. Batch
+            // docking so no intermediate layout presents an empty header/body.
+            var previous=detail.Controls.Cast<Control>().ToArray();
+            detail.SuspendLayout();
+            try
+            {
+                detail.Controls.Add(page);
+                detail.Controls.Add(heading);
+                detail.Show();
+                SizeDetail(null,EventArgs.Empty);
+                // Docking is suspended. Give the incoming HWND its final bounds
+                // behind the outgoing controls before retiring those controls.
+                Rectangle area=detail.DisplayRectangle;
+                heading.SetBounds(area.X,area.Y,area.Width,heading.Height);
+                page.SetBounds(area.X,heading.Bottom,area.Width,Math.Max(0,area.Height-heading.Height));
+                page.Show();
+                DisposeDetailContent(previous);
+            }
+            finally { detail.ResumeLayout(true); }
+            home.Hide(); scrollRoot.Hide();
         }
 
 #if CHEZHI_LICENSED
