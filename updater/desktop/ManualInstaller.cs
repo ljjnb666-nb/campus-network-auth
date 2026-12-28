@@ -237,10 +237,12 @@ internal static class ManualInstaller
         WriteJournalFile(preparation, installed == null ? "fresh" :
             (damagedManifest ? "damaged:" : "") + installed.ToString());
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-        if (installed == null)
+        using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath))
         {
-            using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath))
-                CaptureFreshShellBaseline(work, root, backupId, target, uninstall,
+            if (installed != null)
+                CaptureUpgradeShell(work, root, backupId, installed, target, uninstall,
+                    PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
+            else CaptureFreshShellBaseline(work, root, backupId, target, uninstall,
                     PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
         }
 #endif
@@ -353,15 +355,24 @@ internal static class ManualInstaller
             var backup = BackupDirectory(work, root, id);
             if (id != "" && Directory.Exists(backup)) DesktopUpdateLease.PreparePrivateBackupDirectory(backup, false);
             var previous = Path.Combine(backup, "previous");
-            if (installed != null && !Directory.Exists(previous))
+            bool hasPrevious = Directory.Exists(previous);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            if (PathExists(root) && (File.GetAttributes(root) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new SecurityException("Invalid recovery destination.");
+#endif
+            if (installed != null)
             {
-                if (ReadRecoveryVersion(root, damaged) != installed)
-                    throw new IOException("无法确认需要恢复的旧版，保留现有文件。");
-            }
-            else
-            {
-                if (installed != null && ReadRecoveryVersion(previous, damaged) != installed)
+                if (ReadRecoveryVersion(hasPrevious ? previous : root, damaged) != installed)
                     throw new IOException("旧版备份未通过版本校验。");
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                if (restorePublicShell != null) restorePublicShell(work, root, destination);
+                else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
+                    RestoreUpgradeShell(work, root, destination[1], installed, uninstall,
+                        PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
+#endif
+            }
+            if (installed == null || hasPrevious)
+            {
                 if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
                     throw new SecurityException("待恢复安装目录类型无效。");
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -449,32 +460,174 @@ internal static class ManualInstaller
         return String.Equals(first, second, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string RegistryText(RegistryKey entry, string name)
+    private static readonly string[] ShellValues = { "DisplayName", "DisplayVersion", "InstallLocation", "DisplayIcon",
+        "UninstallString", "QuietUninstallString", "InstallDate", "Publisher", "EstimatedSize", "NoModify", "NoRepair", "Language" };
+
+    // Index by the fixed allow-list. Never replay a registry path or value name from disk.
+    private static object[] ReadRegistration(RegistryKey uninstall)
     {
-        return entry.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+        using (var entry = uninstall == null ? null : uninstall.OpenSubKey(Product))
+        {
+            if (entry == null) return null;
+            var values = new object[ShellValues.Length];
+            if (entry.SubKeyCount != 0) throw new SecurityException("Unexpected uninstall subkeys.");
+            foreach (var name in entry.GetValueNames())
+            {
+                int index = Array.FindIndex(ShellValues, n => EqualPath(n, name));
+                var kind = entry.GetValueKind(name);
+                if (index < 0 || (kind != RegistryValueKind.String && kind != RegistryValueKind.DWord))
+                    throw new SecurityException("Unrecognized uninstall data.");
+                values[index] = entry.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                if (values[index] == null) throw new IOException("Registration changed during read.");
+            }
+            return values;
+        }
+    }
+
+    private static bool Owned(object[] values, string root, string version)
+    {
+        var command = "\"" + Path.Combine(root, "Update.exe") + "\" --uninstall";
+        return values != null && (values[0] as string) == Product && (values[1] as string) == version &&
+            EqualPath(values[2] as string, root) && EqualPath(values[3] as string, Path.Combine(root, "current", MainExe)) &&
+            EqualPath(values[4] as string, command) && EqualPath(values[5] as string, command + " --silent");
     }
 
     private static bool CheckOwnedRegistration(RegistryKey uninstall, string root, string version)
     {
-        using (var entry = uninstall == null ? null : uninstall.OpenSubKey(Product))
+        var values = ReadRegistration(uninstall);
+        if (values == null) return false;
+        if (!Owned(values, root, version)) throw new SecurityException("Foreign uninstall registration.");
+        return true;
+    }
+
+    private static string EncodeRegistration(object[] values)
+    {
+        if (values == null) return "-";
+        return String.Join("|", Array.ConvertAll(values, value => value == null ? "-" :
+            value is int ? "D" + Convert.ToBase64String(BitConverter.GetBytes((int)value)) :
+            "S" + Convert.ToBase64String(Encoding.Unicode.GetBytes((string)value))));
+    }
+
+    private static object[] DecodeRegistration(string record)
+    {
+        if (record == "-") return null;
+        var fields = record.Split('|');
+        if (fields.Length != ShellValues.Length) throw new SecurityException("Invalid registration snapshot.");
+        var values = new object[fields.Length];
+        for (int i = 0; i < fields.Length; i++)
         {
-            if (entry == null) return false;
-            var command = "\"" + Path.Combine(root, "Update.exe") + "\" --uninstall";
-            if (entry.SubKeyCount != 0 ||
-                RegistryText(entry, "DisplayName") != Product ||
-                RegistryText(entry, "DisplayVersion") != version ||
-                !EqualPath(RegistryText(entry, "InstallLocation"), root) ||
-                !EqualPath(RegistryText(entry, "DisplayIcon"), Path.Combine(root, "current", MainExe)) ||
-                !EqualPath(RegistryText(entry, "UninstallString"), command) ||
-                !EqualPath(RegistryText(entry, "QuietUninstallString"), command + " --silent"))
-                throw new SecurityException("Public uninstall registration does not belong to this transaction.");
-            string[] knownValues = { "DisplayName", "DisplayVersion", "InstallLocation", "DisplayIcon", "UninstallString",
-                "QuietUninstallString", "InstallDate", "Publisher", "EstimatedSize", "NoModify", "NoRepair", "Language" };
-            foreach (var name in entry.GetValueNames())
-                if (!Array.Exists(knownValues, value => EqualPath(name, value)))
-                    throw new SecurityException("Public uninstall registration contains unrecognized data.");
-            return true;
+            if (fields[i] == "-") continue;
+            var bytes = Convert.FromBase64String(fields[i].Substring(1));
+            if (fields[i][0] == 'D') values[i] = BitConverter.ToInt32(bytes, 0);
+            else values[i] = Encoding.Unicode.GetString(bytes);
         }
+        if (EncodeRegistration(values) != record) throw new SecurityException("Invalid registration encoding.");
+        return values;
+    }
+
+    private static string LinkSnapshot(string path, string root)
+    {
+        if (!CheckOwnedShortcut(path, root)) return "-";
+        if (new FileInfo(path).Length > 1048576) throw new IOException("Unexpected shortcut size.");
+        return Convert.ToBase64String(File.ReadAllBytes(path));
+    }
+
+    private const string UpgradeShellFile = "upgrade-shell-v1";
+    internal static void CaptureUpgradeShell(string work, string root, string id, Version installed, Version target,
+        RegistryKey uninstall, string desktop, string startMenu)
+    {
+        var paths = PublicLinks(desktop, startMenu);
+        var before = ReadRegistration(uninstall);
+        if (before != null && !Owned(before, root, installed.ToString()))
+            throw new SecurityException("Unexpected previous registration.");
+        var header = FreshShellRecord(root, id, target.ToString(3), paths) + "\n" + installed;
+        var snapshot = header + "\n" + EncodeRegistration(before);
+        foreach (var path in paths) snapshot += "\n" + LinkSnapshot(path, root);
+        if (Encoding.UTF8.GetByteCount(snapshot) > 4194304) throw new IOException("Shell snapshot too large.");
+        WriteJournalFile(Path.Combine(work, UpgradeShellFile), snapshot);
+    }
+
+    // A crash while recreating a missing registration can leave a prefix of our own writes.
+    // Only resume that exact prefix with a matching durable intent. Never delete a partial key.
+    private static bool RestoringPrefix(string intent, string snapshot, object[] current, object[] before)
+    {
+        if (before == null || !PathExists(intent)) return false;
+        var info = new FileInfo(intent);
+        if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+            info.Length > 4194304 || File.ReadAllText(intent) != snapshot) return false;
+        bool gap = false;
+        for (int i = 0; i < before.Length; i++)
+        {
+            if (current[i] == null && before[i] != null) gap = true;
+            if (current[i] != null && (gap || !Object.Equals(current[i], before[i]))) return false;
+        }
+        return true;
+    }
+
+    internal static void RestoreUpgradeShell(string work, string root, string id, Version installed,
+        RegistryKey uninstall, string desktop, string startMenu)
+    {
+        var file = new FileInfo(Path.Combine(work, UpgradeShellFile));
+        if (!file.Exists || file.Length > 4194304 || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new SecurityException("Missing or invalid upgrade shell snapshot. Recovery remains pending.");
+        var paths = PublicLinks(desktop, startMenu);
+        var header = FreshShellRecord(root, id, ManualInstallerBuild.Version, paths) + "\n" + installed + "\n";
+        var snapshot = File.ReadAllText(file.FullName);
+        if (!snapshot.StartsWith(header, StringComparison.Ordinal)) throw new SecurityException("Mismatched upgrade snapshot.");
+        var records = snapshot.Substring(header.Length).Split('\n');
+        if (records.Length != paths.Length + 1) throw new SecurityException("Invalid shortcut count.");
+        var before = DecodeRegistration(records[0]);
+        if (before != null && !Owned(before, root, installed.ToString())) throw new SecurityException("Invalid previous registration.");
+        var current = ReadRegistration(uninstall);
+        var intent = Path.Combine(work, "recreate-uninstall-v1");
+        if (current != null && !Owned(current, root, ManualInstallerBuild.Version) && !Owned(current, root, installed.ToString())
+            && !RestoringPrefix(intent, snapshot, current, before))
+            throw new SecurityException("Foreign uninstall registration.");
+        var temps = new string[paths.Length];
+        try
+        {
+            // Validate all live and saved links before touching any destination.
+            for (int i = 0; i < paths.Length; i++)
+            {
+                if (LinkSnapshot(paths[i], root) == records[i + 1] || records[i + 1] == "-") continue;
+                var temp = Path.Combine(Path.GetDirectoryName(paths[i]), Guid.NewGuid().ToString("N") + ".lnk");
+                using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    temps[i] = temp;
+                    var bytes = Convert.FromBase64String(records[i + 1]);
+                    output.Write(bytes, 0, bytes.Length);
+                    output.Flush(true);
+                }
+                if (LinkSnapshot(temp, root) != records[i + 1]) throw new SecurityException("Invalid saved shortcut.");
+            }
+            for (int i = 0; i < paths.Length; i++)
+            {
+                bool exists = CheckOwnedShortcut(paths[i], root);
+                if (temps[i] != null)
+                {
+                    if (exists) File.Replace(temps[i], paths[i], null);
+                    else File.Move(temps[i], paths[i]);
+                    temps[i] = null;
+                }
+                else if (exists && records[i + 1] == "-") File.Delete(paths[i]);
+                if (LinkSnapshot(paths[i], root) != records[i + 1]) throw new IOException("Shortcut restore incomplete.");
+            }
+        }
+        finally { foreach (var temp in temps) if (temp != null) File.Delete(temp); }
+        if (EncodeRegistration(ReadRegistration(uninstall)) != EncodeRegistration(current))
+            throw new IOException("Registration changed during recovery.");
+        if (records[0] == EncodeRegistration(current)) return;
+        if (uninstall == null) throw new IOException("Uninstall registry unavailable.");
+        if (before != null && current == null && !PathExists(intent)) WriteJournalFile(intent, snapshot);
+        if (before == null) uninstall.DeleteSubKey(Product, false);
+        else using (var entry = uninstall.CreateSubKey(Product))
+        {
+            for (int i = 0; i < before.Length; i++)
+                if (before[i] == null) entry.DeleteValue(ShellValues[i], false);
+                else entry.SetValue(ShellValues[i], before[i], before[i] is int ? RegistryValueKind.DWord : RegistryValueKind.String);
+            entry.Flush();
+        }
+        if (EncodeRegistration(ReadRegistration(uninstall)) != records[0]) throw new IOException("Registration restore incomplete.");
     }
 
     private static bool CheckOwnedShortcut(string path, string root)
