@@ -168,7 +168,13 @@ internal static class ManualInstaller
     {
         using (var input = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            string jobRecord = Path.Combine(Path.GetDirectoryName(setup), SetupJob);
+            var exitCode = ManualInstallerProcess.Run(setup, installRoot,
+                PathExists(jobRecord) ? ReadSmallRecord(jobRecord) : null);
+#else
             var exitCode = ManualInstallerProcess.Run(setup, installRoot);
+#endif
             if (exitCode != 0)
                 throw new IOException("Velopack 安装未完成，退出码：" + exitCode + "。");
             if (installRoot != null)
@@ -219,7 +225,7 @@ internal static class ManualInstaller
     {
         RequireMinimumSetupSpace(worker, root, resource);
         var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
-        if (DesktopUpdateLease.HasManualRecovery(work))
+        if (HasInstallerRecovery(work))
             throw new IOException("已有未完成的手动安装。");
         if (Directory.Exists(work))
             Directory.Move(work, Path.Combine(worker, "manual-preparation-" + Guid.NewGuid().ToString("N")));
@@ -319,7 +325,7 @@ internal static class ManualInstaller
     internal static void RestoreInterrupted(string worker, string root, Action<string, string, string[]> restorePublicShell = null)
     {
         var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
-        if (!DesktopUpdateLease.HasManualRecovery(work)) return;
+        if (!HasInstallerRecovery(work)) return;
         var destination = ReadDestination(work);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
         if (destination == null || !String.Equals(root, destination[0], StringComparison.Ordinal) ||
@@ -330,7 +336,8 @@ internal static class ManualInstaller
         if (destination != null && (!String.Equals(destination[0], root, StringComparison.OrdinalIgnoreCase) ||
             (id == "") != SameVolume(worker, root)))
             throw new SecurityException("恢复目标与原安装记录不一致。");
-        var pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
+        bool shellOnly = !DesktopUpdateLease.HasManualRecovery(work);
+        var pending = Path.Combine(work, shellOnly ? ShellRetry : DesktopUpdateLease.ManualPending);
         var marker = new FileInfo(pending);
         if (marker.Length == 0 || marker.Length > 25)
             throw new SecurityException("手动安装恢复记录无效。");
@@ -354,6 +361,10 @@ internal static class ManualInstaller
         {
             var backup = BackupDirectory(work, root, id);
             if (id != "" && Directory.Exists(backup)) DesktopUpdateLease.PreparePrivateBackupDirectory(backup, false);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            string jobRecord = Path.Combine(work, SetupJob);
+            if (PathExists(jobRecord)) ManualInstallerProcess.RequireStoppedJob(ReadSmallRecord(jobRecord));
+#endif
             var previous = Path.Combine(backup, "previous");
             bool hasPrevious = Directory.Exists(previous);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -365,6 +376,15 @@ internal static class ManualInstaller
                 if (ReadRecoveryVersion(hasPrevious ? previous : root, damaged) != installed)
                     throw new IOException("旧版备份未通过版本校验。");
             }
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            bool recorded = PathExists(Path.Combine(work, ShellEvidence));
+            if (shellOnly || recorded)
+            {
+                if (installed == null || damaged || PathExists(previous))
+                    throw new SecurityException("Inconsistent shell recovery state.");
+                VerifyShellEvidence(work, root, id, installed, false);
+            }
+#endif
             if (installed == null || hasPrevious)
             {
                 if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
@@ -398,15 +418,106 @@ internal static class ManualInstaller
                 }
                 catch (Exception error)
                 {
-                    throw new IOException("旧版文件已在原位置。卸载登记或快捷方式尚未恢复，已保留恢复记录。请核对冲突后重新运行本安装包重试。" + error.Message, error);
+                    if (!shellOnly)
+                    {
+                        // The old client only recognizes pending. Never release that gate
+                        // without an intact, independently retryable shell journal.
+                        if (damaged || PathExists(previous)) throw;
+                        VerifyShellEvidence(work, root, id, installed, true);
+                        MoveDurably(pending, Path.Combine(work, ShellRetry));
+                    }
+                    throw new IOException("旧版文件已恢复。卸载登记或快捷方式仍有冲突，已单独保留修复记录。请核对冲突后关闭客户端，重新运行本安装包重试。" + error.Message, error);
                 }
             }
 #endif
         }
-        RetireJournal(worker, work);
+        RetireJournal(worker, work, shellOnly ? ShellRetry : DesktopUpdateLease.ManualPending);
+    }
+
+    private const string ShellRetry = "shell-retry";
+
+    private static bool HasInstallerRecovery(string work)
+    {
+        bool pending = DesktopUpdateLease.HasManualRecovery(work);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        string retry = Path.Combine(work, ShellRetry);
+        bool finished = PathExists(Path.Combine(work, "finished"));
+        if ((finished && pending) || (!finished && !pending && !PathExists(retry) && PathExists(Path.Combine(work, ShellEvidence))))
+            throw new SecurityException("Incomplete shell journal transition.");
+        if (PathExists(retry))
+        {
+            if (pending || finished ||
+                (File.GetAttributes(retry) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new SecurityException("Conflicting manual recovery markers.");
+            return true;
+        }
+#endif
+        return pending;
     }
 
 #if CHEZHI_PUBLIC_FIRST_INSTALL
+    private const string SetupJob = "setup-job-v1";
+    private const string ShellEvidence = "shell-conflict-v1";
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileEx(string source, string destination, uint flags);
+
+    private static void MoveDurably(string source, string destination)
+    {
+        // MOVEFILE_WRITE_THROUGH, no replacement and no cross-volume copy.
+        if (!MoveFileEx(source, destination, 8))
+            throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+    }
+
+    private static string DigestFile(string path)
+    {
+        if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new SecurityException("Invalid recovery input.");
+        using (var file = File.OpenRead(path))
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
+    }
+
+    // This successor only allows a verified 1.0.0 rollback to release the startup gate.
+    private static void VerifyShellEvidence(string work, string root, string id, Version installed, bool create)
+    {
+        var current = Path.Combine(root, "current");
+        if (installed.ToString() != "1.0.0" || ReadInstalledVersion(root) != installed ||
+            !MatchesInstalledFile(current, "CheZhi-LicensedCandidate.exe", "71B342F4E2C89731242F1D3121ED4915EB684B50C117AAD2986E9109A04C72EF") ||
+            !MatchesInstalledFile(current, "CheZhi-LicensedCandidate.exe.config", "D2454CE86D947FCD72BB3A6A5056F63E98E590050DE4E5EC60A3872D35417DCC") ||
+            !MatchesInstalledFile(current, "chezhi_license_sdk.dll", "2AA42930FAB6503EF077CAC1DA45D34E10517E28AB5ECA7D0FB58224F4BF8ADD") ||
+            !MatchesInstalledFile(current, "CheZhi.Update.exe", "72BDB889937A81570661F7A5CCFB8B02008FEB22DAE3D48F968C66F0B0D81D79") ||
+            !MatchesInstalledFile(current, "Velopack.dll", "56CE5247B40CA20F6EBFFA7CB388FB847BD666BA778D85B7494FD8F10F263E17") ||
+            !MatchesInstalledFile(current, "Newtonsoft.Json.dll", "E0C40CFC6AA59C6DCA061D5054FAA9DD6EC8C8F1E626E34B713C157A9EB202B3"))
+            throw new IOException("无法确认旧版安装文件完整，仍保留安装恢复标记。");
+        var state = UpgradeBaseline(work, root, id, installed);
+        if (ReadSmallRecord(Path.Combine(work, "upgrade-baseline-v1")) != state)
+            throw new SecurityException("Previous installation or shell snapshot changed.");
+        var evidence = Path.Combine(work, ShellEvidence);
+        if (create && !PathExists(evidence))
+        {
+            string temp = evidence + "." + Guid.NewGuid().ToString("N");
+            WriteJournalFile(temp, state);
+            MoveDurably(temp, evidence);
+        }
+        if (ReadSmallRecord(evidence) != state) throw new SecurityException("Shell recovery evidence mismatch.");
+    }
+
+    private static string UpgradeBaseline(string work, string root, string id, Version installed)
+    {
+        return root + "\n" + id + "\n" + installed + "\n" + ManualInstallerBuild.Version + "\n" +
+            DigestFile(Path.Combine(root, "Update.exe")) + "\n" + DigestFile(Path.Combine(root, "current", "sq.version")) + "\n" +
+            DigestFile(Path.Combine(work, SetupJob)) + "\n" + DigestFile(Path.Combine(work, UpgradeShellFile));
+    }
+
+    private static string ReadSmallRecord(string path)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists || file.Length > 16384 || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new SecurityException("Invalid recovery evidence.");
+        return File.ReadAllText(path);
+    }
+
     private const string FreshShellFile = "fresh-shell-version";
     private const string UninstallPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
@@ -557,6 +668,11 @@ internal static class ManualInstaller
         foreach (var path in paths) snapshot += "\n" + LinkSnapshot(path, root);
         if (Encoding.UTF8.GetByteCount(snapshot) > 4194304) throw new IOException("Shell snapshot too large.");
         WriteJournalFile(Path.Combine(work, UpgradeShellFile), snapshot);
+        if (installed.ToString() == "1.0.0" && installed < target)
+        {
+            WriteJournalFile(Path.Combine(work, SetupJob), Guid.NewGuid().ToString("N"));
+            WriteJournalFile(Path.Combine(work, "upgrade-baseline-v1"), UpgradeBaseline(work, root, id, installed));
+        }
     }
 
     // A crash while recreating a missing registration can leave a prefix of our own writes.
@@ -704,11 +820,11 @@ internal static class ManualInstaller
         return ReadRepairableVersion(root, out ignored);
     }
 
-    private static void RetireJournal(string worker, string work)
+    private static void RetireJournal(string worker, string work, string marker = DesktopUpdateLease.ManualPending)
     {
         // A shell or scanner can hold the Setup directory after the process exits.
         // Commit by renaming the marker inside that directory before archiving it.
-        File.Move(Path.Combine(work, DesktopUpdateLease.ManualPending), Path.Combine(work, "finished"));
+        File.Move(Path.Combine(work, marker), Path.Combine(work, "finished"));
         var retired = Path.Combine(worker, "manual-history-" + Guid.NewGuid().ToString("N"));
         try { Directory.Move(work, retired); }
         catch (IOException) { return; }
@@ -763,7 +879,7 @@ internal static class ManualInstaller
             if (String.IsNullOrEmpty(local)) throw new IOException("无法定位当前用户的安装目录。");
             var defaultRoot = Path.Combine(local, Product);
             var transactionRoot = Path.Combine(local, DesktopUpdateLease.RootName);
-            if (DesktopUpdateLease.NeedsManualRecoveryDefault())
+            if (HasInstallerRecovery(Path.Combine(transactionRoot, "worker", DesktopUpdateLease.ManualDirectory)))
             {
                 using (LockDesktop())
                 {
