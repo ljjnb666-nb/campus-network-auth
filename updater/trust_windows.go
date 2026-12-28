@@ -172,6 +172,10 @@ func catalogSessionForScope(root string, client *http.Client, keys []ed25519.Pub
 				return updatefeed.Catalog{}, errUntrustedPublisher
 			}
 		}
+		// The same verified sequence and digest are already durable.
+		if next == checkpoint {
+			return catalog, nil
+		}
 		if epoch == 1 {
 			err = saveCheckpoint(legacyPath, next)
 		} else {

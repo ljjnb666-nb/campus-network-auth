@@ -427,7 +427,11 @@ func run(operation, approved string, desktopPID uint32) error {
 	if operation == "stats" {
 		return exportOutcomes(root, channel, os.Stdout)
 	}
-	client := &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	timeout := 4 * time.Minute
+	if operation == "check" && channel == updatefeed.PublicStable {
+		timeout = 10 * time.Second
+	}
+	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	refresh, err := catalogSessionForScope(root, client, keys, channel, floor, scope, publishers, packages)
 	if err != nil {
 		return err
@@ -486,13 +490,25 @@ func executeUpdate(operation, approved, root string, client *http.Client, refres
 		fmt.Println("no-release")
 		return nil
 	}
+	if operation == "check" && channel == updatefeed.PublicStable && catalog.Release.Version == currentVersion {
+		outcome = "no_offer"
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			Result  string `json:"result"`
+			Version string `json:"version"`
+			Notes   string `json:"notes"`
+		}{"current-release", catalog.Release.Version, catalog.Release.Notes})
+	}
 	policy, err := evaluateLocalOffer(catalog, root, currentVersion)
 	if err != nil {
 		return err
 	}
 	if !policy.Eligible {
 		outcome = "no_offer"
-		fmt.Println("up-to-date")
+		if operation == "check" && channel == updatefeed.PublicStable {
+			fmt.Println("no-applicable-update")
+		} else {
+			fmt.Println("up-to-date")
+		}
 		return nil
 	}
 	if operation == "install" {

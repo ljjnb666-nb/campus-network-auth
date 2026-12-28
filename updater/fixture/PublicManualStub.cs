@@ -5,6 +5,13 @@ class Stub {
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);
         string mode=Environment.GetEnvironmentVariable("MANUAL_FIXTURE");
         if(mode=="error")return 1;
+        if(mode=="same" || mode=="same-empty" || mode=="wrong-current") {
+            if(args.Length!=1 || args[0]!="check") return 2;
+            Console.WriteLine("{\"result\":\"current-release\",\"version\":\"" + (mode=="wrong-current"?"1.0.7":"1.0.8") +
+                "\",\"notes\":\"" + (mode=="same-empty"?"CheZhi Campus Public 1.0.8":"修复托盘恢复；新增手动更新选择") + "\"}");
+            return 0;
+        }
+        if(mode=="not-applicable"){Console.WriteLine("no-applicable-update");return 0;}
         if(mode=="latest" || mode=="withdrawn"){Console.WriteLine(mode=="latest"?"up-to-date":"no-release");return 0;}
         string hash=new string('a',64);
         if(args[0]=="stage"){

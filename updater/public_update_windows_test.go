@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,7 +69,7 @@ func TestPublicStableCheckStage(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := []byte("TEST payload; never executed")
-	rel := updatefeed.Release{Version: "1.1.0", Commit: strings.Repeat("a", 40), Policy: "normal", Bytes: int64(len(body)), PackageSHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+	rel := updatefeed.Release{Version: "1.1.0", Notes: "修复托盘恢复；新增手动更新选择", Commit: strings.Repeat("a", 40), Policy: "normal", Bytes: int64(len(body)), PackageSHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
 	rel.PackageSignature, err = updatefeed.SignPackageClaim(channel, rel, setupSecret)
 	if err != nil {
 		t.Fatal(err)
@@ -81,11 +82,14 @@ func TestPublicStableCheckStage(t *testing.T) {
 		return data
 	}
 	response := envelope(raw, catalogSecret)
+	var catalogRequests, packageRequests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/self-signed/public-stable/catalog-envelope.json":
+			catalogRequests.Add(1)
 			w.Write(response)
 		case "/packages/" + rel.PackageSHA256 + ".exe":
+			packageRequests.Add(1)
 			w.Write(body)
 		default:
 			t.Errorf("wrong test route %s", r.URL.Path)
@@ -110,6 +114,34 @@ func TestPublicStableCheckStage(t *testing.T) {
 	if err := executeUpdate("check", "", root, client, refresh, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	currentVersion = rel.Version
+	output, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	checkErr := func() error {
+		previous := os.Stdout
+		os.Stdout = output
+		defer func() { os.Stdout = previous }()
+		return executeUpdate("check", "", root, client, refresh, nil, nil)
+	}()
+	if checkErr != nil {
+		t.Fatal(checkErr)
+	}
+	var result map[string]string
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(output).Decode(&result); err != nil ||
+		result["result"] != "current-release" || result["version"] != rel.Version ||
+		result["notes"] != rel.Notes || len(result) != 3 {
+		t.Fatalf("unexpected display-only result: %v (%v)", result, err)
+	}
+	if catalogRequests.Load() != 2 || packageRequests.Load() != 0 {
+		t.Fatal("check must fetch only one catalog per request and never download a package")
+	}
+	currentVersion = "1.0.0"
 	if err := executeUpdate("stage", offerDigest(rel), root, client, refresh, nil, nil); err != nil {
 		t.Fatal(err)
 	}

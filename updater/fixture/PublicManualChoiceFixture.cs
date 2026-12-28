@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Threading;
@@ -32,9 +33,9 @@ internal static class ManualChoice {
         Require(button.Enabled,name+" disabled");
         typeof(Button).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(button,new object[]{EventArgs.Empty});
     }
-    static void Wait(UpdatePanel p) {
-        var limit=DateTime.UtcNow.AddSeconds(10);
-        while(Field<object>(p,"operation")!=null && DateTime.UtcNow<limit) { Application.DoEvents(); Thread.Sleep(10); }
+    static void Wait(UpdatePanel p, int seconds=10) {
+        var elapsed=Stopwatch.StartNew();
+        while(Field<object>(p,"operation")!=null && elapsed.Elapsed.TotalSeconds<seconds) { Application.DoEvents(); Thread.Sleep(10); }
         Require(Field<object>(p,"operation")==null,"timed out");
     }
     static void Require(bool b,string m) { if(!b) throw new Exception(m); }
@@ -43,6 +44,7 @@ internal static class ManualChoice {
         Click(p,"check");
         var state=Field<Label>(p,"state");
         Require(state.Text.Contains("正在检查"),"missing pending state");
+        Require(!Field<Button>(p,"check").Enabled && !Field<Button>(p,"download").Enabled,"actions enabled during check");
         Wait(p);
         Require(state.Text.Contains(expected),mode+" "+state.Text);
     }
@@ -59,18 +61,40 @@ internal static class ManualChoice {
                 Wait(pending);
                 Require(pending.IsDisposed,"cancel pending check");
             }
+            var held=new TaskCompletionSource<bool>();
+            using (var pending=new UpdatePanel(null,priorOperation:held.Task)) {
+                var elapsed=Stopwatch.StartNew();
+                Click(pending,"check");
+                Wait(pending,20);
+                Require(!held.Task.IsCompleted && Field<Label>(pending,"state").Text.Contains("检查超时"),"background wait did not time out");
+                Console.WriteLine("Pending background check timed out after {0:F2}s",elapsed.Elapsed.TotalSeconds);
+                held.SetResult(true);
+                Check(pending,"same","已是最新版");
+            }
             int installs=0;
             bool consent=true;
             using(var p=new UpdatePanel(null,null,o=>{ installs++;return Task.FromResult(false); },()=>consent)) {
                 var layout=(TableLayoutPanel)p.Controls[0];
                 Require(layout.GetControlFromPosition(0,0).Text.Contains(UpdateBuildInfo.Version),"current version");
                 Check(p,"latest","已是最新版");
-                Check(p,"error","重试");
+                var notes=Field<RichTextBox>(p,"notes");
+                Check(p,"same","已是最新版");
+                Require(notes.Text.Contains("版本 1.0.8") && notes.Text.Contains("修复托盘恢复；新增手动更新选择"),"current notes");
+                Require(!Field<Button>(p,"download").Enabled && !Field<Button>(p,"install").Enabled && !File.Exists("staged"),"current release became actionable");
+                Check(p,"same-empty","已是最新版");
+                Require(notes.Text.Contains("暂无更新说明"),"missing current notes fallback");
+                Check(p,"wrong-current","重试");
+                Require(notes.Text.Length==0,"mismatched notes leaked");
+                Check(p,"not-applicable","没有适用的更新");
+                Require(notes.Text.Contains("暂无更新说明"),"ineligible release notes");
                 Check(p,"withdrawn","没有已发布版本");
                 Check(p,"empty","最新版本 1.0.9");
                 Require(Field<RichTextBox>(p,"notes").Text.Contains("暂无更新说明"),"fallback");
                 Check(p,"offer","最新版本 1.0.9");
-                Require(Field<RichTextBox>(p,"notes").Text.Contains("修复手动更新"),"notes");
+                Require(notes.Text.Contains("修复手动更新") && !notes.Text.Contains("修复托盘恢复"),"new release notes");
+                Check(p,"error","重试");
+                Require(notes.Text.Length==0,"stale notes survived failed check");
+                Check(p,"offer","最新版本 1.0.9");
                 Require(Program.DialogUI.Prompts==0 && installs==0,"check had side effects");
                 Program.DialogUI.Reply=DialogResult.No;
                 Click(p,"download");

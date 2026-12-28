@@ -33,6 +33,13 @@ internal sealed class UpdatePanel : Form
         public long bytes_per_second { get; set; }
     }
 
+    private sealed class CheckResult
+    {
+        public string result { get; set; }
+        public string version { get; set; }
+        public string notes { get; set; }
+    }
+
     private readonly Label state = new Label();
     private readonly RichTextBox notes = new RichTextBox { DetectUrls=false };
 #if CHEZHI_LICENSED
@@ -71,6 +78,11 @@ internal sealed class UpdatePanel : Form
     private bool preparingInstall;
 #endif
     private static readonly Regex OfferDigest = new Regex(@"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+    private const int CheckTimeoutSeconds = 15;
+#else
+    private const int CheckTimeoutSeconds = 30;
+#endif
 
     private sealed class OfferChangedException : IOException { }
 
@@ -159,7 +171,7 @@ internal sealed class UpdatePanel : Form
             if (operation != null || offer == null || !this.canUpdate()) return;
             if (checkOnly) {
                 // Never use a URL from release notes or execute a downloaded file.
-                notes.Text = ManualInstructions() + "\r\n\r\n" + Description(offer);
+                notes.Text = ManualInstructions() + "\r\n\r\n" + Description(offer.version, offer.notes, "更新内容");
                 notes.Focus();
                 notes.Select(notes.Text.IndexOf(UpdateBuildInfo.ManualDownloadUrl, StringComparison.Ordinal), UpdateBuildInfo.ManualDownloadUrl.Length);
                 notes.ScrollToCaret();
@@ -187,11 +199,11 @@ internal sealed class UpdatePanel : Form
             UpdateBuildInfo.ManualDownloadUrl;
     }
 
-    private static string Description(Offer offer)
+    private static string Description(string version, string notes, string heading)
     {
-        string value = (offer.notes ?? "").Trim();
-        if (value.Length == 0 || value == "CheZhi Campus Public " + offer.version) return "暂无更新说明。";
-        return "更新内容\r\n" + value;
+        string value = (notes ?? "").Trim();
+        if (value.Length == 0 || value == "CheZhi Campus Public " + version) return "暂无更新说明。";
+        return heading + "\r\n" + value;
     }
 #endif
 
@@ -212,7 +224,7 @@ internal sealed class UpdatePanel : Form
             notes.Text = checkOnly ? "本次仅检查。请从正式发布渠道取得并验证安装包。\r\n" + offer.notes : offer.notes;
 #else
             state.Text = "最新版本 " + offer.version + (offer.required ? "（必须更新）" : offer.policy == "recommended" ? "（推荐更新）" : "");
-            notes.Text = Description(offer) + (checkOnly ? "\r\n\r\n" + ManualInstructions() : "");
+            notes.Text = Description(offer.version, offer.notes, "更新内容") + (checkOnly ? "\r\n\r\n" + ManualInstructions() : "");
             download.Enabled = true;
             cancel.Enabled = true;
 #endif
@@ -247,17 +259,27 @@ internal sealed class UpdatePanel : Form
                         value.downloaded / 1048576.0, Math.Max(value.remaining, 0) / 1048576.0, value.bytes_per_second / 1024.0);
             });
             try {
+                if (!stage) tokenSource.CancelAfter(TimeSpan.FromSeconds(CheckTimeoutSeconds));
                 // The helper holds an exclusive mutex until its process exits.
-                if (priorOperation != null) await priorOperation;
+                if (priorOperation != null) {
+                    await Task.WhenAny(priorOperation, Task.Delay(Timeout.Infinite, tokenSource.Token));
+                    tokenSource.Token.ThrowIfCancellationRequested();
+                    await priorOperation;
+                }
                 tokenSource.Token.ThrowIfCancellationRequested();
-                if (!stage) tokenSource.CancelAfter(TimeSpan.FromSeconds(30));
-                bool noRelease = false;
-                var offer = await Query(approved, progress, tokenSource.Token, () => noRelease = true);
+                CheckResult result = null;
+                var offer = await QueryCore(approved, progress, tokenSource.Token, value => result = value);
                 tokenSource.Token.ThrowIfCancellationRequested();
                 if (IsDisposed) return;
                 if (!canUpdate()) { RevokeConsent(); return; }
                 SetOffer(offer);
-                if (!stage && offer == null) state.Text = noRelease ? "检查完成：当前没有已发布版本。" : "检查完成：当前已是最新版。";
+                if (!stage && offer == null) {
+                    state.Text = result.result == "no-release" ? "检查完成：当前没有已发布版本。" :
+                        result.result == "no-applicable-update" ? "检查完成：当前没有适用的更新。" : "检查完成：当前已是最新版。";
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    notes.Text = Description(UpdateBuildInfo.Version, result.notes, "版本 " + UpdateBuildInfo.Version + " 的更新内容");
+#endif
+                }
                 if (onOffer != null) onOffer(offer);
                 if (stage && offer != null) {
                     state.Text = "已下载并核验版本 " + offer.version;
@@ -338,8 +360,13 @@ internal sealed class UpdatePanel : Form
     }
 #endif
 
-    internal static Task<Offer> Query(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation,
-        Action onNoRelease = null)
+    internal static Task<Offer> Query(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation)
+    {
+        return QueryCore(approved, progress, cancellation, null);
+    }
+
+    private static Task<Offer> QueryCore(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation,
+        Action<CheckResult> onCheckResult)
     {
         return Task.Run(() => {
             cancellation.ThrowIfCancellationRequested();
@@ -362,6 +389,7 @@ internal sealed class UpdatePanel : Form
                         if (progress == null || String.IsNullOrEmpty(data) || data.Length > 256 || data[0] != '{') return;
                         try { progress.Report(new JavaScriptSerializer().Deserialize<Transfer>(data)); } catch (ArgumentException) { } catch (InvalidOperationException) { }
                     };
+                    cancellation.ThrowIfCancellationRequested();
                     process.Start();
                     process.BeginErrorReadLine();
                     using (cancellation.Register(delegate {
@@ -372,12 +400,22 @@ internal sealed class UpdatePanel : Form
                         cancellation.ThrowIfCancellationRequested();
                         if (process.ExitCode != 0) throw new IOException("Update operation failed");
                         if (result == "offer-changed") throw new OfferChangedException();
-                        if (result == "no-release") {
-                            if (onNoRelease != null) onNoRelease();
+                        if (result == "no-release" || result == "up-to-date" || result == "no-applicable-update") {
+                            if (approved != null) throw new OfferChangedException();
+                            if (onCheckResult != null) onCheckResult(new CheckResult { result = result });
                             return null;
                         }
-                        if (result == "up-to-date") return null;
-                        var offer = new JavaScriptSerializer().Deserialize<Offer>(result);
+                        var serializer = new JavaScriptSerializer();
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                        var checkResult = serializer.Deserialize<CheckResult>(result);
+                        if (checkResult != null && checkResult.result == "current-release") {
+                            if (approved != null) throw new OfferChangedException();
+                            if (checkResult.version != UpdateBuildInfo.Version) throw new IOException("Unexpected current release version");
+                            if (onCheckResult != null) onCheckResult(checkResult);
+                            return null;
+                        }
+#endif
+                        var offer = serializer.Deserialize<Offer>(result);
                         if (offer == null || String.IsNullOrWhiteSpace(offer.version) ||
                             offer.offer_sha256 == null || !OfferDigest.IsMatch(offer.offer_sha256) ||
                             (offer.required && offer.policy_valid_until <= 0)) throw new IOException("Invalid update result");
