@@ -5,12 +5,15 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
 internal static class ManualInstallerBuild
 {
     internal const string Version = "1.0.8";
+    internal const long SetupBytes = 3;
+    internal const string SetupSHA256 = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
     internal static readonly Dictionary<string,string> ExpectedFiles = new Dictionary<string,string>();
 }
 
@@ -44,6 +47,40 @@ internal static class UpdateSurfaceFixture
         }
     }
 
+    [DllImport("user32.dll")]
+    private static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
+
+    private static void SampleFirstFrames(Form window, string evidence, string entry)
+    {
+        const int count = 8;
+        int samples = 0;
+        for (int frame = 0; frame < count; frame++) {
+            if (frame != 0) Application.DoEvents();
+            DwmFlush();
+            using (var bitmap = new Bitmap(window.Width, window.Height)) {
+                using (var graphics = Graphics.FromImage(bitmap)) {
+                    var dc = graphics.GetHdc();
+                    try { if (!PrintWindow(window.Handle, dc, 2)) continue; }
+                    finally { graphics.ReleaseHdc(dc); }
+                }
+                int blue = 0;
+                for (int y = bitmap.Height / 6; y < bitmap.Height * 5 / 6; y += 8)
+                    for (int x = bitmap.Width / 30; x < bitmap.Width / 5; x += 8) {
+                        Color pixel = bitmap.GetPixel(x, y);
+                        if (pixel.B - pixel.R > 30 && pixel.B > 130) blue++;
+                    }
+                Require(blue > 12, "blank or unpainted first-frame sample: " + entry + " " + frame);
+                if (samples == 0 && evidence != null) bitmap.Save(Path.Combine(evidence, entry + "-first-sample.png"));
+                samples++;
+            }
+        }
+        Require(samples == count, "native frame sampling unavailable: " + entry);
+        Console.WriteLine("PASS native window samples " + entry + "=" + samples);
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -62,14 +99,17 @@ internal static class UpdateSurfaceFixture
                 };
                 main.Show();
                 Require(preparedAtShow && main.Visible, "visible main frame was not prepared");
+                SampleFirstFrames(main, evidence, "startup");
                 Snapshot(main, evidence, "main-initial");
                 main.Close();
                 Require(!main.Visible && !main.IsDisposed, "main did not hide to tray");
                 main.ShowFromTray();
                 Require(main.Visible && preparedAtShow, "tray reopen did not reuse prepared surface");
+                SampleFirstFrames(main, evidence, "tray-reopen");
                 main.WindowState = FormWindowState.Minimized;
                 main.ShowFromTray();
                 Require(main.WindowState != FormWindowState.Minimized, "taskbar-style restore failed");
+                SampleFirstFrames(main, evidence, "taskbar-restore");
                 Field<Button[]>(main, "navigation")[1].PerformClick();
                 Require(Field<Panel>(main, "scrollRoot").Visible && !Field<Panel>(main, "home").Visible, "account page did not replace home");
                 Field<Button[]>(main, "navigation")[0].PerformClick();
@@ -90,9 +130,16 @@ internal static class UpdateSurfaceFixture
                     var card = window.Controls.OfType<TableLayoutPanel>().First(c => c.RowCount == 4);
                     string stage = card.GetControlFromPosition(0, 1).Text;
                     string name = stage == ManualInstaller.ApplyingFiles ? "manual-install-applying" :
-                        stage == ManualInstaller.VerifyingFiles ? "manual-install-verifying" :
+                        stage == ManualInstaller.VerifyingFiles ? "manual-install-verifying-150" :
                         stage == "安装完成" ? "manual-install-complete" : "";
                     if (name.Length == 0 || !captures.Add(name)) return;
+                    if (stage == ManualInstaller.VerifyingFiles) window.Scale(new SizeF(1.5f, 1.5f));
+                    var detail = card.GetControlFromPosition(0, 1);
+                    if (detail.Width < TextRenderer.MeasureText(detail.Text, detail.Font).Width || detail.Height < detail.Font.Height) {
+                        captures.Remove(name);
+                        if (window.AcceptButton is Button) ((Button)window.AcceptButton).PerformClick();
+                        return;
+                    }
                     Snapshot(window, evidence, name);
                     if (stage == "安装完成") ((Button)window.AcceptButton).PerformClick();
                 };

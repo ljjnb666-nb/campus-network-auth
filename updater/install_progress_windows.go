@@ -74,7 +74,7 @@ func installWindowProc(background, track, blue uintptr, step, pulse *int32, hwnd
 		band := item.rect
 		if *step != 3 {
 			width := band.right - band.left
-			start := (*pulse - 32) * width / 100
+			start := min(*pulse, 134-*pulse) * width / 100
 			band.left += max(start, 0)
 			band.right = min(band.right, item.rect.left+start+width/3)
 		}
@@ -92,14 +92,21 @@ func installWindowProc(background, track, blue uintptr, step, pulse *int32, hwnd
 func showWorkerProgress(version, iconPath string) (func(string), func()) {
 	phases := make(chan string, 1)
 	done := make(chan struct{})
-	go runInstallWindow(version, iconPath, phases, done)
+	closed := make(chan struct{})
+	go func() { defer close(closed); runInstallWindow(version, iconPath, phases, done) }()
 	return func(phase string) {
-		select {
-		case <-phases:
-		default:
+			select {
+			case <-phases:
+			default:
+			}
+			phases <- phase
+		}, func() {
+			close(done)
+			select {
+			case <-closed:
+			case <-time.After(time.Second):
+			}
 		}
-		phases <- phase
-	}, func() { close(done) }
 }
 
 func runInstallWindow(version, iconPath string, phases <-chan string, done <-chan struct{}) {
@@ -137,7 +144,8 @@ func runInstallWindow(version, iconPath string, phases <-chan string, done <-cha
 	}
 	instance, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
 	name, _ := windows.UTF16PtrFromString(installProgressClass)
-	var step, pulse int32
+	var step int32
+	pulse := int32(24)
 	procedure := windows.NewCallback(func(hwnd, message, wParam, lParam uintptr) uintptr {
 		return installWindowProc(background, track, blue, &step, &pulse, hwnd, message, wParam, lParam)
 	})
@@ -199,20 +207,37 @@ func runInstallWindow(version, iconPath string, phases <-chan string, done <-cha
 	dispatch := progressUser.NewProc("DispatchMessageW")
 	setText := progressUser.NewProc("SetWindowTextW")
 	invalidate := progressUser.NewProc("InvalidateRect")
+	updatePhase := func(phase string) {
+		setText.Call(detail, uintptr(unsafe.Pointer(installText(phase))))
+		step = installationStep(phase)
+		for _, label := range steps {
+			invalidate.Call(label, 0, 1)
+		}
+	}
 	tick := time.NewTicker(30 * time.Millisecond)
 	defer tick.Stop()
+	var completeUntil time.Time
 	for {
 		select {
 		case <-done:
-			return
-		case phase := <-phases:
-			setText.Call(detail, uintptr(unsafe.Pointer(installText(phase))))
-			step = installationStep(phase)
-			for _, label := range steps {
-				invalidate.Call(label, 0, 1)
+			select {
+			case phase := <-phases:
+				updatePhase(phase)
+			default:
 			}
+			if step != 3 {
+				return
+			}
+			// Keep the actual commit visible briefly without delaying interactive startup.
+			completeUntil = time.Now().Add(650 * time.Millisecond)
+			done = nil
+		case phase := <-phases:
+			updatePhase(phase)
 		case <-tick.C:
-			pulse = (pulse + 3) % 136
+			if !completeUntil.IsZero() && time.Now().After(completeUntil) {
+				return
+			}
+			pulse = (pulse + 3) % 134
 		}
 		invalidate.Call(bar, 0, 0)
 		var message installMessage
