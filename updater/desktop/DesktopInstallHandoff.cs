@@ -28,11 +28,16 @@ internal sealed class DesktopInstallHandoff : IDisposable
         string defaultRoot = Path.Combine(local, product);
         try {
             using (var entry = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + product)) {
-                string root = entry == null ? null : entry.GetValue("InstallLocation", null,
-                    Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
-                if (String.IsNullOrWhiteSpace(root)) root = defaultRoot;
+                object raw = entry == null ? null : entry.GetValue("InstallLocation", null,
+                    Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
+                if (raw != null && (entry.GetValueKind("InstallLocation") != Microsoft.Win32.RegistryValueKind.String ||
+                    !(raw is string) || String.IsNullOrWhiteSpace((string)raw))) return false;
+                string root = raw == null ? defaultRoot : (string)raw;
                 if (!Regex.IsMatch(root, @"\A[A-Za-z]:[\\/]") || root.IndexOf(':', 2) >= 0) return false;
+                string given = root.Replace('/', Path.DirectorySeparatorChar).TrimEnd(Path.DirectorySeparatorChar);
                 root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+                if (given.Length < 4 || !String.Equals(given, root, StringComparison.OrdinalIgnoreCase) ||
+                    Array.Exists(given.Substring(3).Split(Path.DirectorySeparatorChar), part => part.Length == 0 || part.EndsWith(".") || part.EndsWith(" "))) return false;
                 if (root.StartsWith(Path.Combine(local, DesktopUpdateLease.RootName) + Path.DirectorySeparatorChar,
                     StringComparison.OrdinalIgnoreCase) || new DriveInfo(Path.GetPathRoot(root)).DriveType != DriveType.Fixed) return false;
                 if (!String.Equals(root, defaultRoot, StringComparison.OrdinalIgnoreCase) && Directory.Exists(defaultRoot)) return false;
@@ -64,7 +69,16 @@ internal sealed class DesktopInstallHandoff : IDisposable
 
     internal static async Task RecoverAtStartupAsync()
     {
-        if (!IsInstalled()) throw new IOException("Recovery requires the installed desktop.");
+        string current = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        const string product = "CheZhiCampusPublic";
+#else
+        const string product = "CheZhiCampus";
+#endif
+        // The verified worker binds the running image to the private journal's original directory.
+        if (!String.Equals(Path.GetFileName(current), "current", StringComparison.OrdinalIgnoreCase) ||
+            !String.Equals(Path.GetFileName(Path.GetDirectoryName(current)), product, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Recovery requires the installed desktop.");
         Process worker;
         using (var desktop = Process.GetCurrentProcess())
         {

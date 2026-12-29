@@ -38,35 +38,62 @@ const (
 )
 
 func installedDesktopRoot(local string) (string, error) {
-	root := filepath.Join(local, desktopProduct())
-	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\`+desktopProduct(), registry.QUERY_VALUE)
-	if errors.Is(err, registry.ErrNotExist) {
-		return root, nil
-	}
+	registered, kind, err := registeredDesktopLocation()
 	if err != nil {
 		return "", err
 	}
-	defer key.Close()
-	registered, kind, err := key.GetStringValue("InstallLocation")
-	if errors.Is(err, registry.ErrNotExist) || err == nil && strings.TrimSpace(registered) == "" {
-		return root, nil
-	}
-	if err != nil {
-		return "", err
+	if registered == "" {
+		return filepath.Join(local, desktopProduct()), nil
 	}
 	return validateRegisteredDesktopRoot(local, registered, kind)
 }
 
+func registeredDesktopLocation() (string, uint32, error) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\`+desktopProduct(), registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", 0, nil
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	defer key.Close()
+	registered, kind, err := key.GetStringValue("InstallLocation")
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", 0, nil
+	}
+	if err == nil && (kind != registry.SZ || strings.TrimSpace(registered) == "") {
+		return "", 0, errors.New("invalid registered installation location")
+	}
+	return registered, kind, err
+}
+
 func validateRegisteredDesktopRoot(local, registered string, kind uint32) (string, error) {
 	root := filepath.Join(local, desktopProduct())
-	candidate := filepath.Clean(registered)
-	volume := filepath.VolumeName(candidate)
-	if kind != registry.SZ || len(volume) != 2 || !filepath.IsAbs(candidate) || strings.ContainsAny(candidate[2:], ":\r\n\x00\"") ||
-		!strings.EqualFold(filepath.Base(candidate), desktopProduct()) {
-		return "", errors.New("invalid registered desktop installation path")
+	candidate, err := canonicalDesktopRoot(local, registered, kind)
+	if err != nil {
+		return "", err
 	}
 	if strings.EqualFold(root, candidate) {
 		return root, nil
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		return "", errors.New("ambiguous default and custom desktop installation paths")
+	}
+	return candidate, nil
+}
+
+func canonicalDesktopRoot(local, raw string, kind uint32) (string, error) {
+	registered := strings.TrimRight(strings.ReplaceAll(raw, "/", `\`), `\`)
+	candidate := filepath.Clean(registered)
+	volume := filepath.VolumeName(candidate)
+	if kind != registry.SZ || len(volume) != 2 || !filepath.IsAbs(candidate) || strings.ContainsAny(candidate[2:], ":\r\n\x00\"") ||
+		!strings.EqualFold(candidate, registered) || !strings.EqualFold(filepath.Base(candidate), desktopProduct()) {
+		return "", errors.New("invalid registered desktop installation path")
+	}
+	for _, part := range strings.Split(candidate[3:], `\`) {
+		if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+			return "", errors.New("noncanonical installed directory component")
+		}
 	}
 	transactionPrefix := strings.ToLower(filepath.Join(local, transactionRootName()) + string(filepath.Separator))
 	if strings.HasPrefix(strings.ToLower(candidate), transactionPrefix) {
@@ -75,9 +102,6 @@ func validateRegisteredDesktopRoot(local, registered string, kind uint32) (strin
 	drive, err := windows.UTF16PtrFromString(volume + `\`)
 	if err != nil || windows.GetDriveType(drive) != windows.DRIVE_FIXED {
 		return "", errors.New("installation is outside a fixed local disk")
-	}
-	if _, err := os.Lstat(root); !os.IsNotExist(err) {
-		return "", errors.New("ambiguous default and custom desktop installation paths")
 	}
 	return candidate, nil
 }
@@ -161,26 +185,20 @@ func (t *desktopTransaction) VerifyNew() error {
 	}
 	var err error
 	t.report("正在启动并检查新版本")
-	t.receipt, err = t.startVerified(t.candidate.Version, func() (*os.File, error) {
+	t.receipt, err = t.startVerified(t.candidate.Version, func() (string, func(), error) {
 		return t.installation.OpenVerifiedProgram(t.payload, t.candidate)
 	})
 	return err
 }
 
-func (t *desktopTransaction) startVerified(version string, open func() (*os.File, error)) (*startup.Receipt, error) {
-	current := filepath.Join(t.root, "current")
-	closeCurrent, err := wintransaction.LeaseDirectories(current)
+func (t *desktopTransaction) startVerified(version string, open func() (string, func(), error)) (*startup.Receipt, error) {
+	program, release, err := open()
 	if err != nil {
 		return nil, err
 	}
-	defer closeCurrent()
-	program, err := open()
-	if err != nil {
-		return nil, err
-	}
-	defer program.Close()
+	defer release()
 	t.unlock()
-	return startup.Start(program.Name(), current, version, nil, 30*time.Second)
+	return startup.Start(program, filepath.Dir(program), version, nil, 30*time.Second)
 }
 
 func (t *desktopTransaction) Restore() error {
@@ -468,7 +486,11 @@ func (t *desktopTransaction) install(payload string) error {
 		if err := saveRecoveryPlan(journal, t.old.Version, t.workerPin); err != nil {
 			return err
 		}
-		if err := saveCheckpoint(filepath.Join(journal, recoveryDestination), t.root); err != nil {
+		identity, err := wintransaction.DirectoryIdentity(t.root)
+		if err != nil {
+			return err
+		}
+		if err := saveCheckpoint(filepath.Join(journal, recoveryDestination), recoveryLocation{Root: t.root, Identity: identity}); err != nil {
 			return err
 		}
 	}

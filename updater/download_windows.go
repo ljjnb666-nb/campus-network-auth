@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -213,7 +214,8 @@ func downloadAttempt(ctx context.Context, client *http.Client, partial *os.File,
 		return errors.New("partial package exceeds signed size")
 	}
 	var etag string
-	if record.Target == target {
+	sourceID := fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
+	if record.Target == sourceID || record.Target == target {
 		etag = strongETag(record.ETag)
 	}
 	request, cancel := context.WithCancel(ctx)
@@ -278,7 +280,7 @@ func downloadAttempt(ctx context.Context, client *http.Client, partial *os.File,
 			return err
 		}
 	}
-	next := resumeRecord{approved, target, responseTag}
+	next := resumeRecord{approved, sourceID, responseTag}
 	if *record != next {
 		if err := saveCheckpoint(partial.Name()+".resume", next); err != nil {
 			return err

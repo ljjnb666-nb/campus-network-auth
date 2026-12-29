@@ -42,6 +42,43 @@ func TestRegisteredDesktopRootKeepsDestination(t *testing.T) {
 	}
 }
 
+func TestRecoveryLocationRefusesDirectoryReplacement(t *testing.T) {
+	local, journal, custom := t.TempDir(), t.TempDir(), t.TempDir()
+	root := filepath.Join(custom, desktopProduct())
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := wintransaction.DirectoryIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCheckpoint(filepath.Join(journal, recoveryDestination), recoveryLocation{Root: root, Identity: identity}); err != nil {
+		t.Fatal(err)
+	}
+	location, err := recordedRecoveryLocation(local, journal)
+	if err != nil || location.Root != root || location.Identity != identity {
+		t.Fatalf("recorded recovery location: %+v, %v", location, err)
+	}
+	if err := validateRecoveryDirectory(root, identity); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, filepath.Join(custom, "original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateRecoveryDirectory(root, identity); err == nil {
+		t.Fatal("replacement directory was accepted")
+	}
+	if err := saveCheckpoint(filepath.Join(journal, recoveryDestination), root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recordedRecoveryLocation(local, journal); err == nil {
+		t.Fatal("legacy custom directory without identity was accepted")
+	}
+}
+
 func TestInstallLeaseRefusesPendingManualRecovery(t *testing.T) {
 	state := filepath.Join(t.TempDir(), wintransaction.RootName)
 	if err := wintransaction.EnsurePrivateDirectory(state); err != nil {

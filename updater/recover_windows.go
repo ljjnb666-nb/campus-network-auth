@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,10 +18,44 @@ import (
 	"chezhi.local/windowsupdater/updatefeed"
 	"chezhi.local/windowsupdater/velopackbundle"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 const recoveryPlan = "recovery.txt"
 const recoveryDestination = "installation-root.json"
+
+type recoveryLocation struct {
+	Root     string                     `json:"root"`
+	Identity wintransaction.DirectoryID `json:"identity"`
+}
+
+func recordedRecoveryLocation(local, journal string) (recoveryLocation, error) {
+	standard := filepath.Join(local, desktopProduct())
+	var raw json.RawMessage
+	found, err := loadCheckpoint(filepath.Join(journal, recoveryDestination), &raw)
+	if err != nil {
+		return recoveryLocation{}, err
+	}
+	if !found {
+		return recoveryLocation{Root: standard}, nil
+	}
+	var legacy string
+	if json.Unmarshal(raw, &legacy) == nil {
+		if strings.EqualFold(legacy, standard) {
+			return recoveryLocation{Root: standard}, nil
+		}
+		return recoveryLocation{}, errors.New("legacy custom recovery location lacks directory identity")
+	}
+	var location recoveryLocation
+	if err := json.Unmarshal(raw, &location); err != nil {
+		return recoveryLocation{}, err
+	}
+	canonical, err := canonicalDesktopRoot(local, location.Root, registry.SZ)
+	if err != nil || !strings.EqualFold(canonical, location.Root) || location.Identity.Index == 0 {
+		return recoveryLocation{}, errors.New("invalid recorded recovery location")
+	}
+	return location, nil
+}
 
 func validRecoveryPlan(version, pin string) bool {
 	_, versionErr := updatefeed.IsNewer(version, version)
@@ -58,7 +93,7 @@ func readRecoveryPlan(journal string) (version, pin string, err error) {
 }
 
 func (t *desktopTransaction) restartOld() error {
-	receipt, err := t.startVerified(t.old.Version, func() (*os.File, error) {
+	receipt, err := t.startVerified(t.old.Version, func() (string, func(), error) {
 		return t.installation.OpenRestoredProgram(t.old)
 	})
 	if err != nil {
@@ -99,15 +134,6 @@ func recoverInstalled(desktopPID uint32) error {
 		return err
 	}
 	state := filepath.Join(local, transactionRootName())
-	root, err := installedDesktopRoot(local)
-	if err != nil {
-		return err
-	}
-	closeRoot, err := wintransaction.LeaseDirectories(root)
-	if err != nil {
-		return err
-	}
-	defer closeRoot()
 	closeState, err := wintransaction.LeaseDirectories(state)
 	if err != nil {
 		return err
@@ -129,8 +155,6 @@ func recoverInstalled(desktopPID uint32) error {
 	if err := wintransaction.EnsurePrivateDirectory(worker); err != nil {
 		return err
 	}
-	t := &desktopTransaction{root: root, state: state}
-	defer t.unlock()
 	journal, err := findRecoveryJournal(state)
 	if err != nil {
 		return err
@@ -143,17 +167,6 @@ func recoverInstalled(desktopPID uint32) error {
 		return err
 	}
 	defer closeJournal()
-	var recordedRoot string
-	found, err := loadCheckpoint(filepath.Join(journal, recoveryDestination), &recordedRoot)
-	if err != nil {
-		return err
-	}
-	if !found {
-		recordedRoot = filepath.Join(local, desktopProduct())
-	}
-	if !strings.EqualFold(recordedRoot, root) {
-		return errors.New("installation path differs from the pending update transaction")
-	}
 	version, expected, err := readRecoveryPlan(journal)
 	if err != nil {
 		return err
@@ -162,10 +175,35 @@ func recoverInstalled(desktopPID uint32) error {
 	if err != nil || hex.EncodeToString(image) != expected || currentVersion != version {
 		return errors.New("recovery worker does not match the retained desktop version")
 	}
-	t.old = velopackbundle.Identity{ID: desktopProduct(), Version: version, MainExe: desktopExe}
-	if err := verifyRecoveryWorker(journal, actual, t.old); err != nil {
+	old := velopackbundle.Identity{ID: desktopProduct(), Version: version, MainExe: desktopExe}
+	if err := verifyRecoveryWorker(journal, actual, old); err != nil {
 		return err
 	}
+	location, err := recordedRecoveryLocation(local, journal)
+	if err != nil {
+		return err
+	}
+	root := location.Root
+	closeRoot, err := wintransaction.LeaseDirectories(root)
+	if err != nil {
+		return err
+	}
+	defer closeRoot()
+	if err := validateRecoveryDirectory(root, location.Identity); err != nil {
+		return err
+	}
+	registered, kind, err := registeredDesktopLocation()
+	if err != nil {
+		return err
+	}
+	if registered != "" {
+		candidate, err := canonicalDesktopRoot(local, registered, kind)
+		if err != nil || !strings.EqualFold(candidate, root) {
+			return errors.New("registered installation conflicts with the pending update transaction")
+		}
+	}
+	t := &desktopTransaction{root: root, state: state, old: old}
+	defer t.unlock()
 	if desktopPID != 0 {
 		if err := handoffFromDesktop(desktopPID, root, os.Stdin, os.Stdout); err != nil {
 			return err
@@ -175,6 +213,17 @@ func recoverInstalled(desktopPID uint32) error {
 		return err
 	}
 	return t.recover(journal)
+}
+
+func validateRecoveryDirectory(root string, expected wintransaction.DirectoryID) error {
+	actual, err := wintransaction.DirectoryIdentity(root)
+	if err != nil {
+		return err
+	}
+	if expected.Index != 0 && actual != expected {
+		return errors.New("installation directory or volume differs from the pending update transaction")
+	}
+	return nil
 }
 
 func verifyRecoveryWorker(journal, executable string, old velopackbundle.Identity) error {

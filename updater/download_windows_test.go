@@ -113,6 +113,9 @@ func TestTransferRetriesAndResumesAfterCancel(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || calls != 3 {
 		t.Fatalf("canceled transfer: %v requests=%d", err, calls)
 	}
+	if record, err := os.ReadFile(name + ".resume"); err != nil || bytes.Contains(record, []byte("://")) {
+		t.Fatalf("resume record leaked a distribution address or was missing: %v", err)
+	}
 	partial, err = os.OpenFile(name, os.O_RDWR, 0600)
 	if err != nil {
 		t.Fatal(err)

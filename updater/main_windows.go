@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,6 +46,12 @@ var trustedKeys string // Release tooling must pin distinct Ed25519 public keys.
 var currentVersion string
 var minimumSequence string // Linker-pinned initial replay protection.
 var channel = "stable"
+
+var visibleUpdateLinks = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>\x{3000}-\x{9fff}]+`)
+
+func updateDisplayText(value string) string {
+	return strings.TrimSpace(visibleUpdateLinks.ReplaceAllString(value, ""))
+}
 
 func readLimited(reader io.Reader, max int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(reader, max+1))
@@ -582,7 +589,7 @@ func executeUpdateWithProgress(ctx context.Context, operation, approved, root st
 			Result  string `json:"result"`
 			Version string `json:"version"`
 			Notes   string `json:"notes"`
-		}{"current-release", catalog.Release.Version, catalog.Release.Notes})
+		}{"current-release", catalog.Release.Version, updateDisplayText(catalog.Release.Notes)})
 	}
 	policy, err := evaluateLocalOffer(catalog, root, currentVersion)
 	if err != nil {
@@ -615,12 +622,14 @@ func executeUpdateWithProgress(ctx context.Context, operation, approved, root st
 			return err
 		}
 	}
+	visibleRelease := *catalog.Release
+	visibleRelease.Notes = updateDisplayText(visibleRelease.Notes)
 	return json.NewEncoder(os.Stdout).Encode(struct {
 		*updatefeed.Release
 		OfferSHA256      string `json:"offer_sha256"`
 		Required         bool   `json:"required"`
 		PolicyValidUntil int64  `json:"policy_valid_until"`
-	}{catalog.Release, offerDigest(*catalog.Release), policy.Required, catalog.Expires.Unix()})
+	}{&visibleRelease, offerDigest(*catalog.Release), policy.Required, catalog.Expires.Unix()})
 }
 
 func main() {
@@ -641,7 +650,7 @@ func main() {
 			err = recoverInstalled(uint32(pid))
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(os.Stderr, updateDisplayText(err.Error()))
 			os.Exit(1)
 		}
 		return
@@ -684,7 +693,7 @@ func main() {
 			}
 			fmt.Fprintln(os.Stdout, code)
 		}
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, updateDisplayText(err.Error()))
 		os.Exit(1)
 	}
 }

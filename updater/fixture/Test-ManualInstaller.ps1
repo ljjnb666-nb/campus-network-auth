@@ -28,6 +28,8 @@ using Microsoft.Win32.SafeHandles;
 
 internal static class ManualInstallerBuild {
     internal const string Version = "1.1.1";
+    internal const long SetupBytes = 3;
+    internal const string SetupSHA256 = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
     internal static readonly Dictionary<string,string> ExpectedFiles = new Dictionary<string,string>();
 }
 
@@ -74,6 +76,22 @@ internal static class ManualInstallerSmoke {
         }
         finally { Environment.SetEnvironmentVariable("CHEZHI_TEST_CHILD_MARKER", null); }
         Console.WriteLine("PASS setup exit-code propagation, bounded timeout and child termination");
+    }
+
+    private static void TestBoundSetup(string scratch) {
+        var setup = Path.Combine(scratch, "inner-fixture.exe");
+        File.WriteAllBytes(setup, new byte[] { 97, 98, 99 });
+        using (ManualInstaller.OpenVerifiedSetup(setup, ManualInstallerBuild.SetupBytes, ManualInstallerBuild.SetupSHA256)) {
+            try { File.WriteAllBytes(setup, new byte[] { 1 }); throw new Exception("Setup write was not blocked."); }
+            catch (IOException) { }
+            try { File.Move(setup, setup + ".moved"); throw new Exception("Setup rename was not blocked."); }
+            catch (IOException) { }
+        }
+        File.WriteAllBytes(setup, new byte[] { 97, 98, 100 });
+        try { ManualInstaller.OpenVerifiedSetup(setup, ManualInstallerBuild.SetupBytes, ManualInstallerBuild.SetupSHA256).Dispose();
+            throw new Exception("Changed Setup was accepted."); }
+        catch (System.Security.SecurityException) { }
+        Console.WriteLine("PASS embedded Setup digest, actual file lock and mutation refusal");
     }
 
     private static void TestManualRecovery(string scratch, string oldManifest, Version oldVersion, Version target) {
@@ -184,6 +202,7 @@ internal static class ManualInstallerSmoke {
         if (args.Length == 1 && args[0] == "--test-wrapper")
             return (int)ManualInstallerProcess.Run(Assembly.GetExecutingAssembly().Location);
         TestSetupProcess(args[0]);
+        TestBoundSetup(args[0]);
         const long reserve = 128L * 1024L * 1024L;
         Require(ManualInstaller.HasMinimumSetupSpace(10, reserve + 30, 0, true));
         Require(!ManualInstaller.HasMinimumSetupSpace(10, reserve + 29, 0, true));

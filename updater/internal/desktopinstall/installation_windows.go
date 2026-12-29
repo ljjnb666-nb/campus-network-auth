@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -262,43 +263,73 @@ func (i *Installation) VerifyApplied(path string, candidate velopackbundle.Ident
 	return i.verifyInstalled(bundle, candidate)
 }
 
-// OpenVerifiedProgram pins the application image for process creation.
-// The caller holds the ancestry leases for current and the approved package.
-func (i *Installation) OpenVerifiedProgram(path string, candidate velopackbundle.Identity) (*os.File, error) {
+// OpenVerifiedProgram pins the verified application tree until the caller
+// receives the startup receipt. The leases prohibit replacement as well as
+// in-place writes to the executable, config, SDK and other packaged files.
+func (i *Installation) OpenVerifiedProgram(path string, candidate velopackbundle.Identity) (string, func(), error) {
+	closePackagePath, err := wintransaction.LeaseDirectories(filepath.Dir(path))
+	if err != nil {
+		return "", nil, err
+	}
+	defer closePackagePath()
 	bundle, err := wintransaction.OpenReadLocked(path)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	defer bundle.Close()
 	return i.openVerifiedProgram(bundle, candidate)
 }
 
-func (i *Installation) OpenRestoredProgram(old velopackbundle.Identity) (*os.File, error) {
+func (i *Installation) OpenRestoredProgram(old velopackbundle.Identity) (string, func(), error) {
 	bundle, err := installtxn.OpenRollback(i.journal, wintransaction.OpenReadLocked)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	defer bundle.Close()
 	return i.openVerifiedProgram(bundle, old)
 }
 
-func (i *Installation) openVerifiedProgram(bundle *os.File, candidate velopackbundle.Identity) (*os.File, error) {
-	info, err := bundle.Stat()
+func (i *Installation) openVerifiedProgram(bundle *os.File, candidate velopackbundle.Identity) (string, func(), error) {
+	current := filepath.Join(i.root, "current")
+	var held []func()
+	release := func() {
+		for index := len(held) - 1; index >= 0; index-- {
+			held[index]()
+		}
+	}
+	for _, name := range []string{"Update.exe", candidate.ID + ".exe"} {
+		file, err := wintransaction.OpenReadLocked(filepath.Join(i.root, name))
+		if err != nil {
+			release()
+			return "", nil, err
+		}
+		held = append(held, func() { _ = file.Close() })
+	}
+	err := filepath.WalkDir(current, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			closeDirectory, err := wintransaction.LeaseDirectories(path)
+			if err == nil {
+				held = append(held, closeDirectory)
+			}
+			return err
+		}
+		file, err := wintransaction.OpenReadLocked(path)
+		if err == nil {
+			held = append(held, func() { _ = file.Close() })
+		}
+		return err
+	})
+	if err == nil {
+		err = i.verifyInstalled(bundle, candidate)
+	}
 	if err != nil {
-		return nil, err
+		release()
+		return "", nil, err
 	}
-	if err := velopackbundle.ValidateArchive(bundle, info.Size(), candidate); err != nil {
-		return nil, err
-	}
-	program, err := wintransaction.OpenReadLocked(filepath.Join(i.root, "current", candidate.MainExe))
-	if err != nil {
-		return nil, err
-	}
-	if err := velopackbundle.VerifyProgram(bundle, info.Size(), candidate, program); err != nil {
-		program.Close()
-		return nil, err
-	}
-	return program, nil
+	return filepath.Join(current, candidate.MainExe), release, nil
 }
 
 func (i *Installation) VerifyRestored(old velopackbundle.Identity) error {

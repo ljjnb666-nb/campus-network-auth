@@ -8,6 +8,8 @@ using Microsoft.Win32;
 internal static class ManualInstallerBuild
 {
     internal const string Version = "1.0.0";
+    internal const long SetupBytes = 3;
+    internal const string SetupSHA256 = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
     internal static readonly Dictionary<string, string> ExpectedFiles = new Dictionary<string, string>();
 }
 

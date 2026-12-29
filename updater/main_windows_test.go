@@ -23,6 +23,12 @@ import (
 	"chezhi.local/windowsupdater/updatefeed"
 )
 
+func TestUpdateDisplayTextRemovesAddresses(t *testing.T) {
+	if got := updateDisplayText("Fix transfer https://example.invalid/releases"); got != "Fix transfer" {
+		t.Fatalf("unexpected visible update text %q", got)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

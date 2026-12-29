@@ -189,9 +189,14 @@ try {
         }
     } finally { $zip.Dispose() }
     $manual = $null
+    $innerSetup = $null
     if ($IncludeManualInstaller) {
         $manual = Join-Path $temp "$product-Manual-Setup.exe"
         $settings = Join-Path $temp 'ManualInstallerBuild.cs'
+        $setupLength = $setups[0].Length
+        if ($setupLength -le 0 -or $setupLength -gt 512MB) { throw 'The inner Setup is outside the supported size range.' }
+        $setupSHA256 = (Get-FileHash -LiteralPath $setups[0].FullName -Algorithm SHA256).Hash
+        $innerSetup = [ordered]@{ bytes = $setupLength; sha256 = $setupSHA256 }
         $expectedFiles = foreach ($entry in $files.GetEnumerator()) {
             '        {{ "{0}", "{1}" }},' -f $entry.Key, $entry.Value.ToUpperInvariant()
         }
@@ -199,6 +204,8 @@ try {
 using System.Collections.Generic;
 internal static class ManualInstallerBuild {
     internal const string Version = "$version";
+    internal const long SetupBytes = $($setupLength)L;
+    internal const string SetupSHA256 = "$setupSHA256";
     internal static readonly Dictionary<string,string> ExpectedFiles = new Dictionary<string,string> {
 $($expectedFiles -join [Environment]::NewLine)
     };
@@ -206,6 +213,11 @@ $($expectedFiles -join [Environment]::NewLine)
 "@ | Set-Content -LiteralPath $settings -Encoding utf8
         $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         [string[]]$manualDefines = @(if ($PublicFirstInstall) { '/define:CHEZHI_PUBLIC_FIRST_INSTALL' })
+        $setupLease = [IO.File]::Open($setups[0].FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        try {
+        if ($setupLease.Length -ne $setupLength -or (Get-FileHash -InputStream $setupLease -Algorithm SHA256).Hash -cne $setupSHA256) {
+            throw 'The inner Setup changed before packaging.'
+        }
         & $csc @manualDefines /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll "/out:$manual" `
             "/win32manifest:$(Join-Path $PSScriptRoot '../app.manifest')" `
             "/win32icon:$(Join-Path $PSScriptRoot '../chezhi.ico')" `
@@ -213,6 +225,7 @@ $($expectedFiles -join [Environment]::NewLine)
             (Join-Path $PSScriptRoot 'desktop/ManualInstaller.cs') (Join-Path $PSScriptRoot 'desktop/ManualInstallerProcess.cs') `
             (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')
         if ($LASTEXITCODE -ne 0) { throw 'Guarded manual installer build failed.' }
+        } finally { $setupLease.Dispose() }
     }
     # Build the complete output beside the destination. Directory.Move is
     # same-volume and refuses to replace an existing destination.
@@ -253,6 +266,7 @@ $($expectedFiles -join [Environment]::NewLine)
         $record.publicUpdateConfigurationSha256 = $manifest.publicUpdateConfigurationSha256
         $record.publicUpdatesDefaultEnabled = $false
     }
+    if ($innerSetup) { $record['manualInnerSetup'] = $innerSetup }
     $record | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $targetStage 'package-manifest.json') -Encoding utf8
     [IO.Directory]::Move($targetStage, $destination)
     $targetStage = $null

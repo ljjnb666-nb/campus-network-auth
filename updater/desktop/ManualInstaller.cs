@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -14,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Xml;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 internal static class ManualInstaller
 {
@@ -34,22 +36,29 @@ internal static class ManualInstaller
         if (String.IsNullOrWhiteSpace(path) || path.IndexOfAny(new[] {'"', '\r', '\n', '\0'}) >= 0 ||
             !Regex.IsMatch(path, @"\A[A-Za-z]:[\\/]") || path.IndexOf(':', 2) >= 0)
             throw new IOException("请选择本机磁盘上的安装目录。");
+        var given = path.Replace('/', Path.DirectorySeparatorChar).TrimEnd(Path.DirectorySeparatorChar);
         var root = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+        if (given.Length < 4 || !String.Equals(root, given, StringComparison.OrdinalIgnoreCase) ||
+            Array.Exists(given.Substring(3).Split(Path.DirectorySeparatorChar), part => part.Length == 0 || part.EndsWith(".") || part.EndsWith(" ")))
+            throw new IOException("安装目录必须使用本机磁盘的规范路径。");
         if (!String.Equals(Path.GetFileName(root), Product, StringComparison.OrdinalIgnoreCase) ||
             root.StartsWith(transactionRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new IOException("安装目录必须是独立的 " + Product + " 文件夹。");
         if (new DriveInfo(Path.GetPathRoot(root)).DriveType != DriveType.Fixed)
             throw new IOException("请选择本机固定磁盘上的安装目录。");
-        for (var parent = Directory.GetParent(root); parent != null; parent = parent.Parent)
-            if (!parent.Exists || (parent.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new SecurityException("安装目录的上级必须存在，且不能是链接或接合点。");
+        using (DirectoryLease.Open(Path.GetDirectoryName(root))) { }
         return root;
     }
 
     private static string ReadRegisteredRoot()
     {
-        using (var entry = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Product))
-            return entry == null ? null : entry.GetValue("InstallLocation", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+        using (var entry = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Product)) {
+            var value = entry == null ? null : entry.GetValue("InstallLocation", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            if (value == null) return null;
+            if (entry.GetValueKind("InstallLocation") != RegistryValueKind.String || !(value is string))
+                throw new SecurityException("已登记的安装位置格式无效。");
+            return (string)value;
+        }
     }
 
     private static string FindInstalledRoot(string defaultRoot, string transactionRoot)
@@ -171,7 +180,8 @@ internal static class ManualInstaller
 
     private static void RunSetup(string setup, string installRoot)
     {
-        using (var input = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var directories = DirectoryLease.Open(Path.GetDirectoryName(setup)))
+        using (var input = OpenVerifiedSetup(setup, ManualInstallerBuild.SetupBytes, ManualInstallerBuild.SetupSHA256))
         {
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             string jobRecord = Path.Combine(Path.GetDirectoryName(setup), SetupJob);
@@ -189,6 +199,25 @@ internal static class ManualInstaller
                     installRoot, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("安装器未登记所选位置，无法确认后续升级位置。");
             }
+        }
+    }
+
+    internal static FileStream OpenVerifiedSetup(string path, long bytes, string expected)
+    {
+        if (bytes <= 0 || bytes > 512L * 1024 * 1024 || !Regex.IsMatch(expected ?? "", @"\A[A-F0-9]{64}\z"))
+            throw new SecurityException("安装包缺少有效的内层校验信息。");
+        var handle = DirectoryLease.OpenObject(path, false);
+        FileStream input = null;
+        try {
+            input = new FileStream(handle, FileAccess.Read);
+            using (var sha = SHA256.Create()) {
+                if (input.Length != bytes || BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "") != expected)
+                    throw new SecurityException("内层安装文件未通过完整性校验。");
+            }
+            return input;
+        } catch {
+            if (input == null) handle.Dispose(); else input.Dispose();
+            throw;
         }
     }
 
@@ -229,13 +258,21 @@ internal static class ManualInstaller
     internal static void ApplySetup(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch,
         bool damagedManifest = false, Action<string> report = null)
     {
+        using (DirectoryLease.Open(Path.GetDirectoryName(worker)))
+        using (DirectoryLease.Open(Path.GetDirectoryName(root)))
+            ApplySetupWithLeases(worker, root, installed, target, resource, launch, damagedManifest, report);
+    }
+
+    private static void ApplySetupWithLeases(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch,
+        bool damagedManifest, Action<string> report)
+    {
         if (report != null) report("正在检查磁盘空间并准备安装文件");
         RequireMinimumSetupSpace(worker, root, resource);
         var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
         if (HasInstallerRecovery(work))
             throw new IOException("已有未完成的手动安装。");
         if (Directory.Exists(work))
-            Directory.Move(work, Path.Combine(worker, "manual-preparation-" + Guid.NewGuid().ToString("N")));
+            MoveInstallDirectory(work, Path.Combine(worker, "manual-preparation-" + Guid.NewGuid().ToString("N")));
         Directory.CreateDirectory(work);
         var setup = Path.Combine(work, "VelopackSetup.exe");
         using (var output = new FileStream(setup, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -266,7 +303,7 @@ internal static class ManualInstaller
             var backup = BackupDirectory(work, root, backupId);
             if (backupId != "") DesktopUpdateLease.PreparePrivateBackupDirectory(backup, true);
             if (installed != null)
-                Directory.Move(root, Path.Combine(backup, "previous"));
+                MoveInstallDirectory(root, Path.Combine(backup, "previous"));
             if (report != null) report(ApplyingFiles);
             launch(setup);
             if (report != null) report(VerifyingFiles);
@@ -306,7 +343,108 @@ internal static class ManualInstaller
 
     private static bool SameVolume(string first, string second)
     {
-        return String.Equals(Path.GetPathRoot(first), Path.GetPathRoot(second), StringComparison.OrdinalIgnoreCase);
+        using (var left = DirectoryLease.Open(DirectoryLease.Existing(first)))
+        using (var right = DirectoryLease.Open(DirectoryLease.Existing(second))) return left.Volume == right.Volume;
+    }
+
+    private sealed class DirectoryLease : IDisposable
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileIdentity {
+            internal uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh,
+                WrittenLow, WrittenHigh, Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileIdentity info);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind, IntPtr info, uint size);
+
+        private readonly System.Collections.Generic.List<SafeFileHandle> handles = new System.Collections.Generic.List<SafeFileHandle>();
+        internal uint Volume { get; private set; }
+
+        internal static SafeFileHandle OpenObject(string path, bool directory)
+        {
+            // OPEN_REPARSE_POINT and no delete sharing keep the inspected object pinned.
+            var handle = CreateFile(path, 0x80000000, directory ? 3u : 1u, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+            FileIdentity info;
+            uint expected = directory ? 0x10u : 0u;
+            if (handle.IsInvalid || !GetFileInformationByHandle(handle, out info) || (info.Attributes & 0x410) != expected ||
+                (!directory && info.Links != 1)) {
+                handle.Dispose();
+                throw new IOException("无法安全打开安装目录或文件。");
+            }
+            return handle;
+        }
+
+        internal static string Existing(string path)
+        {
+            for (string part = path; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) {
+                try { File.GetAttributes(part); return part; }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
+            throw new IOException("无法确认安装卷身份。");
+        }
+
+        internal static DirectoryLease Open(string path)
+        {
+            var lease = new DirectoryLease();
+            try {
+                var chain = new System.Collections.Generic.Stack<string>();
+                for (string part = path; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) chain.Push(part);
+                while (chain.Count > 0) lease.handles.Add(OpenObject(chain.Pop(), true));
+                FileIdentity info;
+                if (lease.handles.Count == 0 || !GetFileInformationByHandle(lease.handles[lease.handles.Count - 1], out info))
+                    throw new IOException("无法确认安装卷身份。");
+                lease.Volume = info.Volume;
+                return lease;
+            } catch { lease.Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            for (int i = handles.Count - 1; i >= 0; i--) handles[i].Dispose();
+        }
+
+        internal static void Move(string source, string target, uint volume)
+        {
+            using (var handle = CreateFile(source, 0x00010080, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                FileIdentity info;
+                if (handle.IsInvalid) throw new IOException("安装目录正被占用，无法移动。", new System.ComponentModel.Win32Exception());
+                if (!GetFileInformationByHandle(handle, out info) || (info.Attributes & 0x410) != 0x10 || info.Volume != volume)
+                    throw new SecurityException("源安装目录的类型或卷已变化。");
+                byte[] name = Encoding.Unicode.GetBytes(target);
+                int lengthOffset = IntPtr.Size * 2;
+                int nameOffset = lengthOffset + sizeof(uint);
+                // FILE_RENAME_INFO with ReplaceIfExists clear and a fully qualified destination.
+                int size = nameOffset + name.Length + sizeof(char);
+                IntPtr data = Marshal.AllocHGlobal(size);
+                try {
+                    Marshal.WriteIntPtr(data, 0, IntPtr.Zero);
+                    Marshal.WriteIntPtr(data, IntPtr.Size, IntPtr.Zero);
+                    Marshal.WriteInt32(data, lengthOffset, name.Length);
+                    Marshal.Copy(name, 0, IntPtr.Add(data, nameOffset), name.Length);
+                    Marshal.WriteInt16(data, nameOffset + name.Length, 0);
+                    if (!SetFileInformationByHandle(handle, 3, data, (uint)size))
+                        throw new IOException("安装目录无法移动。", new System.ComponentModel.Win32Exception());
+                } finally { Marshal.FreeHGlobal(data); }
+            }
+        }
+    }
+
+    private static void MoveInstallDirectory(string source, string target)
+    {
+        using (var from = DirectoryLease.Open(Path.GetDirectoryName(source)))
+        using (var to = DirectoryLease.Open(Path.GetDirectoryName(target))) {
+            if (from.Volume != to.Volume)
+                throw new SecurityException("安装目录无法在原卷上安全移动。");
+            DirectoryLease.Move(source, target, from.Volume);
+        }
     }
 
     private static string BackupDirectory(string work, string root, string id)
@@ -323,7 +461,7 @@ internal static class ManualInstaller
                 throw new SecurityException("安装目标记录类型无效。");
         }
         catch (FileNotFoundException) { return null; } // Legacy journals used the default install location.
-        using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var stream = new FileStream(DirectoryLease.OpenObject(file, false), FileAccess.Read))
         using (var reader = new StreamReader(stream, new UTF8Encoding(false, true)))
         {
             if (stream.Length > 4096) throw new SecurityException("安装目标记录过大。");
@@ -335,6 +473,14 @@ internal static class ManualInstaller
     }
 
     internal static void RestoreInterrupted(string worker, string root, Action<string, string, string[]> restorePublicShell = null)
+    {
+        if (!HasInstallerRecovery(Path.Combine(worker, DesktopUpdateLease.ManualDirectory))) return;
+        using (DirectoryLease.Open(worker))
+        using (DirectoryLease.Open(Path.GetDirectoryName(root)))
+            RestoreWithLeases(worker, root, restorePublicShell);
+    }
+
+    private static void RestoreWithLeases(string worker, string root, Action<string, string, string[]> restorePublicShell)
     {
         var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
         if (!HasInstallerRecovery(work)) return;
@@ -413,8 +559,8 @@ internal static class ManualInstaller
                 }
 #endif
                 if (Directory.Exists(root))
-                    Directory.Move(root, Path.Combine(backup, "interrupted-" + Guid.NewGuid().ToString("N")));
-                if (installed != null) Directory.Move(previous, root);
+                    MoveInstallDirectory(root, Path.Combine(backup, "interrupted-" + Guid.NewGuid().ToString("N")));
+                if (installed != null) MoveInstallDirectory(previous, root);
             }
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             // Once previous has moved back, a pending retry validates root in place
@@ -852,7 +998,7 @@ internal static class ManualInstaller
         // Commit by renaming the marker inside that directory before archiving it.
         File.Move(Path.Combine(work, marker), Path.Combine(work, "finished"));
         var retired = Path.Combine(worker, "manual-history-" + Guid.NewGuid().ToString("N"));
-        try { Directory.Move(work, retired); }
+        try { MoveInstallDirectory(work, retired); }
         catch (IOException) { return; }
         catch (UnauthorizedAccessException) { return; }
         // The archived files may be needed if Windows or the disk failed during
@@ -913,20 +1059,21 @@ internal static class ManualInstaller
 
     private sealed class InstallMeter : Control
     {
-        private int pulse;
+        private int pulse = 24;
         internal bool Complete;
         internal bool Restoring;
 
         internal InstallMeter() { DoubleBuffered = true; AccessibleRole = AccessibleRole.ProgressBar; AccessibleName = "安装阶段进度"; }
 
-        internal void Animate() { pulse = (pulse + 3) % 140; Invalidate(); }
+        internal void Animate() { pulse = (pulse + 3) % 134; Invalidate(); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             int height = Math.Max(6, Font.Height / 2);
             var track = new Rectangle(0, (Height - height) / 2, Width, height);
             using (var pale = new SolidBrush(Color.FromArgb(225, 233, 250))) e.Graphics.FillRectangle(pale, track);
-            var band = Complete ? track : Rectangle.Intersect(track, new Rectangle((pulse - 34) * Width / 100, track.Y, Width / 3, height));
+            var band = Complete ? track : Rectangle.Intersect(track,
+                new Rectangle(Math.Min(pulse, 134 - pulse) * Width / 100, track.Y, Width / 3, height));
             using (var fill = new SolidBrush(Restoring ? Color.FromArgb(181, 105, 32) : Color.FromArgb(55, 126, 245)))
                 if (!band.IsEmpty) e.Graphics.FillRectangle(fill, band);
         }
@@ -1040,6 +1187,9 @@ internal static class ManualInstaller
                         if (destination == null) throw new SecurityException("Missing public recovery destination.");
 #endif
                         var recoveryRoot = ValidateInstallRoot(destination == null ? defaultRoot : destination[0], transactionRoot);
+                        string registered = ReadRegisteredRoot();
+                        if (!String.IsNullOrEmpty(registered) && !String.Equals(ValidateInstallRoot(registered, transactionRoot), recoveryRoot, StringComparison.OrdinalIgnoreCase))
+                            throw new SecurityException("当前登记位置与待恢复的安装不一致。");
                         report("正在恢复安装前的状态");
                         RestoreInterrupted(worker, recoveryRoot);
                     }
@@ -1083,10 +1233,13 @@ internal static class ManualInstaller
                             if (!String.Equals(registeredRoot, FindInstalledRoot(defaultRoot, transactionRoot), StringComparison.OrdinalIgnoreCase) ||
                                 !Object.Equals(installed, ReadRepairableVersion(destination, out currentDamaged)) || currentDamaged != damaged)
                                 throw new InvalidOperationException("安装状态已变化，请重新运行安装包。");
-                            using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("VelopackSetup"))
+                            using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("VelopackSetup")) {
+                                if (resource == null || resource.Length != ManualInstallerBuild.SetupBytes)
+                                    throw new SecurityException("内层安装资源大小与构建记录不符。");
                                 ApplySetup(DesktopUpdateLease.PrepareWorkerDirectory(), destination, installed, target, resource,
                                     setup => RunSetup(setup, String.Equals(destination, defaultRoot, StringComparison.OrdinalIgnoreCase) ? null : destination),
                                     damaged, report);
+                            }
                         }
                     }
                 }
@@ -1095,7 +1248,9 @@ internal static class ManualInstaller
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, Product, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            string message = Regex.Replace(ex.Message, @"(?i)(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>]+", "");
+            MessageBox.Show(String.IsNullOrWhiteSpace(message) ? "安装未完成。请关闭客户端并重试。" : message,
+                Product, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
