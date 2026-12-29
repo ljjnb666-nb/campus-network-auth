@@ -4,7 +4,8 @@
 param(
     [string]$VelopackAssemblyPath,
     [string]$NewtonsoftAssemblyPath,
-    [switch]$HostedSourceCoreProbe
+    [switch]$HostedSourceCoreProbe,
+    [string]$UpdateSurfaceEvidence
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -171,4 +172,28 @@ internal static class CandidateTrust {
         if ($p.ExitCode -ne 0) { throw "Journal process fixture failed: $($p.ExitCode)" }
     } finally { $p.Dispose() }
     Write-Host 'PASS isolated cross-process journal regression'
+    if ($UpdateSurfaceEvidence) {
+        $evidence = (Resolve-Path -LiteralPath $UpdateSurfaceEvidence).ProviderPath
+        if (Get-ChildItem -LiteralPath $evidence -Force) { throw 'Update surface evidence directory must be empty.' }
+        $helper = Join-Path $temp 'CheZhi.Update.exe'
+        $updateFixture = Join-Path $root 'updater/fixture'
+        & $csc /nologo /platform:x64 "/out:$helper" (Join-Path $updateFixture 'PublicManualStub.cs')
+        if ($LASTEXITCODE) { throw 'Isolated transfer helper compile failed.' }
+        $pin = (Get-FileHash -LiteralPath $helper).Hash
+        $publicTrust = Join-Path $temp 'PublicUpdateTrust.cs'
+        "internal static class UpdateBuildInfo { internal const string Version = ""1.0.8"", HelperHash = ""$pin""; internal const bool PublicUpdatesConfigured = true; }" |
+            Set-Content -LiteralPath $publicTrust -Encoding utf8
+        $surface = Join-Path $temp 'update-surfaces.exe'
+        $manualSources=@('updater/desktop/ManualInstaller.cs','updater/desktop/ManualInstallerProcess.cs') |
+            ForEach-Object { (Join-Path $root $_) }
+        & $csc /nologo /platform:x64 /main:UpdateSurfaceFixture /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL `
+            "/out:$surface" "/win32manifest:$(Join-Path $root 'app.manifest')" /r:System.Xml.dll $refs $sources $trust `
+            $updateSource $handoffFixture $manualSources $publicTrust (Join-Path $updateFixture 'UpdateSurfaceFixture.cs')
+        if ($LASTEXITCODE) { throw 'Update and installer surface compile failed.' }
+        Push-Location -LiteralPath $temp
+        try {
+            & $surface $evidence
+            if ($LASTEXITCODE) { throw 'Update and installer surface fixture failed.' }
+        } finally { Pop-Location }
+    }
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }
