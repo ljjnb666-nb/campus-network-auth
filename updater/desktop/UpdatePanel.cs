@@ -24,13 +24,15 @@ internal sealed class UpdatePanel : Form
         public string offer_sha256 { get; set; }
         public bool required { get; set; }
         public long policy_valid_until { get; set; }
+        public long bytes { get; set; }
     }
 
     public sealed class Transfer
     {
         public long downloaded { get; set; }
-        public long remaining { get; set; }
-        public long bytes_per_second { get; set; }
+        public long total { get; set; }
+        public long retry_seconds { get; set; }
+        public string phase { get; set; }
     }
 
     private sealed class CheckResult
@@ -41,6 +43,9 @@ internal sealed class UpdatePanel : Form
     }
 
     private readonly Label state = new Label();
+    private readonly Label transferDetail = new Label { Dock = DockStyle.Fill };
+    private readonly ProgressBar transferBar = new TransferMeter { Dock = DockStyle.Fill, Maximum = 1000, AccessibleName = "下载进度" };
+    private readonly TableLayoutPanel transferLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
     private readonly RichTextBox notes = new RichTextBox { DetectUrls=false };
 #if CHEZHI_LICENSED
     private readonly Button check = Program.DialogUI.ActionButton("检查更新",true);
@@ -52,6 +57,7 @@ internal sealed class UpdatePanel : Form
     private readonly Button cancel = new Button();
 #endif
     private CancellationTokenSource operation;
+    private bool downloading;
     private Offer selectedOffer;
     private readonly Action<Offer> onOffer;
     private readonly Func<bool> canUpdate;
@@ -59,6 +65,26 @@ internal sealed class UpdatePanel : Form
     private readonly Task priorOperation;
     private bool waitedForPriorOperation;
     private static int helperInUse;
+
+    private sealed class TransferMeter : ProgressBar
+    {
+        internal TransferMeter()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Rectangle track = ClientRectangle;
+            int height = Math.Min(track.Height, Math.Max(8, Font.Height / 2));
+            track.Y += (track.Height - height) / 2;
+            track.Height = height;
+            using (var background = new SolidBrush(Color.FromArgb(227, 233, 247))) e.Graphics.FillRectangle(background, track);
+            track.Width = (int)((long)track.Width * Value / Maximum);
+            using (var fill = new SolidBrush(Color.FromArgb(55, 126, 245))) e.Graphics.FillRectangle(fill, track);
+        }
+    }
 
     internal void RevokeConsent()
     {
@@ -80,6 +106,9 @@ internal sealed class UpdatePanel : Form
     private bool preparingInstall;
 #endif
     private static readonly Regex OfferDigest = new Regex(@"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex ReleaseNoteLinks = new Regex(
+        @"(?ix)(?:(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>\u3000-\u9fff]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\:[0-9]+)?(?:/[^\s<>\u3000-\u9fff]*)?)",
+        RegexOptions.CultureInvariant);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
     private const int CheckTimeoutSeconds = 15;
 #else
@@ -88,6 +117,14 @@ internal sealed class UpdatePanel : Form
 
     private sealed class OfferChangedException : IOException { }
     private sealed class HelperBusyException : IOException { }
+    private sealed class TransferFailedException : IOException
+    {
+        internal TransferFailedException(string result) : base(result == "stage-integrity" ? "安装包未通过完整性或签名校验，无法安装。" :
+            result == "stage-catalog" ? "更新发布信息未通过验证。请重新检查更新。" :
+            result == "stage-response" ? "更新服务返回的文件响应无效，请重试。" :
+            result == "stage-space" ? "更新缓存所在磁盘空间不足，请释放空间后重试。" :
+            result == "stage-cache" ? "无法写入更新缓存，请检查本机权限后重试。" : "无法完成下载或校验，请重试。") { }
+    }
 
 #if CHEZHI_UPDATE_FIXTURE
     internal static Action<Process> FixtureTerminateHelper;
@@ -110,10 +147,11 @@ internal sealed class UpdatePanel : Form
         ClientSize = new Size(550, 350);
         MinimumSize = new Size(480, 300);
         StartPosition = FormStartPosition.CenterParent;
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), RowCount = 4, ColumnCount = 1 };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), RowCount = 5, ColumnCount = 1 };
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         layout.Controls.Add(new Label { Text = "当前版本 " + UpdateBuildInfo.Version, Dock = DockStyle.Fill, AutoEllipsis = true }, 0, 0);
         state.Dock = DockStyle.Fill;
@@ -123,6 +161,13 @@ internal sealed class UpdatePanel : Form
         notes.ScrollBars = RichTextBoxScrollBars.Vertical;
         notes.Dock = DockStyle.Fill;
         layout.Controls.Add(notes, 0, 2);
+        transferLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
+        transferLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
+        transferLayout.Controls.Add(transferDetail, 0, 0);
+        transferLayout.Controls.Add(transferBar, 0, 1);
+        layout.Controls.Add(transferLayout, 0, 3);
+        transferLayout.Visible = false;
+        transferLayout.Tag = layout.RowStyles[3];
 #if !CHEZHI_LICENSED
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         check.Text = "检查更新";
@@ -149,7 +194,7 @@ internal sealed class UpdatePanel : Form
 #if CHEZHI_LICENSED
         layout.BackColor=notes.BackColor=Color.White;
         layout.Padding=Padding.Empty;
-        layout.RowStyles[3].Height=0;
+        layout.RowStyles[4].Height=0;
         notes.BorderStyle=BorderStyle.None;
         notes.TabStop=false;
         Program.DialogUI.Frame(this,"软件更新",580,390,layout,check,download,cancel
@@ -166,49 +211,35 @@ internal sealed class UpdatePanel : Form
             action.ForeColor = action == cancel ? ForeColor : Color.White;
             action.Cursor = Cursors.Hand;
         }
-        layout.Controls.Add(actions, 0, 3);
+        layout.Controls.Add(actions, 0, 4);
         Controls.Add(layout);
 #endif
         check.Click += async delegate { await Perform(false); };
+        download.Visible = !checkOnly;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-        download.Text = checkOnly ? "选择下载地址" : "更新";
-        cancel.Text = "暂不更新";
-        download.Click += async delegate {
-            var offer = selectedOffer;
-            if (operation != null || offer == null || !this.canUpdate()) return;
-            if (checkOnly) {
-                // Never use a URL from release notes or execute a downloaded file.
-                notes.Text = ManualInstructions() + "\r\n\r\n" + Description(offer.version, offer.notes, "更新内容");
-                notes.Focus();
-                notes.Select(notes.Text.IndexOf(UpdateBuildInfo.ManualDownloadUrl, StringComparison.Ordinal), UpdateBuildInfo.ManualDownloadUrl.Length);
-                notes.ScrollToCaret();
-                return;
-            }
-            if (UpdatePrompt.Show(this, "下载并验证版本 " + offer.version + "？安装前还会再次确认。",
-                "确认更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2, "更新") == DialogResult.Yes && selectedOffer == offer && !IsDisposed)
-                await Perform(true);
-        };
-        cancel.Click += delegate { if (!preparingInstall && (operation == null || selectedOffer == null)) Close(); };
-#else
-        download.Click += async delegate { await Perform(true); };
+        cancel.Text = "关闭";
 #endif
-        cancel.Click += delegate { if (operation != null) operation.Cancel(); };
+        download.Click += async delegate { await Perform(true); };
+        cancel.Click += delegate {
+            if (operation != null) {
+                operation.Cancel();
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                if (!downloading) Close();
+#endif
+            }
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+            else if (!preparingInstall) Close();
+#endif
+        };
         FormClosing += delegate { if (operation != null) operation.Cancel(); };
         SetOffer(initial);
         Shown += async delegate { if (initial == null) await Perform(false); };
     }
 
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-    private static string ManualInstructions()
-    {
-        return "当前运行方式不支持原地更新。请从正式渠道下载安装包，核对发行签名和摘要后再安装。\r\n" +
-            UpdateBuildInfo.ManualDownloadUrl;
-    }
-
     private static string Description(string version, string notes, string heading)
     {
-        string value = (notes ?? "").Trim();
+        string value = ReleaseNoteLinks.Replace(notes ?? "", "").Trim();
         if (value.Length == 0 || value == "CheZhi Campus Public " + version) return "暂无更新说明。";
         return heading + "\r\n" + value;
     }
@@ -217,6 +248,7 @@ internal sealed class UpdatePanel : Form
     private void SetOffer(Offer offer)
     {
         selectedOffer = offer;
+        download.Text = "下载更新";
         download.Enabled = !checkOnly && offer != null;
         cancel.Enabled = false;
 #if CHEZHI_DESKTOP_HANDOFF
@@ -228,14 +260,32 @@ internal sealed class UpdatePanel : Form
         } else {
 #if !CHEZHI_PUBLIC_FIRST_INSTALL
             state.Text = (offer.required ? "必须更新 " : offer.policy == "recommended" ? "推荐更新 " : "发现版本 ") + offer.version;
-            notes.Text = checkOnly ? "本次仅检查。请从正式发布渠道取得并验证安装包。\r\n" + offer.notes : offer.notes;
+            notes.Text = ReleaseNoteLinks.Replace(offer.notes ?? "", "");
 #else
             state.Text = "最新版本 " + offer.version + (offer.required ? "（必须更新）" : offer.policy == "recommended" ? "（推荐更新）" : "");
-            notes.Text = Description(offer.version, offer.notes, "更新内容") + (checkOnly ? "\r\n\r\n" + ManualInstructions() : "");
-            download.Enabled = true;
+            notes.Text = Description(offer.version, offer.notes, "更新内容") + (checkOnly ? "\r\n\r\n当前副本不支持原地安装。" : "");
             cancel.Enabled = true;
 #endif
         }
+    }
+
+    private void ShowTransfer(Transfer value)
+    {
+        transferLayout.Visible = true;
+        ((RowStyle)transferLayout.Tag).Height = Math.Max(52, transferDetail.Font.Height * 3);
+        long total = value != null && value.total > 0 ? value.total : selectedOffer == null ? 0 : selectedOffer.bytes;
+        long received = value == null ? 0 : Math.Max(0, Math.Min(total, value.downloaded));
+        transferBar.Value = total > 0 ? (int)(received * transferBar.Maximum / total) : 0;
+        transferBar.Invalidate();
+        transferDetail.Text = total > 0 ? String.Format("{0:P1}   ·   {1} / {2}", (double)received / total,
+            FormatTransferBytes(received), FormatTransferBytes(total)) : "正在核对更新信息…";
+    }
+
+    private static string FormatTransferBytes(long bytes)
+    {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1048576) return (bytes / 1024.0).ToString("N1") + " KiB";
+        return (bytes / 1048576.0).ToString("N2") + " MiB";
     }
 
     private async Task Perform(bool stage)
@@ -249,10 +299,13 @@ internal sealed class UpdatePanel : Form
             var elapsed = stage ? null : Stopwatch.StartNew();
             if (!stage) tokenSource.CancelAfter(checkBudget);
             operation = tokenSource;
+            downloading = stage;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             if (!stage) SetOffer(null);
-            cancel.Text = stage ? "取消下载" : "暂不更新";
+            cancel.Text = stage ? "取消下载" : "取消检查";
 #endif
+            if (stage) ShowTransfer(null);
+            else { transferLayout.Visible = false; ((RowStyle)transferLayout.Tag).Height = 0; }
             check.Enabled = download.Enabled = false;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             cancel.Enabled = true;
@@ -264,9 +317,10 @@ internal sealed class UpdatePanel : Form
 #endif
             state.Text = stage ? "正在下载并核验…" : "正在检查…";
             var progress = new Progress<Transfer>(value => {
-                if (stage && operation == tokenSource && !IsDisposed && !tokenSource.IsCancellationRequested)
-                    state.Text = String.Format("已下载 {0:N1} MB，剩余 {1:N1} MB · {2:N0} KB/s",
-                        value.downloaded / 1048576.0, Math.Max(value.remaining, 0) / 1048576.0, value.bytes_per_second / 1024.0);
+                if (!stage || value == null || operation != tokenSource || IsDisposed || tokenSource.IsCancellationRequested) return;
+                ShowTransfer(value);
+                state.Text = value.phase == "reconnecting" ? String.Format("连接中断，{0} 秒后自动重连…", value.retry_seconds) :
+                    value.phase == "verifying" ? "下载完成，正在校验安装包…" : "正在下载更新…";
             });
             try {
                 if (priorOperation != null) {
@@ -291,9 +345,8 @@ internal sealed class UpdatePanel : Form
                 if (onOffer != null) onOffer(offer);
                 if (stage && offer != null) {
                     state.Text = "已下载并核验版本 " + offer.version;
-#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    ShowTransfer(new Transfer { downloaded = offer.bytes, total = offer.bytes });
                     download.Enabled = false;
-#endif
 #if CHEZHI_DESKTOP_HANDOFF
                     install.Enabled = onInstall != null;
 #endif
@@ -303,6 +356,8 @@ internal sealed class UpdatePanel : Form
                     state.Text = "上一次更新操作仍在结束，请稍后重试。";
                     download.Enabled = stage;
                 }
+            } catch (TransferFailedException ex) {
+                if (!IsDisposed) { state.Text = ex.Message; download.Enabled = stage; }
             } catch (OfferChangedException) {
                 if (!IsDisposed) {
                     SetOffer(null);
@@ -310,7 +365,7 @@ internal sealed class UpdatePanel : Form
                 }
             } catch (OperationCanceledException) {
                 if (!IsDisposed) {
-                    state.Text = stage ? "已取消，可再次选择下载继续" : "检查超时，请重试。";
+                    state.Text = stage ? "已取消下载。可重试并继续传输。" : "检查超时，请重试。";
                     download.Enabled = stage;
                 }
             } catch {
@@ -320,11 +375,19 @@ internal sealed class UpdatePanel : Form
                 }
             } finally {
                 operation = null;
+                downloading = false;
                 if (!IsDisposed) {
+                    if (stage && download.Enabled) {
+                        download.Text = "重试下载";
+                        transferBar.Value = 0;
+                        transferDetail.Text = "";
+                        transferLayout.Visible = false;
+                        ((RowStyle)transferLayout.Tag).Height = 0;
+                    }
                     if (!canUpdate()) RevokeConsent();
                     else check.Enabled = true;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                    cancel.Text = "暂不更新";
+                    cancel.Text = "关闭";
                     cancel.Enabled = true;
 #else
                     cancel.Enabled = false;
@@ -345,6 +408,7 @@ internal sealed class UpdatePanel : Form
         if (!canUpdate()) { RevokeConsent(); return; }
         preparingInstall = true;
         check.Enabled = download.Enabled = install.Enabled = false;
+        state.Text = "正在复核更新并准备安装…";
         try {
             if (await onInstall(offer) && !IsDisposed) {
                 preparingInstall = false;
@@ -430,6 +494,7 @@ internal sealed class UpdatePanel : Form
                 if (!actual.Equals(UpdateBuildInfo.HelperHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Unexpected updater digest");
                 var info = new ProcessStartInfo(path, approved == null ? "check" : "stage " + digest) {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    RedirectStandardInput = approved != null,
                     StandardOutputEncoding = new System.Text.UTF8Encoding(false),
                 };
                 using (var process = new Process { StartInfo = info }) {
@@ -442,20 +507,30 @@ internal sealed class UpdatePanel : Form
                     if (!process.Start()) throw new IOException("Unable to start update helper");
                     exitConfirmed = false;
                     bool terminationRequested = false;
+                    Stopwatch stageCancellation = null;
                     try {
                         var output = process.StandardOutput.ReadToEndAsync();
                         process.BeginErrorReadLine();
                         while (!process.WaitForExit(100)) {
                             if (cancellation.IsCancellationRequested && !terminationRequested) {
+                                if (approved != null && stageCancellation == null) {
+                                    stageCancellation = Stopwatch.StartNew();
+                                    try { process.StandardInput.BaseStream.WriteByte(1); process.StandardInput.BaseStream.Flush(); }
+                                    catch (IOException) { } catch (InvalidOperationException) { }
+                                }
+                                if (stageCancellation != null && stageCancellation.Elapsed < TimeSpan.FromSeconds(2)) continue;
                                 terminationRequested = true;
                                 TerminateHelper(process);
                             }
                         }
                         exitConfirmed = true;
                         cancellation.ThrowIfCancellationRequested();
-                        if (process.ExitCode != 0) throw new IOException("Update operation failed");
                         AwaitCancellation(output, cancellation).GetAwaiter().GetResult();
                         string result = output.GetAwaiter().GetResult().Trim();
+                        if (process.ExitCode != 0) {
+                            if (approved != null) throw new TransferFailedException(result);
+                            throw new IOException("Update operation failed");
+                        }
                         if (result == "offer-changed") throw new OfferChangedException();
                         if (result == "no-release" || result == "up-to-date" || result == "no-applicable-update") {
                             if (approved != null) throw new OfferChangedException();

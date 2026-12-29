@@ -2694,9 +2694,9 @@ internal static class Program
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             if (!isSelfTest)
             {
-                var toggle = new ToolStripMenuItem("自动更新") {
+                var toggle = new ToolStripMenuItem("自动检查更新") {
                     Checked = PublicUpdatesEnabled, Enabled = UpdateBuildInfo.PublicUpdatesConfigured,
-                    ToolTipText = "空闲时自动检查、下载并退出安装。"
+                    ToolTipText = "发现新版本时通知，下载与安装需确认。"
                 };
                 toggle.Click += delegate
                 {
@@ -2707,6 +2707,9 @@ internal static class Program
                 trayMenu.Items.Add(toggle);
                 trayMenu.Opening += delegate { toggle.Checked = PublicUpdatesEnabled; };
                 trayMenu.Items.Add("检查更新", null, delegate { ShowPublicUpdatePanel(); });
+                tray.BalloonTipClicked += delegate {
+                    if (tray.BalloonTipTitle == "澈知科技有新版本") ShowPublicUpdatePanel();
+                };
             }
 #else
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
@@ -2779,8 +2782,6 @@ internal static class Program
             about.LinkClicked += delegate { ShowAbout(); };
             exit.LinkClicked += delegate { exitRequested = true; Close(); };
             Shown += async delegate {
-                LayoutRail(); PlaceHome(); FitInitialWindow();
-                RefreshAdaptiveLayout();
                 if (!isSelfTest)
                 {
                     SetStatus("正在读取本机账号…", ToneInfo);
@@ -4015,7 +4016,23 @@ internal static class Program
         }
 
         private bool iconic, restoringWindow;
+        private bool initialFramePrepared;
         private FormWindowState lastOpenState=FormWindowState.Normal;
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            if (initialFramePrepared) return;
+            FitInitialWindow();
+            ArrangeRestoredPage();
+            initialFramePrepared = true;
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            PresentRestoredPage();
+            base.OnShown(e);
+        }
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, uint flags);
@@ -4037,8 +4054,8 @@ internal static class Program
         {
             if(!IsHandleCreated || IsDisposed || Disposing || !Visible || iconic) return;
             // Finish painting native children too, without a separate erase pass.
-            const uint RDW_INVALIDATE=1, RDW_ALLCHILDREN=128, RDW_UPDATENOW=256;
-            if(!RedrawWindow(Handle,IntPtr.Zero,IntPtr.Zero,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW))
+            const uint RDW_INVALIDATE=1, RDW_NOERASE=32, RDW_ALLCHILDREN=128, RDW_UPDATENOW=256;
+            if(!RedrawWindow(Handle,IntPtr.Zero,IntPtr.Zero,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN|RDW_UPDATENOW))
                 Invalidate(true);
         }
 
@@ -4069,9 +4086,14 @@ internal static class Program
                     return;
                 }
             }
+            if (m.Msg == WM_DPICHANGED && !restoringWindow && !iconic && IsHandleCreated && !IsDisposed && !Disposing && !resourcesDisposed)
+            {
+                restoringWindow = true;
+                try { base.WndProc(ref m); ArrangeRestoredPage(); PresentRestoredPage(); }
+                finally { restoringWindow = false; }
+                return;
+            }
             base.WndProc(ref m);
-            if (m.Msg == WM_DPICHANGED && !restoringWindow && !iconic && IsHandleCreated && !IsDisposed)
-                try { BeginInvoke((Action)delegate { LayoutRail(); RefreshAdaptiveLayout(); PlaceHome(); }); } catch (InvalidOperationException) { }
         }
 
         internal void ShowFromTray()
@@ -7103,7 +7125,6 @@ internal static class Program
         // Query cancellation signals the caller and the worker. Only the worker stops the helper.
         private System.Threading.CancellationTokenSource publicDownload;
         private int publicHandoffConsent;
-        private bool publicManualHandoff;
         private int publicAutomaticAttempt;
         private TaskCompletionSource<bool> publicAutomaticCompletion;
         private int publicUpdateConsentGeneration;
@@ -7147,19 +7168,16 @@ internal static class Program
             return generation == publicUpdateConsentGeneration && PublicUpdatesEnabled;
         }
 
-        private bool PublicChoiceValid(int generation, bool manual)
+        private bool PublicChoiceValid(int generation)
         {
-            return generation == publicUpdateConsentGeneration && (manual || PublicUpdatesEnabled)
-                && DesktopInstallHandoff.IsInstalled();
+            return generation == publicUpdateConsentGeneration && DesktopInstallHandoff.IsInstalled();
         }
 
-        private async Task<bool> PreparePublicUpdateAsync(UpdatePanel.Offer offer, int generation, bool manual, int attempt)
+        private async Task<bool> PreparePublicUpdateAsync(UpdatePanel.Offer offer, int generation)
         {
-            Func<bool> allowed = () => PublicChoiceValid(generation, manual) &&
-                (manual ? publicUpdatePanel != null : attempt == publicAutomaticAttempt && publicUpdatePanel == null);
+            Func<bool> allowed = () => PublicChoiceValid(generation) && publicUpdatePanel != null;
             if (!allowed() || !await PrepareUpdateHandoffAsync(offer, allowed)) return false;
             publicHandoffConsent = generation;
-            publicManualHandoff = manual;
             return true;
         }
 
@@ -7184,8 +7202,8 @@ internal static class Program
             int consent = publicUpdateConsentGeneration;
             bool installed = DesktopInstallHandoff.IsInstalled();
             using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
-                offer => PreparePublicUpdateAsync(offer, consent, true, 0),
-                () => !installed || PublicChoiceValid(consent, true), checkOnly: !installed,
+                offer => PreparePublicUpdateAsync(offer, consent),
+                () => !installed || PublicChoiceValid(consent), checkOnly: !installed,
                 priorOperation: publicAutomaticCompletion == null ? null : publicAutomaticCompletion.Task))
             {
                 publicUpdatePanel = updates;
@@ -7198,8 +7216,7 @@ internal static class Program
         private async void CheckStartupUpdate()
         {
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-            if (!PublicUpdatesEnabled || !DesktopInstallHandoff.IsInstalled() || publicAutomaticUpdateRunning ||
-                publicUpdatePanel != null || !IsIdleForUpdate()) return;
+            if (!PublicUpdatesEnabled || publicAutomaticUpdateRunning || publicUpdatePanel != null) return;
             int attempt = ++publicAutomaticAttempt;
             publicAutomaticCompletion = new TaskCompletionSource<bool>();
             publicAutomaticUpdateRunning = true;
@@ -7207,21 +7224,17 @@ internal static class Program
             {
                 int consent = publicUpdateConsentGeneration;
                 var offer = await RefreshReleaseOfferAsync();
-                if (offer == null || attempt != publicAutomaticAttempt || !HasPublicUpdateConsent(consent) || !IsIdleForUpdate()) return;
-                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(5)))
-                {
-                    publicDownload = timeout;
-                    try { if (await UpdatePanel.Query(offer, null, timeout.Token) == null) return; }
-                    finally { publicDownload = null; }
-                }
-                if (await PreparePublicUpdateAsync(offer, consent, false, attempt)) CloseForUpdate();
+                if (offer == null || attempt != publicAutomaticAttempt || !HasPublicUpdateConsent(consent) || IsDisposed || Disposing) return;
+                tray.BalloonTipTitle = "澈知科技有新版本";
+                tray.BalloonTipText = "版本 " + offer.version + " · 点击查看更新";
+                tray.ShowBalloonTip(4000);
             }
             catch (Exception ex)
             {
                 if (!(ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException ||
                     ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException ||
                     ex is OperationCanceledException || ex is ArgumentException)) throw;
-                if (attempt == publicAutomaticAttempt && !IsDisposed && !Disposing) SetStatus("自动更新暂未完成，可从托盘重试。", ToneWarn);
+                if (attempt == publicAutomaticAttempt && !IsDisposed && !Disposing) SetStatus("暂时无法检查更新，可从托盘重试。", ToneWarn);
             }
             finally
             {
@@ -7346,7 +7359,7 @@ internal static class Program
                 {
                     if (e.CloseReason == CloseReason.UserClosing && exitRequested && IsIdleForUpdate()
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                        && PublicChoiceValid(publicHandoffConsent, publicManualHandoff)
+                        && PublicChoiceValid(publicHandoffConsent)
 #endif
                         )
                     {
@@ -8008,7 +8021,7 @@ internal static class Program
             var updatesGroup=new PageGroup(body,"软件更新");
             bool initialUpdates=!isSelfTest && PublicUpdatesEnabled;
             int settingsUpdateGeneration=publicUpdateConsentGeneration;
-            var automaticUpdates=Option(updatesGroup,"自动更新","保存后，空闲时自动检查、下载并退出安装。关闭时仍可手动检查。",initialUpdates);
+            var automaticUpdates=Option(updatesGroup,"自动检查更新","发现新版本时通知。下载与安装由你确认。",initialUpdates);
             automaticUpdates.Enabled=UpdateBuildInfo.PublicUpdatesConfigured;
 #endif
 #if CHEZHI_LICENSED
@@ -8043,7 +8056,7 @@ internal static class Program
                     initialUpdates=PublicUpdatesEnabled;
                     automaticUpdates.Checked=initialUpdates;
                     settingsUpdateGeneration=publicUpdateConsentGeneration;
-                    DialogUI.Show(this,"自动更新设置已在其他入口更改。已显示最新值，请核对后再保存。",
+                    DialogUI.Show(this,"更新检查设置已在其他入口更改。已显示最新值，请核对后再保存。",
                         "设置",MessageBoxButtons.OK,MessageBoxIcon.Information);
                     return;
                 }

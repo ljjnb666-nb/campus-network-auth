@@ -156,12 +156,22 @@ internal static class ManualChoice {
                 Require(notes.Text.Length==0,"stale notes survived failed check");
                 Check(p,"offer","最新版本 1.0.9");
                 Require(Program.DialogUI.Prompts==0 && installs==0,"check had side effects");
-                Program.DialogUI.Reply=DialogResult.No;
+                Require(!notes.Text.Contains("example.invalid") && !notes.Text.Contains("https://"),"URL in notes");
+                Require(Field<Button>(p,"download").Text=="下载更新","incorrect download action");
+                Environment.SetEnvironmentVariable("MANUAL_FIXTURE","interrupted");
                 Click(p,"download");
-                Require(!File.Exists("staged") && !Field<Button>(p,"install").Enabled,"decline staged");
-                Program.DialogUI.Reply=DialogResult.Yes;
+                Until(() => Field<Label>(p,"state").Text.Contains("自动重连"),3,"no reconnection status");
+                Require(Field<ProgressBar>(p,"transferBar").Value==500 && Field<Label>(p,"transferDetail").Text.Contains("50"),"incorrect progress");
+                Require(!Field<Button>(p,"download").Enabled && !Field<Button>(p,"install").Enabled,"concurrent stage enabled");
+                Click(p,"cancel"); Wait(p);
+                Until(() => File.Exists("stage-cancelled") && HelperIdle(),3,"helper did not receive cancel signal");
+                Require(!File.Exists("staged") && Field<Button>(p,"download").Text=="重试下载","cancel did not offer retry");
+                Environment.SetEnvironmentVariable("MANUAL_FIXTURE","invalid");
                 Click(p,"download"); Wait(p);
-                Require(File.Exists("staged") && installs==0 && Field<Button>(p,"install").Enabled,"stage");
+                Require(Field<Label>(p,"state").Text.Contains("签名校验") && !Field<Button>(p,"install").Enabled,"invalid package became installable");
+                Environment.SetEnvironmentVariable("MANUAL_FIXTURE","offer");
+                Click(p,"download"); Wait(p);
+                Require(File.Exists("staged") && installs==0 && Program.DialogUI.Prompts==0 && Field<Button>(p,"install").Enabled,"stage");
                 Program.DialogUI.Reply=DialogResult.No;
                 Click(p,"install"); Require(installs==0,"declined install");
                 Program.DialogUI.Reply=DialogResult.Yes;
@@ -171,8 +181,7 @@ internal static class ManualChoice {
             }
             using(var p=new UpdatePanel(null,checkOnly:true)) {
                 var handle=Field<RichTextBox>(p,"notes").Handle; Check(p,"offer","最新版本");
-                Click(p,"download");
-                Require(Field<RichTextBox>(p,"notes").SelectedText==UpdateBuildInfo.ManualDownloadUrl,"official address");
+                Require(!Field<Button>(p,"download").Enabled && !Field<RichTextBox>(p,"notes").Text.Contains("https://"),"portable URL or action");
                 Require(!Field<Button>(p,"install").Enabled && installs==1,"portable install");
             }
             using(var p=new UpdatePanel(null)) {
@@ -181,7 +190,7 @@ internal static class ManualChoice {
                 Require(p.IsDisposed && installs==1,"defer");
             }
             CheckTermination();
-            Console.WriteLine("PASS current, pending, latest, retry, withdrawn, notes, no notes, decline, stage, install confirmation, busy, revoke, manual URL, defer");
+            Console.WriteLine("PASS check-only modes, URL removal, real progress, reconnect, cancellation, retry, integrity failure, stage, install confirmation, busy, revoke, and defer");
             return 0;
         } catch(Exception e) { Console.Error.WriteLine(e);return 1; }
     }

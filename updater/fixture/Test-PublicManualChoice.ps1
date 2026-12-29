@@ -7,7 +7,7 @@ try {
     & $csc /nologo /out:CheZhi.Update.exe "$PSScriptRoot\PublicManualStub.cs"
     if($LASTEXITCODE){throw 'Stub compile'}
     $pin=(Get-FileHash CheZhi.Update.exe).Hash
-    "internal static class UpdateBuildInfo { internal const string Version=""1.0.8"",HelperHash=""$pin"",ManualDownloadUrl=""https://example.invalid/download/test.exe""; }" | Set-Content Stamp.cs -Encoding utf8
+    "internal static class UpdateBuildInfo { internal const string Version=""1.0.8"",HelperHash=""$pin""; }" | Set-Content Stamp.cs -Encoding utf8
     & $csc /nologo /platform:x64 /out:Choice.exe '/define:CHEZHI_LICENSED,CHEZHI_PUBLIC_FIRST_INSTALL,CHEZHI_DESKTOP_HANDOFF,CHEZHI_UPDATE_FIXTURE' /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll Stamp.cs "$PSScriptRoot\..\desktop\UpdatePanel.cs" "$PSScriptRoot\PublicManualChoiceFixture.cs"
     if($LASTEXITCODE){throw 'Fixture compile'}
     & .\Choice.exe
