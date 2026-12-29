@@ -51,7 +51,9 @@ internal static class UpdateSurfaceFixture
         Application.SetCompatibleTextRenderingDefault(false);
         try {
             string evidence = args.Length == 0 ? null : args[0];
+            string baseline = args.Length < 2 ? null : Path.GetFullPath(args[1]);
             Directory.SetCurrentDirectory(AppDomain.CurrentDomain.BaseDirectory);
+            if (baseline != null) CheckPinnedRollback(baseline);
             using (var main = new Program.MainWindow(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fixture-user"), true)) {
                 bool preparedAtShow = false;
                 main.VisibleChanged += delegate {
@@ -120,5 +122,35 @@ internal static class UpdateSurfaceFixture
     {
         report("正在核验已安装的版本和文件");
         Thread.Sleep(500);
+    }
+
+    private static void CheckPinnedRollback(string baseline)
+    {
+        string scratch = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rollback-fixture");
+        string root = Path.Combine(scratch, ManualInstaller.Product);
+        string current = Directory.CreateDirectory(Path.Combine(root, "current")).FullName;
+        string journal = Directory.CreateDirectory(Path.Combine(scratch, "journal")).FullName;
+        string desktop = Directory.CreateDirectory(Path.Combine(scratch, "desktop")).FullName;
+        string start = Directory.CreateDirectory(Path.Combine(scratch, "start")).FullName;
+        var previous = Version.Parse("1.0.3");
+        const string helper = "CheZhi.Update.exe";
+        foreach (string name in new[] { "CheZhi-LicensedCandidate.exe", "CheZhi-LicensedCandidate.exe.config",
+            "chezhi_license_sdk.dll", helper, "Velopack.dll", "Newtonsoft.Json.dll" })
+            File.Copy(Path.Combine(baseline, name), Path.Combine(current, name));
+        File.WriteAllText(Path.Combine(root, "Update.exe"), "fixture engine");
+        File.WriteAllText(Path.Combine(current, "sq.version"), "<package xmlns=\"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd\">" +
+            "<metadata><id>" + ManualInstaller.Product + "</id><version>" + previous + "</version>" +
+            "<mainExe>CheZhi-LicensedCandidate.exe</mainExe><os>win</os><machineArchitecture>x64</machineArchitecture></metadata></package>");
+        ManualInstaller.CaptureUpgradeShell(journal, root, "", previous, Version.Parse(ManualInstallerBuild.Version), null, desktop, start);
+        var verify = typeof(ManualInstaller).GetMethod("VerifyShellEvidence", BindingFlags.Static | BindingFlags.NonPublic);
+        verify.Invoke(null, new object[] { journal, root, "", previous, true });
+        File.AppendAllText(Path.Combine(current, helper), "tamper");
+        try {
+            verify.Invoke(null, new object[] { journal, root, "", previous, false });
+            throw new InvalidOperationException("tampered 1.0.3 rollback files passed verification");
+        } catch (TargetInvocationException ex) {
+            if (!(ex.InnerException is IOException)) throw;
+        }
+        Console.WriteLine("PASS exact public 1.0.3 rollback file proof and tamper refusal");
     }
 }

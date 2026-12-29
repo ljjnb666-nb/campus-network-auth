@@ -5,9 +5,11 @@ param(
     [string]$VelopackAssemblyPath,
     [string]$NewtonsoftAssemblyPath,
     [switch]$HostedSourceCoreProbe,
-    [string]$UpdateSurfaceEvidence
+    [string]$UpdateSurfaceEvidence,
+    [string]$ManualRollbackBaseline
 )
 $ErrorActionPreference='Stop'
+if ($ManualRollbackBaseline -and !$UpdateSurfaceEvidence) { throw 'Manual rollback baseline requires the isolated update surface fixture.' }
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('chezhi-license-compile-'+[Guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $temp)
@@ -190,9 +192,11 @@ internal static class CandidateTrust {
             "/out:$surface" "/win32manifest:$(Join-Path $root 'app.manifest')" /r:System.Xml.dll $refs $sources $trust `
             $updateSource $handoffFixture $manualSources $publicTrust (Join-Path $updateFixture 'UpdateSurfaceFixture.cs')
         if ($LASTEXITCODE) { throw 'Update and installer surface compile failed.' }
+        $surfaceArguments = @($evidence)
+        if ($ManualRollbackBaseline) { $surfaceArguments += (Resolve-Path -LiteralPath $ManualRollbackBaseline).ProviderPath }
         Push-Location -LiteralPath $temp
         try {
-            & $surface $evidence
+            & $surface @surfaceArguments
             if ($LASTEXITCODE) { throw 'Update and installer surface fixture failed.' }
         } finally { Pop-Location }
     }
