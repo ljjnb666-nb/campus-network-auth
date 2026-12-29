@@ -1,0 +1,40 @@
+# Explicit compiler inputs. Each build supplies its own pinned Program.cs.
+@{
+    Shared = @(
+        'CredentialStore.cs',
+        'ConnectionStates.cs',
+        'ServiceIdentity.cs',
+        'ServiceJournal.cs',
+        'desktop/CoreProcess.cs',
+        'desktop/ServiceOperations.cs',
+        'desktop/CoreSelfTests.cs',
+        'desktop/DialogUI.cs',
+        'desktop/MainWindow.cs',
+        'desktop/TrafficCounters.cs',
+        'desktop/Metrics.cs',
+        'desktop/Layout.cs',
+        'desktop/WindowSelfTests.cs',
+        'desktop/Credentials.cs',
+        'desktop/Controls.cs',
+        'desktop/Authorization.cs',
+        'desktop/Connection.cs',
+        'desktop/NetworkEvents.cs',
+        'desktop/CoreEvents.cs',
+        'desktop/Updates.cs',
+        'desktop/Closing.cs',
+        'desktop/ServiceRecovery.cs',
+        'desktop/Settings.cs'
+    )
+    Licensed = @(
+        'licensing/AuthorizationState.cs',
+        'licensing/WindowsDeviceKey.cs',
+        'licensing/DeviceEnrollment.cs',
+        'licensing/NativeLicenseClient.cs',
+        'licensing/LicenseCoordinator.cs',
+        'licensing/DesktopLicenseGate.cs',
+        'licensing/LicenseCardStore.cs',
+        'licensing/LicenseRenewalSchedule.cs',
+        'licensing/LicenseCardInput.cs',
+        'licensing/OfflineLicenseStore.cs'
+    )
+}

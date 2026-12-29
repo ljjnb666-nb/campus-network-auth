@@ -52,7 +52,13 @@ internal static class CandidateTrust {
 '@ | Set-Content -LiteralPath $trust -Encoding UTF8
     $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.ServiceProcess.dll','/r:System.Management.dll','/r:System.Security.dll')
-    $sources=@('Program.cs','CredentialStore.cs','ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs','licensing/AuthorizationState.cs','licensing/WindowsDeviceKey.cs','licensing/DeviceEnrollment.cs','licensing/NativeLicenseClient.cs','licensing/LicenseCoordinator.cs','licensing/DesktopLicenseGate.cs','licensing/LicenseCardStore.cs','licensing/LicenseRenewalSchedule.cs','licensing/LicenseCardInput.cs','licensing/OfflineLicenseStore.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    $inputsManifest=Import-PowerShellDataFile (Join-Path $root 'desktop/Sources.psd1')
+    $sources=(@('Program.cs') + $inputsManifest.Shared + $inputsManifest.Licensed) | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    $trafficProbe=Join-Path $temp 'traffic.exe'
+    & $csc /nologo /target:exe "/out:$trafficProbe" (Join-Path $root 'desktop/TrafficCounters.cs') (Join-Path $PSScriptRoot 'TrafficCountersSmoke.cs')
+    if ($LASTEXITCODE) { throw 'Traffic policy test compile failed' }
+    & $trafficProbe
+    if ($LASTEXITCODE) { throw 'Traffic policy regression' }
     $exe=Join-Path $temp 'compile-only.exe'
     & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED "/out:$exe" $refs $sources $trust
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'Licensed candidate source compile failed' }
@@ -124,6 +130,13 @@ internal static class CandidateTrust {
     $fixture=Join-Path $temp 'negative-ui-fixture.exe'
     $handoffFixture=@('updater/desktop/DesktopUpdateLease.cs','updater/desktop/DesktopInstallHandoff.cs') |
         ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    $publicCompileTrust = Join-Path $temp 'PublicCompileTrust.cs'
+    'internal static class UpdateBuildInfo { internal const string Version = "1.2.0"; internal static readonly string HelperHash = new string(''0'',64); internal static readonly bool PublicUpdatesConfigured = true; }' |
+        Set-Content -LiteralPath $publicCompileTrust -Encoding UTF8
+    $publicCompile = Join-Path $temp 'public-compile-only.exe'
+    & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL "/out:$publicCompile" $refs $sources $trust $updateSource $publicCompileTrust $handoffFixture
+    if ($LASTEXITCODE) { throw 'Public desktop compile failed' }
+    Write-Host 'PASS public desktop update UI compile (synthetic trust)'
     $fixtureSources = $sources
     $fixtureDefines = 'CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF'
     $fixtureResources = @()

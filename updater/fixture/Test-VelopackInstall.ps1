@@ -297,7 +297,10 @@ try {
                 'CHEZHI_UPDATE_NATIVE_PROBE', 'NATIVE_CORE_UPGRADE_FIXTURE')
             $args += @('/main:VelopackFixture', '/r:System.ServiceProcess.dll', '/r:System.Management.dll',
                 "/resource:$NativeCore,Chezhi.AuthCore", $generatedProgram, $stamp)
-            $args += @('ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs',
+            $shared=(Import-PowerShellDataFile (Join-Path $repo 'desktop/Sources.psd1')).Shared
+            # CredentialStore is already part of the upgrade probe.
+            $args += ($shared | Where-Object { $_ -ne 'CredentialStore.cs' } | ForEach-Object { Join-Path $repo $_ })
+            $args += @(
                 'updater/desktop/UpdatePanel.cs','updater/desktop/DesktopInstallHandoff.cs') |
                 ForEach-Object { Join-Path $repo $_ }
         }

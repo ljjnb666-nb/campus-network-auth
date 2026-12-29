@@ -4,7 +4,7 @@
 
 ```
 ┌──────────────────────────── 澈知科技.exe（桌面程序，C#/WinForms） ───────────────────────────┐
-│  Program.cs          UI + 应用编排（单实例/托盘/窗体/流程编排/自测入口）                        │
+│  Program.cs          启动、单实例、构建标记、入口分派及核心哈希锚点                        │
 │  ConnectionStates.cs 领域状态机（网络/认证/核心/服务四类状态 + 迁移校验 + 展示映射）            │
 │  CredentialStore.cs  DPAPI 凭据存储（ACL/原子替换/拒重解析点/损坏拒绝覆盖）                     │
 │  ServiceIdentity.cs  服务身份校验（WinVerifyTrust + 厂商核对）                                 │
@@ -26,12 +26,33 @@
 3. **有界自动恢复**：GUI 层 2 次退避重试 + 核心层内置心跳/退避，两层不叠加风暴（GUI 重试仅限"曾见过网络的崩溃"，疑似凭据错误不重试）。
 4. **最小权限**：普通认证零提权；服务切换走 UAC 子进程，二次校验（签名/进程/热点状态）后操作。
 
-## 模块边界与演进计划（A16 后续）
+## 桌面模块与构建清单
 
-当前已按职责拆出 4 个可独立测试的模块（ConnectionStates/CredentialStore/ServiceIdentity/ServiceJournal，均为无 UI 依赖的纯逻辑）。Program.cs 仍含 UI、应用编排与自测代码（规模以当前源码为准），完整拆分建议按下列顺序渐进执行（每步跑全量自测）：
+`desktop/Sources.psd1` 显式列出 Shared 和 Licensed 两组源码。新增文件时按用途登记。各构建入口单独传入原始或合成的 `Program.cs`，保留核心哈希校验。限定于特定构建的安装交接、更新和测试文件由对应脚本显式加入。
 
-1. `Tests.cs`（partial class 搬移自测套件）→ 2. `src/Application`（连接编排/自动恢复）→ 3. `src/Windows`（服务/网络查询适配）→ 4. `src/Desktop`（窗体与控件）。
-抽象建议（防过度设计，仅在出现第二实现时才引入接口）：`ICredentialStore` / `IAuthCoreProcess` / `IOfficialServiceManager` / `INetworkStateProvider`。
+| 修改内容 | 从哪里开始 |
+|---|---|
+| 主窗体与托盘 | desktop/MainWindow.cs、Layout.cs、Controls.cs、DialogUI.cs、Settings.cs |
+| 连接和退出 | desktop/Connection.cs、NetworkEvents.cs、Closing.cs |
+| 核心进程和事件 | desktop/CoreProcess.cs、CoreEvents.cs |
+| 服务和恢复 | desktop/ServiceOperations.cs、ServiceRecovery.cs |
+| 账号与授权 | desktop/Credentials.cs、Authorization.cs、licensing/ |
+| 采样和流量 | desktop/Metrics.cs、TrafficCounters.cs |
+| 更新 | desktop/Updates.cs、updater/desktop/UpdatePanel.cs、updater/ |
+| 自测 | desktop/CoreSelfTests.cs、WindowSelfTests.cs 及各模块的局部测试 |
+
+桌面编排代码沿用 Program 和 MainWindow 的 partial 类，仍共享实例状态。改动异步处理时须核对退出、代次变化、授权复核及服务恢复。TrafficCounters 独立于 WinForms、网卡和注册表，由调用方传入日期和计数。跨日区间只计入持续中的会话，无法确定归属的字节不计入当天。
+
+### 1.0.4 基线后的本地回归与手测
+
+基线为 `3cfd6b0`。本地基础版、候选版、合成信任的公开版及在线夹具编译通过。离线调度、流量边界、候选隔离测试、手动更新选择夹具及更新器 Go 测试通过。未执行真实授权、安装升级、生产联网、签名和发布。
+
+手测使用由本次源码生成并经过批准的候选包。桌面原版未替换。
+
+1. 打开、最小化到托盘、恢复窗口，检查授权页、设置页和流量显示。跨日后确认今日计数清零，持续会话的累计值保留。
+2. 在授权测试环境验证临时占用后的复核。已激活上下文按 15、30、60 秒退避，受定时器和网络变化影响。持续占用后提示手动重试。拒绝和损坏记录不得借此获得授权。
+3. 在配置了获准测试源的版本中检查关于页的自动检查结果。中断下载后确认没有新进展时最多重试八次，恢复后手动续传。取消时检查助手退出前不能并发启动。
+4. 核对退出及恢复流程。安装升级、保留账号与设备身份、失败回退另按发布清单验收。
 
 ## A25 预留（多设备网络管理，仅接口设计）
 
