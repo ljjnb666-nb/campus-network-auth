@@ -54,9 +54,12 @@ func readLimited(reader io.Reader, max int64) ([]byte, error) {
 	return data, err
 }
 
-func get(client *http.Client, path string, max int64) ([]byte, error) {
-	res, err := distributionResponse(client, distributionOrigin()+path, 0)
+func get(ctx context.Context, client *http.Client, path string, max int64) ([]byte, error) {
+	res, err := requestDistribution(ctx, client, distributionOrigin()+path, 0, "")
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, distributionError(err)
 	}
 	defer res.Body.Close()
@@ -64,10 +67,13 @@ func get(client *http.Client, path string, max int64) ([]byte, error) {
 		if temporaryHTTP(res.StatusCode) {
 			return nil, errDistributionInterrupted
 		}
-		return nil, errors.New("unexpected distribution response")
+		return nil, fmt.Errorf("%w: unexpected catalog HTTP %d", errPackageResponse, res.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, max+1))
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, errDistributionInterrupted
 	}
 	if int64(len(body)) > max {
@@ -132,6 +138,7 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 }
 
 var errPackageIntegrity = errors.New("package failed verification")
+var errCatalogVerification = errors.New("catalog failed verification")
 
 func stageWithProgress(ctx context.Context, client *http.Client, root string, release updatefeed.Release, report func(transferEvent)) error {
 	verifyProgress := func() {
@@ -249,13 +256,17 @@ func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string,
 }
 
 func fetchCatalogForScope(client *http.Client, keys []ed25519.PublicKey, scope, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now func() time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
+	return fetchCatalogWithContext(context.Background(), client, keys, scope, channel, checkpoint, floor, now)
+}
+
+func fetchCatalogWithContext(ctx context.Context, client *http.Client, keys []ed25519.PublicKey, scope, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now func() time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
 	path := "/" + channel + "/catalog-envelope.json"
 	if scope == updatefeed.SelfSignedSchema {
 		path = "/self-signed" + path
 	} else if scope != updatefeed.Schema {
 		return updatefeed.Catalog{}, checkpoint, errors.New("invalid updater build scope")
 	}
-	body, err := get(client, path, 48*1024)
+	body, err := get(ctx, client, path, 48*1024)
 	if err != nil {
 		return updatefeed.Catalog{}, checkpoint, err
 	}
@@ -264,14 +275,14 @@ func fetchCatalogForScope(client *http.Client, keys []ed25519.PublicKey, scope, 
 		Signature []byte `json:"signature"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return updatefeed.Catalog{}, checkpoint, errors.New("invalid catalog envelope")
+		return updatefeed.Catalog{}, checkpoint, fmt.Errorf("%w: invalid catalog envelope", errCatalogVerification)
 	}
 	catalog, next, err := updatefeed.AcceptForSchema(envelope.Catalog, envelope.Signature, keys, scope, channel, checkpoint, now())
 	if err != nil {
-		return updatefeed.Catalog{}, checkpoint, err
+		return updatefeed.Catalog{}, checkpoint, errors.Join(errCatalogVerification, err)
 	}
 	if catalog.Sequence < floor {
-		return updatefeed.Catalog{}, checkpoint, errors.New("catalog below trusted sequence floor")
+		return updatefeed.Catalog{}, checkpoint, fmt.Errorf("%w: catalog below trusted sequence floor", errCatalogVerification)
 	}
 	return catalog, next, nil
 }
@@ -479,13 +490,13 @@ func run(operation, approved string, desktopPID uint32) error {
 		timeout = 10 * time.Second
 	}
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	refresh, err := catalogSessionForScope(root, client, keys, channel, floor, scope, publishers, packages)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	refresh, err := catalogSessionWithContext(ctx, root, client, keys, channel, floor, scope, publishers, packages)
 	if err != nil {
 		return err
 	}
 	install := func(release updatefeed.Release) error { return installStaged(root, release, refresh, desktopPID) }
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	var report func(transferEvent)
 	if operation == "stage" {
 		// The desktop sends one byte on cancel. EOF alone also occurs in CLI use.
@@ -657,6 +668,8 @@ func main() {
 			switch {
 			case errors.Is(err, errPackageIntegrity), errors.Is(err, errUntrustedPublisher):
 				code = "stage-integrity"
+			case errors.Is(err, errCatalogVerification):
+				code = "stage-catalog"
 			case errors.Is(err, errPackageResponse):
 				code = "stage-response"
 			case errors.Is(err, wintransaction.ErrInsufficientSpace), errors.Is(err, syscall.Errno(112)), errors.Is(err, syscall.Errno(39)):

@@ -74,10 +74,6 @@ func mirrorOrigin(host string) (string, error) {
 	return "https://" + host, nil
 }
 
-func distributionResponse(client *http.Client, target string, offset int64) (*http.Response, error) {
-	return requestDistribution(context.Background(), client, target, offset, "")
-}
-
 func requestDistribution(ctx context.Context, client *http.Client, target string, offset int64, etag string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -185,14 +181,20 @@ func resetPartial(partial *os.File) error {
 }
 
 func temporaryHTTP(status int) bool {
-	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
-		status == http.StatusTooEarly || status >= 500 && status <= 599
+	switch status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusTooEarly,
+		http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
 }
 
 func distributionError(err error) error {
 	var certificate *tls.CertificateVerificationError
 	var tlsHeader tls.RecordHeaderError
-	if errors.As(err, &certificate) || errors.As(err, &tlsHeader) {
+	var alert tls.AlertError
+	if errors.As(err, &certificate) || errors.As(err, &tlsHeader) || errors.As(err, &alert) || errors.Is(err, http.ErrSchemeMismatch) {
 		return fmt.Errorf("%w: transport identity check failed", errPackageResponse)
 	}
 	return errDistributionInterrupted
@@ -228,6 +230,9 @@ func downloadAttempt(ctx context.Context, client *http.Client, partial *os.File,
 	defer res.Body.Close()
 	if temporaryHTTP(res.StatusCode) {
 		return fmt.Errorf("%w: HTTP %d", errDistributionInterrupted, res.StatusCode)
+	}
+	if len(res.Header.Values("Content-Range")) > 1 || len(res.Header.Values("ETag")) > 1 {
+		return fmt.Errorf("%w: duplicate representation metadata", errPackageResponse)
 	}
 	if encoding := res.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
 		return fmt.Errorf("%w: unexpected content encoding", errPackageResponse)
