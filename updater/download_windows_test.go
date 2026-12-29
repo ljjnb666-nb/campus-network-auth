@@ -344,3 +344,18 @@ func testSignedPackageMirror(t *testing.T, setup []byte, release updatefeed.Rele
 	}
 	t.Log("FIXTURE_SIGNED_PACKAGE_MIRROR_RESUME_AND_PRIMARY_WITHDRAWAL_PASS")
 }
+
+func TestTransferBudgetRequiresNewProgress(t *testing.T) {
+	b := transferBudget{high: 100}
+	for i := 0; i < 8; i++ {
+		if !b.retry(100) {
+			t.Fatal("retry denied too early")
+		}
+	}
+	if b.retry(0) || b.retry(100) {
+		t.Fatal("restart reset the budget")
+	}
+	if !b.retry(101) {
+		t.Fatal("new progress did not renew budget")
+	}
+}

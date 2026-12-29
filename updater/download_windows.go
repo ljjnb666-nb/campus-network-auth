@@ -132,6 +132,11 @@ func downloadWithRetry(ctx context.Context, client *http.Client, partial *os.Fil
 		}
 		record = resumeRecord{}
 	}
+	initial, statErr := partial.Stat()
+	if statErr != nil {
+		return statErr
+	}
+	budget := transferBudget{high: initial.Size()}
 	for delay := time.Second; ; delay = nextTransferDelay(delay) {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -144,15 +149,18 @@ func downloadWithRetry(ctx context.Context, client *http.Client, partial *os.Fil
 		if !errors.Is(err, errDistributionInterrupted) {
 			return err
 		}
+		info, statErr := partial.Stat()
+		if statErr != nil {
+			return statErr
+		}
+		if !budget.retry(info.Size()) {
+			return err
+		}
 		if mirror != "" && target == distributionOrigin()+path {
 			target = mirror + path
 			continue
 		}
 		target = distributionOrigin() + path
-		info, err := partial.Stat()
-		if err != nil {
-			return err
-		}
 		if err := waitTransferRetry(ctx, delay, info.Size(), release.Bytes, report); err != nil {
 			return err
 		}
@@ -175,6 +183,21 @@ func validResumeSource(value string) bool {
 }
 
 func resumeSourceID(target string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(target))) }
+
+// Limit consecutive interrupted attempts, including source switches. Only
+// new bytes beyond the high-water mark renew the budget.
+type transferBudget struct {
+	high     int64
+	failures int
+}
+
+func (b *transferBudget) retry(size int64) bool {
+	if size > b.high {
+		b.high, b.failures = size, 0
+	}
+	b.failures++
+	return b.failures <= 8
+}
 
 func nextTransferDelay(delay time.Duration) time.Duration {
 	return min(delay*2, 30*time.Second)

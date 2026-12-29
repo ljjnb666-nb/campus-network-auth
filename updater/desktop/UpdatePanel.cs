@@ -118,6 +118,7 @@ internal sealed class UpdatePanel : Form
     private sealed class TransferFailedException : IOException
     {
         internal TransferFailedException(string result) : base(result == "stage-integrity" ? "安装包未通过完整性或签名校验，无法安装。" :
+            result == "stage-paused" ? "多次重连仍无进展，下载已暂停。网络恢复后可重试续传。" :
             result == "stage-catalog" ? "更新发布信息未通过验证。请重新检查更新。" :
             result == "stage-response" ? "更新服务返回的文件响应无效，请重试。" :
             result == "stage-space" ? "更新缓存所在磁盘空间不足，请释放空间后重试。" :
@@ -555,6 +556,18 @@ internal sealed class UpdatePanel : Form
         } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
     }
 
+    // Called only on the worker. Keep the image lease and single-helper
+    // gate until actual exit even if the OS refuses termination.
+    private static void StopAndWait(Process process)
+    {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            TerminateHelper(process);
+            if (process.WaitForExit(1000 << attempt)) return;
+        }
+        // A persistent failure must not cause busy polling or a second helper.
+        while (!process.WaitForExit(30000)) { }
+    }
+
     private static async Task<Offer> QueryCore(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation,
         Action<CheckResult> onCheckResult)
     {
@@ -611,7 +624,8 @@ internal sealed class UpdatePanel : Form
                                 }
                                 if (stageCancellation != null && stageCancellation.Elapsed < TimeSpan.FromSeconds(2)) continue;
                                 terminationRequested = true;
-                                TerminateHelper(process);
+                                StopAndWait(process);
+                                break;
                             }
                         }
                         exitConfirmed = true;
@@ -646,9 +660,8 @@ internal sealed class UpdatePanel : Form
                         return offer;
                     } finally {
                         if (!exitConfirmed) {
-                            if (!terminationRequested) TerminateHelper(process);
-                            // A failed termination is not evidence that the child exited.
-                            while (!process.WaitForExit(100)) { }
+                            if (!terminationRequested) StopAndWait(process);
+                            else if (!process.HasExited) process.WaitForExit();
                             exitConfirmed = true;
                         }
                     }

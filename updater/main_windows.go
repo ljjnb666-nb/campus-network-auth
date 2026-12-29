@@ -333,12 +333,13 @@ func stageSelectedWithProgress(ctx context.Context, client *http.Client, root st
 }
 
 func refreshForTransfer(ctx context.Context, refresh func() (updatefeed.Catalog, error), downloaded int64, report func(transferEvent)) (updatefeed.Catalog, error) {
+	var budget transferBudget
 	for delay := time.Second; ; delay = nextTransferDelay(delay) {
 		if err := ctx.Err(); err != nil {
 			return updatefeed.Catalog{}, err
 		}
 		catalog, err := refresh()
-		if !errors.Is(err, errDistributionInterrupted) {
+		if !errors.Is(err, errDistributionInterrupted) || !budget.retry(downloaded) {
 			return catalog, err
 		}
 		if err := waitTransferRetry(ctx, delay, downloaded, downloaded, report); err != nil {
@@ -692,6 +693,8 @@ func main() {
 		if os.Args[1] == "stage" || os.Args[1] == "stage-desktop" {
 			code := "stage-failed"
 			switch {
+			case errors.Is(err, errDistributionInterrupted):
+				code = "stage-paused"
 			case errors.Is(err, errPackageIntegrity), errors.Is(err, errUntrustedPublisher):
 				code = "stage-integrity"
 			case errors.Is(err, errCatalogVerification):
