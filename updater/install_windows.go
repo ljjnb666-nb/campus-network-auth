@@ -22,6 +22,7 @@ import (
 	"chezhi.local/windowsupdater/updatefeed"
 	"chezhi.local/windowsupdater/velopackbundle"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 // Installation is enabled only in a build explicitly stamped for the
@@ -36,6 +37,51 @@ const (
 	journalPrefix        = "transaction-"
 )
 
+func installedDesktopRoot(local string) (string, error) {
+	root := filepath.Join(local, desktopProduct())
+	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\`+desktopProduct(), registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return root, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer key.Close()
+	registered, kind, err := key.GetStringValue("InstallLocation")
+	if errors.Is(err, registry.ErrNotExist) || err == nil && strings.TrimSpace(registered) == "" {
+		return root, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return validateRegisteredDesktopRoot(local, registered, kind)
+}
+
+func validateRegisteredDesktopRoot(local, registered string, kind uint32) (string, error) {
+	root := filepath.Join(local, desktopProduct())
+	candidate := filepath.Clean(registered)
+	volume := filepath.VolumeName(candidate)
+	if kind != registry.SZ || len(volume) != 2 || !filepath.IsAbs(candidate) || strings.ContainsAny(candidate[2:], ":\r\n\x00\"") ||
+		!strings.EqualFold(filepath.Base(candidate), desktopProduct()) {
+		return "", errors.New("invalid registered desktop installation path")
+	}
+	if strings.EqualFold(root, candidate) {
+		return root, nil
+	}
+	transactionPrefix := strings.ToLower(filepath.Join(local, transactionRootName()) + string(filepath.Separator))
+	if strings.HasPrefix(strings.ToLower(candidate), transactionPrefix) {
+		return "", errors.New("installation overlaps private transaction data")
+	}
+	drive, err := windows.UTF16PtrFromString(volume + `\`)
+	if err != nil || windows.GetDriveType(drive) != windows.DRIVE_FIXED {
+		return "", errors.New("installation is outside a fixed local disk")
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		return "", errors.New("ambiguous default and custom desktop installation paths")
+	}
+	return candidate, nil
+}
+
 type desktopTransaction struct {
 	root, state, payload string
 	old, candidate       velopackbundle.Identity
@@ -44,6 +90,14 @@ type desktopTransaction struct {
 	receipt              *startup.Receipt
 	authorize            func() error
 	workerPin            string
+	progress             func(string)
+	openProgress         func() (func(string), func())
+}
+
+func (t *desktopTransaction) report(phase string) {
+	if t.progress != nil {
+		t.progress(phase)
+	}
 }
 
 func (t *desktopTransaction) lock() error {
@@ -74,6 +128,7 @@ func (t *desktopTransaction) unlock() {
 }
 
 func (t *desktopTransaction) Preflight() error {
+	t.report("正在检查安装条件并保留原版本")
 	if err := t.checkCapacity(t.payload); err != nil {
 		return err
 	}
@@ -95,14 +150,17 @@ func (t *desktopTransaction) checkCapacity(candidatePath string) error {
 }
 
 func (t *desktopTransaction) Apply() error {
+	t.report("正在安装新版本文件")
 	return t.installation.Apply(t.payload, t.old, t.candidate, nil)
 }
 
 func (t *desktopTransaction) VerifyNew() error {
+	t.report("正在核验已安装的文件")
 	if err := t.installation.VerifyApplied(t.payload, t.candidate); err != nil {
 		return err
 	}
 	var err error
+	t.report("正在启动并检查新版本")
 	t.receipt, err = t.startVerified(t.candidate.Version, func() (*os.File, error) {
 		return t.installation.OpenVerifiedProgram(t.payload, t.candidate)
 	})
@@ -126,6 +184,7 @@ func (t *desktopTransaction) startVerified(version string, open func() (*os.File
 }
 
 func (t *desktopTransaction) Restore() error {
+	t.report("安装遇到问题，正在恢复原版本")
 	if err := t.lock(); err != nil {
 		return err
 	}
@@ -199,7 +258,11 @@ func awaitDesktopExit(pid uint32, input *os.File, output *os.File) error {
 	if err != nil {
 		return err
 	}
-	root, state := filepath.Join(local, desktopProduct()), filepath.Join(local, transactionRootName())
+	root, err := installedDesktopRoot(local)
+	if err != nil {
+		return err
+	}
+	state := filepath.Join(local, transactionRootName())
 	if err := checkDetachedWorker(state, root); err != nil {
 		return err
 	}
@@ -324,7 +387,11 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 		return err
 	}
 	defer closeLocal()
-	state, root := filepath.Join(local, transactionRootName()), filepath.Join(local, desktopProduct())
+	state := filepath.Join(local, transactionRootName())
+	root, err := installedDesktopRoot(local)
+	if err != nil {
+		return err
+	}
 	if err := wintransaction.EnsurePrivateDirectory(state); err != nil {
 		return err
 	}
@@ -350,6 +417,7 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 		return err
 	}
 	tx.workerPin = hex.EncodeToString(image)
+	tx.openProgress = func() (func(string), func()) { return showWorkerProgress(release.Version) }
 
 	return tx.applyApprovedOffer(cache, release, refresh, func() error {
 		return awaitDesktopExit(desktopPID, os.Stdin, os.Stdout)
@@ -365,6 +433,12 @@ func (t *desktopTransaction) applyApprovedOffer(cache string, release updatefeed
 		if err := handoff(); err != nil {
 			return err
 		}
+		if t.openProgress != nil {
+			var closeProgress func()
+			t.progress, closeProgress = t.openProgress()
+			defer closeProgress()
+		}
+		t.report("正在等待安装权限")
 		if err := t.lock(); err != nil {
 			return err
 		}
@@ -392,6 +466,9 @@ func (t *desktopTransaction) install(payload string) error {
 		if err := saveRecoveryPlan(journal, t.old.Version, t.workerPin); err != nil {
 			return err
 		}
+		if err := saveCheckpoint(filepath.Join(journal, recoveryDestination), t.root); err != nil {
+			return err
+		}
 	}
 	defer func() {
 		if t.receipt != nil {
@@ -416,5 +493,6 @@ func (t *desktopTransaction) install(payload string) error {
 	if err := t.receipt.Commit(); err != nil {
 		return fmt.Errorf("release committed but desktop restart was not confirmed: %w", err)
 	}
+	t.report("安装完成")
 	return nil
 }

@@ -20,6 +20,7 @@ import (
 )
 
 const recoveryPlan = "recovery.txt"
+const recoveryDestination = "installation-root.json"
 
 func validRecoveryPlan(version, pin string) bool {
 	_, versionErr := updatefeed.IsNewer(version, version)
@@ -97,7 +98,16 @@ func recoverInstalled(desktopPID uint32) error {
 	if err != nil {
 		return err
 	}
-	state, root := filepath.Join(local, transactionRootName()), filepath.Join(local, desktopProduct())
+	state := filepath.Join(local, transactionRootName())
+	root, err := installedDesktopRoot(local)
+	if err != nil {
+		return err
+	}
+	closeRoot, err := wintransaction.LeaseDirectories(root)
+	if err != nil {
+		return err
+	}
+	defer closeRoot()
 	closeState, err := wintransaction.LeaseDirectories(state)
 	if err != nil {
 		return err
@@ -133,6 +143,17 @@ func recoverInstalled(desktopPID uint32) error {
 		return err
 	}
 	defer closeJournal()
+	var recordedRoot string
+	found, err := loadCheckpoint(filepath.Join(journal, recoveryDestination), &recordedRoot)
+	if err != nil {
+		return err
+	}
+	if !found {
+		recordedRoot = filepath.Join(local, desktopProduct())
+	}
+	if !strings.EqualFold(recordedRoot, root) {
+		return errors.New("installation path differs from the pending update transaction")
+	}
 	version, expected, err := readRecoveryPlan(journal)
 	if err != nil {
 		return err

@@ -18,20 +18,37 @@ internal sealed class DesktopInstallHandoff : IDisposable
     internal static bool IsInstalled()
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return !String.IsNullOrEmpty(local) && String.Equals(
-            AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar),
+        if (String.IsNullOrEmpty(local)) return false;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-            Path.Combine(local, "CheZhiCampusPublic", "current"), StringComparison.OrdinalIgnoreCase);
+        const string product = "CheZhiCampusPublic";
 #else
-            Path.Combine(local, "CheZhiCampus", "current"), StringComparison.OrdinalIgnoreCase);
+        const string product = "CheZhiCampus";
 #endif
+        string home = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+        string defaultRoot = Path.Combine(local, product);
+        try {
+            using (var entry = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + product)) {
+                string root = entry == null ? null : entry.GetValue("InstallLocation", null,
+                    Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                if (String.IsNullOrWhiteSpace(root)) root = defaultRoot;
+                if (!Regex.IsMatch(root, @"\A[A-Za-z]:[\\/]") || root.IndexOf(':', 2) >= 0) return false;
+                root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+                if (root.StartsWith(Path.Combine(local, DesktopUpdateLease.RootName) + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase) || new DriveInfo(Path.GetPathRoot(root)).DriveType != DriveType.Fixed) return false;
+                if (!String.Equals(root, defaultRoot, StringComparison.OrdinalIgnoreCase) && Directory.Exists(defaultRoot)) return false;
+                return String.Equals(Path.GetFileName(root), product, StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(home, Path.Combine(root, "current"), StringComparison.OrdinalIgnoreCase);
+            }
+        } catch (IOException) { return false; } catch (ArgumentException) { return false; }
+        catch (UnauthorizedAccessException) { return false; } catch (System.Security.SecurityException) { return false; }
     }
 
     internal static async Task<DesktopInstallHandoff> PrepareAsync(string offer)
     {
         if (!IsInstalled())
             throw new IOException("Installation requires an approved installed product offer.");
-        return await PrepareInWorkerDirectoryAsync(offer, DesktopUpdateLease.PrepareWorkerDirectory()).ConfigureAwait(false);
+        string directory = await Task.Run(() => DesktopUpdateLease.PrepareWorkerDirectory()).ConfigureAwait(false);
+        return await PrepareInWorkerDirectoryAsync(offer, directory).ConfigureAwait(false);
     }
 
     internal static async Task<DesktopInstallHandoff> PrepareInWorkerDirectoryAsync(string offer, string directory)

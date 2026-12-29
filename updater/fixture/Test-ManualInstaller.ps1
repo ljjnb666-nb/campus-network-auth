@@ -1,7 +1,8 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Packaging')]
 param(
-    [Parameter(Mandatory)][string]$PackagedBaseline,
-    [Parameter(Mandatory)][string]$CandidateDirectory,
+    [Parameter(Mandatory, ParameterSetName='Packaging')][string]$PackagedBaseline,
+    [Parameter(Mandatory, ParameterSetName='Packaging')][string]$CandidateDirectory,
+    [Parameter(Mandatory, ParameterSetName='Transaction')][switch]$TransactionOnly,
     [string]$AlternateDriveParent
 )
 $ErrorActionPreference = 'Stop'
@@ -35,8 +36,8 @@ internal static class ManualInstallerSmoke {
     private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
         uint disposition, uint flags, IntPtr template);
 
-    private static void Require(bool valid) {
-        if (!valid) throw new Exception("Manual installer version policy failed.");
+    private static void Require(bool valid, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) {
+        if (!valid) throw new Exception("Manual installer assertion failed at fixture line " + line + ".");
     }
     private static void TestSetupProcess(string scratch) {
         var executable = Assembly.GetExecutingAssembly().Location;
@@ -83,6 +84,7 @@ internal static class ManualInstallerSmoke {
         Directory.CreateDirectory(current);
         File.WriteAllText(receipt, oldManifest);
         File.WriteAllText(Path.Combine(current, "fixture-old-data"), "preserve old payload");
+        var stages = new List<string>();
 
         using (var resource = new MemoryStream(new byte[] { 1, 2, 3 })) {
             try {
@@ -90,7 +92,7 @@ internal static class ManualInstallerSmoke {
                     Require(!Directory.Exists(root));
                     Directory.CreateDirectory(current);
                     throw new InvalidOperationException("simulated setup failure");
-                });
+                }, report: stages.Add);
                 throw new Exception("Installation failure was not reported.");
             } catch (InvalidOperationException e) {
                 Require(e.Message == "simulated setup failure");
@@ -98,6 +100,7 @@ internal static class ManualInstallerSmoke {
         }
         Require(ManualInstaller.ReadInstalledVersion(root) == oldVersion);
         Require(File.ReadAllText(Path.Combine(current, "fixture-old-data")) == "preserve old payload");
+        Require(stages.Count == 3 && stages[0].Contains("\u51c6\u5907") && stages[1].Contains("\u5e94\u7528\u6587\u4ef6") && stages[2].Contains("\u6062\u590d"));
 
         // Recreate on-disk state left by a wrapper terminated during Setup.
         var journal = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
@@ -120,6 +123,7 @@ internal static class ManualInstallerSmoke {
         Require(File.ReadAllText(Path.Combine(current, "fixture-old-data")) == "preserve old payload");
 
         SafeFileHandle openJournal = null;
+        stages.Clear();
         try {
             using (var resource = new MemoryStream(new byte[] { 1, 2, 3 })) {
                 ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
@@ -128,7 +132,7 @@ internal static class ManualInstallerSmoke {
                     Require(!openJournal.IsInvalid);
                     Directory.CreateDirectory(current);
                     File.WriteAllText(receipt, oldManifest.Replace(oldVersion.ToString(), target.ToString()));
-                });
+                }, report: stages.Add);
             }
             Require(File.Exists(Path.Combine(journal, "finished")));
         } finally {
@@ -136,6 +140,7 @@ internal static class ManualInstallerSmoke {
         }
         Require(!DesktopUpdateLease.HasManualRecovery(journal));
         Require(ManualInstaller.ReadInstalledVersion(root) == target);
+        Require(stages.Count == 4 && stages[2].Contains("\u6838\u9a8c") && stages[3].Contains("\u5b8c\u6210\u5b89\u88c5"));
         Require(ManualInstaller.ValidateInstallRoot(Path.Combine(scratch, "CheZhiCampus"), worker) == Path.Combine(scratch, "CheZhiCampus"));
         try { ManualInstaller.ValidateInstallRoot(Path.Combine(worker, "CheZhiCampus"), worker); throw new Exception("Unsafe destination accepted."); }
         catch (IOException) { }
@@ -195,7 +200,11 @@ internal static class ManualInstallerSmoke {
         Directory.CreateDirectory(current);
         var manifest = Path.Combine(current, "sq.version");
         var good = "<package xmlns=\"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd\"><metadata><id>CheZhiCampus</id><version>1.0.0</version><mainExe>CheZhi-LicensedCandidate.exe</mainExe><os>win</os><machineArchitecture>x64</machineArchitecture></metadata></package>";
-        TestManualRecovery(args[0], good, previous, target);
+        try { TestManualRecovery(args[0], good, previous, target); }
+        catch (Exception e) {
+            Console.Error.WriteLine(e.GetType().FullName + ": " + e.Message + "\n" + e.StackTrace);
+            return 7;
+        }
         if (args.Length == 2) {
             try { TestCrossDriveRecovery(args[0], args[1], good, previous, target); }
             catch (Exception e) {
@@ -242,7 +251,7 @@ internal static class ManualInstallerSmoke {
 '@ | Set-Content -LiteralPath $test -Encoding utf8
     $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     $exe = Join-Path $temp 'ManualInstallerSmoke.exe'
-    & $csc /nologo /platform:x64 /main:ManualInstallerSmoke /r:System.Windows.Forms.dll /r:System.Xml.dll "/out:$exe" $test `
+    & $csc /nologo /platform:x64 /main:ManualInstallerSmoke /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll "/out:$exe" $test `
         (Join-Path $updater 'desktop/ManualInstaller.cs') (Join-Path $updater 'desktop/ManualInstallerProcess.cs') `
         (Join-Path $updater 'desktop/DesktopUpdateLease.cs')
     if ($LASTEXITCODE) { throw 'Manual installer policy test compilation failed.' }
@@ -250,6 +259,7 @@ internal static class ManualInstallerSmoke {
     if ($alternate) { $testArguments += $alternate }
     & $exe @testArguments
     if ($LASTEXITCODE) { throw 'Manual installer policy test failed.' }
+    if ($TransactionOnly) { return }
 
     $candidate = Join-Path $temp 'candidate'
     $null = New-Item -ItemType Directory -Path $candidate

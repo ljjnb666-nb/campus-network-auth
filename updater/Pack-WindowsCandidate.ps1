@@ -206,7 +206,8 @@ $($expectedFiles -join [Environment]::NewLine)
 "@ | Set-Content -LiteralPath $settings -Encoding utf8
         $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         [string[]]$manualDefines = @(if ($PublicFirstInstall) { '/define:CHEZHI_PUBLIC_FIRST_INSTALL' })
-        & $csc @manualDefines /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Xml.dll "/out:$manual" `
+        & $csc @manualDefines /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll "/out:$manual" `
+            "/win32manifest:$(Join-Path $PSScriptRoot '../app.manifest')" `
             "/resource:$($setups[0].FullName),VelopackSetup" $settings `
             (Join-Path $PSScriptRoot 'desktop/ManualInstaller.cs') (Join-Path $PSScriptRoot 'desktop/ManualInstallerProcess.cs') `
             (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')

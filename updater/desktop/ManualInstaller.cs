@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
@@ -221,8 +222,10 @@ internal static class ManualInstaller
             throw new IOException("安装磁盘或系统事务盘剩余空间不足，未移动原安装。请释放空间或选择空间更充足的本地磁盘。");
     }
 
-    internal static void ApplySetup(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch, bool damagedManifest = false)
+    internal static void ApplySetup(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch,
+        bool damagedManifest = false, Action<string> report = null)
     {
+        if (report != null) report("正在检查磁盘空间并准备安装文件");
         RequireMinimumSetupSpace(worker, root, resource);
         var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
         if (HasInstallerRecovery(work))
@@ -243,6 +246,7 @@ internal static class ManualInstaller
         WriteJournalFile(preparation, installed == null ? "fresh" :
             (damagedManifest ? "damaged:" : "") + installed.ToString());
 #if CHEZHI_PUBLIC_FIRST_INSTALL
+        if (report != null) report("正在保存安装状态和快捷方式");
         using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath))
         {
             if (installed != null)
@@ -259,7 +263,9 @@ internal static class ManualInstaller
             if (backupId != "") DesktopUpdateLease.PreparePrivateBackupDirectory(backup, true);
             if (installed != null)
                 Directory.Move(root, Path.Combine(backup, "previous"));
+            if (report != null) report("正在安装应用文件");
             launch(setup);
+            if (report != null) report("正在核验已安装的版本和文件");
             if (ReadInstalledVersion(root) != target || !IsHealthy(root))
                 throw new IOException("安装结果未通过版本和文件校验。");
         }
@@ -271,6 +277,7 @@ internal static class ManualInstaller
         }
         catch (Exception failure)
         {
+            if (report != null) report("安装遇到问题，正在恢复安装前的状态");
             try { RestoreInterrupted(worker, root); }
             catch (Exception recovery)
             {
@@ -279,6 +286,7 @@ internal static class ManualInstaller
             }
             throw;
         }
+        if (report != null) report("核验通过，正在完成安装");
         RetireJournal(worker, work);
     }
 
@@ -843,34 +851,82 @@ internal static class ManualInstaller
         catch (UnauthorizedAccessException) { }
     }
 
-    private static void ShowInstallProgress(Action install)
+    private static Form InstallWindow(string title, int height)
+    {
+        return new Form {
+            Text = "澈知科技", AccessibleName = title, StartPosition = FormStartPosition.CenterScreen,
+            ClientSize = new Size(500, height), Padding = new Padding(20, 12, 20, 20),
+            AutoScaleDimensions = new SizeF(96F, 96F), AutoScaleMode = AutoScaleMode.Dpi,
+            BackColor = Color.FromArgb(247, 248, 255), ForeColor = Color.FromArgb(23, 30, 54),
+            Font = new Font("Microsoft YaHei UI", 10F), FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false
+        };
+    }
+
+    private static Label InstallHeading(string title)
+    {
+        return new Label { Dock = DockStyle.Top, Height = 46, Text = title,
+            Font = new Font("Microsoft YaHei UI", 14F, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft };
+    }
+
+    private static bool ConfirmInstallation(string title, string root, Version installed, bool repairing)
+    {
+        using (var window = InstallWindow(title, 285)) {
+            var card = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Color.White, Padding = new Padding(18) };
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            card.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "安装位置", TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
+            card.Controls.Add(new TextBox { Text = root, ReadOnly = true, Dock = DockStyle.Fill,
+                Multiline = true, ScrollBars = ScrollBars.Vertical, TabStop = false }, 0, 1);
+            string details = installed == null ? "安装完成后，可从开始菜单打开澈知科技。" :
+                (repairing ? "将修复当前安装。" : "当前版本 " + installed + "。") + "将保留原安装以供恢复。";
+            card.Controls.Add(new Label { Text = details, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 2);
+            var apply = new Button { Text = repairing ? "修复" : installed == null ? "安装" : "更新", DialogResult = DialogResult.OK,
+                AutoSize = true, MinimumSize = new Size(94, 36), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(55, 126, 245), ForeColor = Color.White };
+            apply.FlatAppearance.BorderSize = 0;
+            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(94, 36) };
+            var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft,
+                AutoSize = true, Padding = new Padding(0, 10, 0, 0) };
+            footer.Controls.Add(apply);
+            footer.Controls.Add(cancel);
+            window.Controls.Add(card);
+            window.Controls.Add(footer);
+            window.Controls.Add(InstallHeading(title));
+            window.AcceptButton = apply;
+            window.CancelButton = cancel;
+            window.ActiveControl = cancel;
+            return window.ShowDialog() == DialogResult.OK;
+        }
+    }
+
+    internal static void ShowInstallProgress(string title, Action<Action<string>> install)
     {
         Exception error = null;
         bool finished = false;
-        using (var window = new Form
+        using (var window = InstallWindow(title, 225))
         {
-            Text = Product, Width = 436, Height = 170, StartPosition = FormStartPosition.CenterScreen,
-            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ControlBox = false
-        })
-        using (var tick = new System.Windows.Forms.Timer { Interval = 1000 })
-        {
-            var detail = new Label { AutoSize = false, Left = 18, Top = 18, Width = 380, Height = 46 };
-            var bar = new ProgressBar { Left = 18, Top = 83, Width = 380, Height = 18, Style = ProgressBarStyle.Marquee };
-            window.Controls.Add(detail);
-            window.Controls.Add(bar);
-            var clock = Stopwatch.StartNew();
-            Action refresh = () => detail.Text = "正在安装并校验文件，请勿关闭电脑。\r\n已用时 " +
-                clock.Elapsed.ToString(@"mm\:ss") + "；安装程序超时后会尝试恢复。";
-            tick.Tick += delegate { refresh(); };
+            window.ControlBox = false;
+            var card = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+                BackColor = Color.White, Padding = new Padding(18), Margin = Padding.Empty };
+            card.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+            card.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            var detail = new Label { Dock = DockStyle.Fill, Text = "正在准备安装", TextAlign = ContentAlignment.MiddleLeft };
+            var bar = new ProgressBar { Dock = DockStyle.Fill, Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 35 };
+            card.Controls.Add(detail, 0, 0);
+            card.Controls.Add(bar, 0, 1);
+            card.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "请保持电脑开启，直到安装完成。", TextAlign = ContentAlignment.MiddleLeft }, 0, 2);
+            window.Controls.Add(card);
+            window.Controls.Add(InstallHeading(title));
             window.FormClosing += delegate(object sender, FormClosingEventArgs e) {
                 if (!finished) e.Cancel = true;
             };
             window.Shown += async delegate {
-                refresh();
-                tick.Start();
-                try { await Task.Run(install); }
+                var progress = new Progress<string>(stage => detail.Text = stage);
+                try { await Task.Run(() => install(((IProgress<string>)progress).Report)); }
                 catch (Exception ex) { error = ex; }
-                finally { finished = true; tick.Stop(); window.Close(); }
+                finally { finished = true; window.Close(); }
             };
             Application.Run(window);
         }
@@ -880,6 +936,8 @@ internal static class ManualInstaller
     [STAThread]
     private static int Main()
     {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
         try
         {
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -896,7 +954,10 @@ internal static class ManualInstaller
                     if (destination == null) throw new SecurityException("Missing public recovery destination.");
 #endif
                     var recoveryRoot = ValidateInstallRoot(destination == null ? defaultRoot : destination[0], transactionRoot);
-                    RestoreInterrupted(worker, recoveryRoot);
+                    ShowInstallProgress("恢复澈知科技安装", report => {
+                        report("正在恢复安装前的状态");
+                        RestoreInterrupted(worker, recoveryRoot);
+                    });
                 }
                 MessageBox.Show("已恢复中断前的安装状态。如需升级，请重新运行安装包。", Product);
                 return 1;
@@ -925,14 +986,8 @@ internal static class ManualInstaller
                 if (ReadInstalledVersion(root) != null)
                     throw new IOException("所选位置已有程序。请通过原安装位置升级，或选择其他位置。");
             }
-            var prompt = installed == null ? "安装 " + target + "？" :
-                repairing ? "检测到安装文件缺失或损坏。修复 " + target + "？" :
-                "从 " + installed + " 升级到 " + target + "？";
-            prompt += "\n\n安装位置：" + root;
-            if (installed != null)
-                prompt += "\n旧安装副本将保留以供恢复；安装不会自动删除历史备份。";
-            if (MessageBox.Show(prompt, Product, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK)
-                return 0;
+            var installTitle = (repairing ? "修复" : installed == null ? "安装" : "更新") + "澈知科技 " + target;
+            if (!ConfirmInstallation(installTitle, root, installed, repairing)) return 0;
             using (var identity = WindowsIdentity.GetCurrent())
             {
                 bool created;
@@ -947,10 +1002,10 @@ internal static class ManualInstaller
                             !Object.Equals(installed, ReadRepairableVersion(root, out currentDamaged)) || currentDamaged != damaged)
                             throw new InvalidOperationException("安装状态已变化，请重新运行安装包。");
                         using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("VelopackSetup"))
-                            ShowInstallProgress(() =>
+                            ShowInstallProgress(installTitle, report =>
                                 ApplySetup(DesktopUpdateLease.PrepareWorkerDirectory(), root, installed, target, resource,
                                     setup => RunSetup(setup, String.Equals(root, defaultRoot, StringComparison.OrdinalIgnoreCase) ? null : root),
-                                    damaged));
+                                    damaged, report));
                     }
                 }
             }

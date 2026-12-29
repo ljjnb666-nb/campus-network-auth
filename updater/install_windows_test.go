@@ -15,7 +15,32 @@ import (
 	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/velopackbundle"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
+
+func TestRegisteredDesktopRootKeepsDestination(t *testing.T) {
+	local, alternative := t.TempDir(), t.TempDir()
+	standard := filepath.Join(local, desktopProduct())
+	custom := filepath.Join(alternative, "Custom Apps", desktopProduct())
+	if root, err := validateRegisteredDesktopRoot(local, standard, registry.SZ); err != nil || root != standard {
+		t.Fatalf("default destination was not retained: %v", err)
+	}
+	if root, err := validateRegisteredDesktopRoot(local, custom, registry.SZ); err != nil || root != custom {
+		t.Fatalf("registered custom destination was not retained: %v", err)
+	}
+	for _, invalid := range []string{`\\example.invalid\remote\` + desktopProduct(), filepath.Join(alternative, "OtherProduct"),
+		filepath.Join(local, transactionRootName(), desktopProduct())} {
+		if _, err := validateRegisteredDesktopRoot(local, invalid, registry.SZ); err == nil {
+			t.Fatal("invalid destination accepted")
+		}
+	}
+	if err := os.Mkdir(standard, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateRegisteredDesktopRoot(local, custom, registry.SZ); err == nil {
+		t.Fatal("ambiguous installation accepted")
+	}
+}
 
 func TestInstallLeaseRefusesPendingManualRecovery(t *testing.T) {
 	state := filepath.Join(t.TempDir(), wintransaction.RootName)
