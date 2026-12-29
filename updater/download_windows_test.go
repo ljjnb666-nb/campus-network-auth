@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -57,6 +59,137 @@ func TestPackageDownloadRefusesUnexpectedRangeWithoutMirror(t *testing.T) {
 	}
 	if state, err := os.ReadFile(partial.Name()); err != nil || string(state) != "part" {
 		t.Fatalf("invalid response touched the partial: %v", err)
+	}
+}
+
+func TestTransferRetriesAndResumesAfterCancel(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "fixture.part")
+	release := updatefeed.Release{Version: "2.0.0", Bytes: 8, PackageSHA256: strings.Repeat("a", 64)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls, interrupted := 0, 0
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		var rangeRequest, contentRange, body string
+		size, status := int64(8), http.StatusOK
+		switch calls {
+		case 1:
+			body = "ab"
+		case 2:
+			return nil, context.DeadlineExceeded
+		case 3:
+			rangeRequest, contentRange, body, size, status = "bytes=2-", "bytes 2-7/8", "cd", 6, http.StatusPartialContent
+		case 4:
+			rangeRequest, contentRange, body, size, status = "bytes=4-", "bytes 4-7/8", "efgh", 4, http.StatusPartialContent
+		default:
+			t.Fatal("unexpected retry")
+		}
+		if req.Header.Get("Range") != rangeRequest || rangeRequest != "" && req.Header.Get("If-Range") != `"same"` {
+			t.Fatalf("unexpected resume request %v", req.Header)
+		}
+		header := make(http.Header)
+		header.Set("Content-Range", contentRange)
+		header.Set("ETag", `"same"`)
+		return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), ContentLength: size}, nil
+	})}
+	partial, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = downloadWithRetry(ctx, client, partial, release, "", func(event transferEvent) {
+		if event.Phase != "reconnecting" {
+			return
+		}
+		interrupted++
+		if event.RetrySeconds != int64(1<<(interrupted-1)) {
+			t.Fatalf("unexpected backoff %#v", event)
+		}
+		if interrupted == 3 {
+			cancel()
+		}
+	})
+	_ = partial.Close()
+	if !errors.Is(err, context.Canceled) || calls != 3 {
+		t.Fatalf("canceled transfer: %v requests=%d", err, calls)
+	}
+	partial, err = os.OpenFile(name, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer partial.Close()
+	if err := downloadWithRetry(context.Background(), client, partial, release, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(name); err != nil || string(data) != "abcdefgh" {
+		t.Fatalf("resumed bytes %q: %v", data, err)
+	}
+}
+
+func TestTransferHandlesChangedRepresentationAndRangeFallback(t *testing.T) {
+	for _, kind := range []string{"200", "416", "changed", "wrong total", "overlong"} {
+		t.Run(kind, func(t *testing.T) {
+			file, err := os.CreateTemp(t.TempDir(), "partial-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if _, err := file.WriteString("old!"); err != nil {
+				t.Fatal(err)
+			}
+			release := updatefeed.Release{Version: "2.0.0", Bytes: 8, PackageSHA256: strings.Repeat("a", 64)}
+			target := distributionOrigin() + "/packages/" + release.PackageSHA256 + ".exe"
+			if err := saveCheckpoint(file.Name()+".resume", resumeRecord{offerDigest(release), target, `"old"`}); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				header := make(http.Header)
+				header.Set("ETag", `"new"`)
+				status, size, body := http.StatusOK, int64(8), "new body"
+				if calls == 1 {
+					if req.Header.Get("If-Range") != `"old"` || req.Header.Get("Range") != "bytes=4-" {
+						t.Fatalf("resume headers: %v", req.Header)
+					}
+					switch kind {
+					case "416", "wrong total":
+						status, size, body = http.StatusRequestedRangeNotSatisfiable, 0, ""
+						header.Set("Content-Range", "bytes */8")
+						if kind == "wrong total" {
+							header.Set("Content-Range", "bytes */7")
+						}
+					case "changed":
+						status, size, body = http.StatusPartialContent, 4, "body"
+						header.Set("Content-Range", "bytes 4-7/8")
+					case "overlong":
+						size, body = -1, "new body!"
+					}
+				} else if req.Header.Get("Range") != "" || req.Header.Get("If-Range") != "" || calls != 2 {
+					t.Fatalf("unexpected restart %v", req.Header)
+				}
+				return &http.Response{StatusCode: status, Header: header, ContentLength: size, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			err = downloadPackage(client, file, release, "")
+			data, readErr := os.ReadFile(file.Name())
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			switch kind {
+			case "wrong total":
+				if !errors.Is(err, errPackageResponse) || string(data) != "old!" {
+					t.Fatalf("unexpected result: %v: %q", err, data)
+				}
+			case "overlong":
+				if !errors.Is(err, errPackageResponse) || len(data) != 0 {
+					t.Fatalf("unexpected result: %v: %q", err, data)
+				}
+			default:
+				if err != nil || string(data) != "new body" {
+					t.Fatalf("unexpected result: %v: %q", err, data)
+				}
+			}
+		})
 	}
 }
 

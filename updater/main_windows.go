@@ -57,13 +57,23 @@ func readLimited(reader io.Reader, max int64) ([]byte, error) {
 func get(client *http.Client, path string, max int64) ([]byte, error) {
 	res, err := distributionResponse(client, distributionOrigin()+path, 0)
 	if err != nil {
-		return nil, errDistributionInterrupted
+		return nil, distributionError(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
+		if temporaryHTTP(res.StatusCode) {
+			return nil, errDistributionInterrupted
+		}
 		return nil, errors.New("unexpected distribution response")
 	}
-	return readLimited(res.Body, max)
+	body, err := io.ReadAll(io.LimitReader(res.Body, max+1))
+	if err != nil {
+		return nil, errDistributionInterrupted
+	}
+	if int64(len(body)) > max {
+		return nil, errors.New("size limit exceeded")
+	}
+	return body, nil
 }
 
 func mutex() (func(), error) {
@@ -101,31 +111,41 @@ func saveCheckpoint(path string, state any) error {
 }
 
 type downloadProgress struct {
-	downloaded, total, transferred int64
-	started, reported              time.Time
+	downloaded, total int64
+	reported          time.Time
+	report            func(transferEvent)
 }
 
 func (p *downloadProgress) Write(b []byte) (int, error) {
 	n := len(b)
 	p.downloaded += int64(n)
-	p.transferred += int64(n)
 	now := time.Now()
-	if now.Sub(p.reported) >= time.Second || p.downloaded == p.total {
-		seconds := now.Sub(p.started).Seconds()
-		var speed int64
-		if seconds > 0 {
-			speed = int64(float64(p.transferred) / seconds)
-		}
-		_ = json.NewEncoder(os.Stderr).Encode(map[string]int64{"downloaded": p.downloaded, "remaining": p.total - p.downloaded, "bytes_per_second": speed})
+	if p.report != nil && (now.Sub(p.reported) >= 200*time.Millisecond || p.downloaded == p.total) {
+		p.report(transferEvent{"downloading", p.downloaded, p.total, 0})
 		p.reported = now
 	}
 	return n, nil
 }
 
 func stage(client *http.Client, root string, release updatefeed.Release) error {
+	return stageWithProgress(context.Background(), client, root, release, nil)
+}
+
+var errPackageIntegrity = errors.New("package failed verification")
+
+func stageWithProgress(ctx context.Context, client *http.Client, root string, release updatefeed.Release, report func(transferEvent)) error {
+	verifyProgress := func() {
+		if report != nil {
+			report(transferEvent{"verifying", release.Bytes, release.Bytes, 0})
+		}
+	}
 	verified := filepath.Join(root, release.PackageSHA256+".verified.exe")
 	if _, err := os.Lstat(verified); err == nil {
-		return verifyQuarantinedPackage(verified, release)
+		verifyProgress()
+		if err := verifyQuarantinedPackage(verified, release); err != nil {
+			return errors.Join(errPackageIntegrity, err)
+		}
+		return nil
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -135,9 +155,12 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 		return err
 	}
 	defer partial.Close()
-	if err := downloadPackage(client, partial, release, packageMirrorHost); err != nil {
+	packageClient := *client
+	packageClient.Timeout = 0 // Each transfer has a bounded inactivity deadline.
+	if err := downloadWithRetry(ctx, &packageClient, partial, release, packageMirrorHost, report); err != nil {
 		return err
 	}
+	verifyProgress()
 	if _, err := partial.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -145,10 +168,15 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 	closeErr := partial.Close()
 	if err != nil {
 		_ = os.Remove(part)
-		return err
+		_ = os.Remove(part + ".resume")
+		return errors.Join(errPackageIntegrity, err)
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	_ = os.Remove(part + ".resume")
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	// The system verifier needs the real extension. This file is never executed here.
 	quarantine := filepath.Join(root, release.PackageSHA256+".unverified.exe")
@@ -161,7 +189,7 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 		return err
 	}
 	if err := verifyQuarantinedPackage(quarantine, release); err != nil {
-		return err
+		return errors.Join(errPackageIntegrity, err)
 	}
 	return os.Rename(quarantine, verified)
 }
@@ -261,13 +289,17 @@ func matchesOffer(release *updatefeed.Release, approved string) bool {
 var errOfferChanged = errors.New("selected offer changed")
 
 func stageSelected(client *http.Client, root string, release *updatefeed.Release, approved string, refresh func() (updatefeed.Catalog, error)) error {
+	return stageSelectedWithProgress(context.Background(), client, root, release, approved, refresh, nil)
+}
+
+func stageSelectedWithProgress(ctx context.Context, client *http.Client, root string, release *updatefeed.Release, approved string, refresh func() (updatefeed.Catalog, error), report func(transferEvent)) error {
 	if !matchesOffer(release, approved) {
 		return errOfferChanged
 	}
-	if err := stage(client, root, *release); err != nil {
+	if err := stageWithProgress(ctx, client, root, *release, report); err != nil {
 		return err
 	}
-	latest, err := refresh()
+	latest, err := refreshForTransfer(ctx, refresh, release.Bytes, report)
 	if err != nil {
 		return err
 	}
@@ -275,6 +307,21 @@ func stageSelected(client *http.Client, root string, release *updatefeed.Release
 		return errOfferChanged
 	}
 	return nil
+}
+
+func refreshForTransfer(ctx context.Context, refresh func() (updatefeed.Catalog, error), downloaded int64, report func(transferEvent)) (updatefeed.Catalog, error) {
+	for delay := time.Second; ; delay = nextTransferDelay(delay) {
+		if err := ctx.Err(); err != nil {
+			return updatefeed.Catalog{}, err
+		}
+		catalog, err := refresh()
+		if !errors.Is(err, errDistributionInterrupted) {
+			return catalog, err
+		}
+		if err := waitTransferRetry(ctx, delay, downloaded, downloaded, report); err != nil {
+			return updatefeed.Catalog{}, err
+		}
+	}
 }
 
 func localCohort(root string) ([32]byte, error) {
@@ -428,7 +475,7 @@ func run(operation, approved string, desktopPID uint32) error {
 		return exportOutcomes(root, channel, os.Stdout)
 	}
 	timeout := 4 * time.Minute
-	if operation == "check" && channel == updatefeed.PublicStable {
+	if operation == "stage" || operation == "check" && channel == updatefeed.PublicStable {
 		timeout = 10 * time.Second
 	}
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -437,11 +484,25 @@ func run(operation, approved string, desktopPID uint32) error {
 		return err
 	}
 	install := func(release updatefeed.Release) error { return installStaged(root, release, refresh, desktopPID) }
-	return executeUpdate(operation, approved, root, client, refresh, install, func(result string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var report func(transferEvent)
+	if operation == "stage" {
+		// The desktop sends one byte on cancel. EOF alone also occurs in CLI use.
+		go func() {
+			var signal [1]byte
+			if n, _ := os.Stdin.Read(signal[:]); n != 0 {
+				cancel()
+			}
+		}()
+		encoder := json.NewEncoder(os.Stderr)
+		report = func(event transferEvent) { _ = encoder.Encode(event) }
+	}
+	return executeUpdateWithProgress(ctx, operation, approved, root, client, refresh, install, func(result string) {
 		// Local audit persistence is best effort and never changes the actual
 		// update verdict or reports unconfirmed attempts as successful.
 		_ = nextOutcome(root, channel, operation, result, time.Now())
-	})
+	}, report)
 }
 
 func releaseTrust() (uint64, []ed25519.PublicKey, error) {
@@ -467,6 +528,10 @@ func releaseTrust() (uint64, []ed25519.PublicKey, error) {
 }
 
 func executeUpdate(operation, approved, root string, client *http.Client, refresh func() (updatefeed.Catalog, error), install func(updatefeed.Release) error, observe func(string)) (err error) {
+	return executeUpdateWithProgress(context.Background(), operation, approved, root, client, refresh, install, observe, nil)
+}
+
+func executeUpdateWithProgress(ctx context.Context, operation, approved, root string, client *http.Client, refresh func() (updatefeed.Catalog, error), install func(updatefeed.Release) error, observe func(string), report func(transferEvent)) (err error) {
 	outcome := "other"
 	defer func() {
 		if observe != nil {
@@ -476,7 +541,12 @@ func executeUpdate(operation, approved, root string, client *http.Client, refres
 			observe(outcome)
 		}
 	}()
-	catalog, err := refresh()
+	var catalog updatefeed.Catalog
+	if operation == "stage" {
+		catalog, err = refreshForTransfer(ctx, refresh, 0, report)
+	} else {
+		catalog, err = refresh()
+	}
 	if err != nil {
 		return err
 	}
@@ -521,7 +591,7 @@ func executeUpdate(operation, approved, root string, client *http.Client, refres
 	outcome = "offer"
 	if operation == "stage" {
 		outcome = "ready"
-		if err := stageSelected(client, root, catalog.Release, approved, refresh); errors.Is(err, errOfferChanged) {
+		if err := stageSelectedWithProgress(ctx, client, root, catalog.Release, approved, refresh, report); errors.Is(err, errOfferChanged) {
 			outcome = "state_changed"
 			fmt.Println("offer-changed")
 			return nil
@@ -581,6 +651,20 @@ func main() {
 	if err := run(os.Args[1], approved, desktopPID); err != nil {
 		if os.Args[1] == "install" && errors.Is(err, wintransaction.ErrInsufficientSpace) {
 			fmt.Fprintln(os.Stdout, "SPACE")
+		}
+		if os.Args[1] == "stage" {
+			code := "stage-failed"
+			switch {
+			case errors.Is(err, errPackageIntegrity), errors.Is(err, errUntrustedPublisher):
+				code = "stage-integrity"
+			case errors.Is(err, errPackageResponse):
+				code = "stage-response"
+			case errors.Is(err, wintransaction.ErrInsufficientSpace), errors.Is(err, syscall.Errno(112)), errors.Is(err, syscall.Errno(39)):
+				code = "stage-space"
+			case errors.Is(err, os.ErrPermission):
+				code = "stage-cache"
+			}
+			fmt.Fprintln(os.Stdout, code)
 		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

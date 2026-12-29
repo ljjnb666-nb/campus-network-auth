@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,35 @@ var packageMirrorHost string
 
 var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var errDistributionInterrupted = errors.New("package distribution interrupted")
+var errPackageResponse = errors.New("invalid package response")
+var errRestartPartial = errors.New("package representation changed")
+
+const transferIdleTimeout = 25 * time.Second
+
+type transferEvent struct {
+	Phase        string `json:"phase"`
+	Downloaded   int64  `json:"downloaded"`
+	Total        int64  `json:"total"`
+	RetrySeconds int64  `json:"retry_seconds,omitempty"`
+}
+
+type resumeRecord struct {
+	Offer  string
+	Target string
+	ETag   string
+}
+
+func strongETag(value string) string {
+	if len(value) < 2 || len(value) > 512 || value[0] != '"' || value[len(value)-1] != '"' {
+		return ""
+	}
+	for _, b := range []byte(value[1 : len(value)-1]) {
+		if b <= 0x20 || b == 0x7f || b == '"' {
+			return ""
+		}
+	}
+	return value
+}
 
 func validDistributionHost(host string) bool {
 	if len(host) > 253 || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
@@ -45,41 +75,130 @@ func mirrorOrigin(host string) (string, error) {
 }
 
 func distributionResponse(client *http.Client, target string, offset int64) (*http.Response, error) {
-	req, err := http.NewRequest(http.MethodGet, target, nil)
+	return requestDistribution(context.Background(), client, target, offset, "")
+}
+
+func requestDistribution(ctx context.Context, client *http.Client, target string, offset int64, etag string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 	if offset != 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		if etag != "" {
+			req.Header.Set("If-Range", etag)
+		}
 	}
 	return client.Do(req)
 }
 
 func downloadPackage(client *http.Client, partial *os.File, release updatefeed.Release, mirrorHost string) error {
+	return downloadWithRetry(context.Background(), client, partial, release, mirrorHost, nil)
+}
+
+func downloadWithRetry(ctx context.Context, client *http.Client, partial *os.File, release updatefeed.Release, mirrorHost string, report func(transferEvent)) error {
 	mirror, err := mirrorOrigin(mirrorHost)
 	if err != nil {
 		return err
 	}
 	path := "/packages/" + release.PackageSHA256 + ".exe"
-	err = downloadAttempt(client, partial, release.Bytes, distributionOrigin()+path)
-	if errors.Is(err, errDistributionInterrupted) && mirror != "" {
-		err = downloadAttempt(client, partial, release.Bytes, mirror+path)
+	target := distributionOrigin() + path
+	recordPath := partial.Name() + ".resume"
+	var record resumeRecord
+	if _, err := loadCheckpoint(recordPath, &record); err != nil {
+		return err
 	}
-	return err
+	approved := offerDigest(release)
+	if record.Offer != "" && record.Offer != approved {
+		if err := resetPartial(partial); err != nil {
+			return err
+		}
+		record = resumeRecord{}
+	}
+	for delay := time.Second; ; delay = nextTransferDelay(delay) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err = downloadAttempt(ctx, client, partial, release.Bytes, target, approved, &record, report)
+		if errors.Is(err, errRestartPartial) {
+			// Retry from zero once. A response to a full GET cannot ask for a reset.
+			err = downloadAttempt(ctx, client, partial, release.Bytes, target, approved, &record, report)
+		}
+		if !errors.Is(err, errDistributionInterrupted) {
+			return err
+		}
+		if mirror != "" && target == distributionOrigin()+path {
+			target = mirror + path
+			continue
+		}
+		target = distributionOrigin() + path
+		info, err := partial.Stat()
+		if err != nil {
+			return err
+		}
+		if err := waitTransferRetry(ctx, delay, info.Size(), release.Bytes, report); err != nil {
+			return err
+		}
+	}
 }
 
-type packageBody struct{ io.Reader }
+func nextTransferDelay(delay time.Duration) time.Duration {
+	return min(delay*2, 30*time.Second)
+}
+
+func waitTransferRetry(ctx context.Context, delay time.Duration, downloaded, total int64, report func(transferEvent)) error {
+	if report != nil {
+		report(transferEvent{"reconnecting", downloaded, total, int64(delay / time.Second)})
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+type packageBody struct {
+	io.Reader
+	idle *time.Timer
+}
 
 func (b packageBody) Read(p []byte) (int, error) {
 	n, err := b.Reader.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+	if n > 0 {
+		b.idle.Reset(transferIdleTimeout)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
 		err = errDistributionInterrupted
 	}
 	return n, err
 }
 
-func downloadAttempt(client *http.Client, partial *os.File, total int64, target string) error {
+func resetPartial(partial *os.File) error {
+	if err := partial.Truncate(0); err != nil {
+		return err
+	}
+	return partial.Sync()
+}
+
+func temporaryHTTP(status int) bool {
+	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
+		status == http.StatusTooEarly || status >= 500 && status <= 599
+}
+
+func distributionError(err error) error {
+	var certificate *tls.CertificateVerificationError
+	var tlsHeader tls.RecordHeaderError
+	if errors.As(err, &certificate) || errors.As(err, &tlsHeader) {
+		return fmt.Errorf("%w: transport identity check failed", errPackageResponse)
+	}
+	return errDistributionInterrupted
+}
+
+func downloadAttempt(ctx context.Context, client *http.Client, partial *os.File, total int64, target, approved string, record *resumeRecord, report func(transferEvent)) error {
 	info, err := partial.Stat()
 	if err != nil {
 		return err
@@ -91,52 +210,105 @@ func downloadAttempt(client *http.Client, partial *os.File, total int64, target 
 	if offset > total {
 		return errors.New("partial package exceeds signed size")
 	}
-	res, err := distributionResponse(client, target, offset)
+	var etag string
+	if record.Target == target {
+		etag = strongETag(record.ETag)
+	}
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	idle := time.AfterFunc(transferIdleTimeout, cancel)
+	defer idle.Stop()
+	res, err := requestDistribution(request, client, target, offset, etag)
 	if err != nil {
-		var certificate *tls.CertificateVerificationError
-		if errors.As(err, &certificate) || errors.Is(err, context.Canceled) {
-			return err
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		return errDistributionInterrupted
+		return distributionError(err)
 	}
 	defer res.Body.Close()
-	if res.StatusCode >= 500 && res.StatusCode <= 599 {
+	if temporaryHTTP(res.StatusCode) {
 		return fmt.Errorf("%w: HTTP %d", errDistributionInterrupted, res.StatusCode)
 	}
+	if encoding := res.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return fmt.Errorf("%w: unexpected content encoding", errPackageResponse)
+	}
+	responseTag := strongETag(res.Header.Get("ETag"))
 	if res.StatusCode == http.StatusPartialContent && offset > 0 {
 		expected := fmt.Sprintf("bytes %d-%d/%d", offset, total-1, total)
 		if res.Header.Get("Content-Range") != expected {
-			return errors.New("invalid resume range")
+			return fmt.Errorf("%w: invalid resume range", errPackageResponse)
+		}
+		if etag != "" && res.Header.Get("ETag") != "" && responseTag != etag {
+			if err := resetPartial(partial); err != nil {
+				return err
+			}
+			return errRestartPartial
+		}
+		if responseTag == "" {
+			responseTag = etag
 		}
 	} else if res.StatusCode == http.StatusOK {
+		if res.Header.Get("Content-Range") != "" {
+			return fmt.Errorf("%w: unexpected content range", errPackageResponse)
+		}
 		offset = 0
+	} else if res.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 &&
+		res.Header.Get("Content-Range") == "bytes */"+strconv.FormatInt(total, 10) {
+		if err := resetPartial(partial); err != nil {
+			return err
+		}
+		return errRestartPartial
 	} else {
-		return errors.New("unexpected package response")
+		return fmt.Errorf("%w: unexpected HTTP %d", errPackageResponse, res.StatusCode)
 	}
 	remaining := total - offset
 	if res.ContentLength >= 0 && res.ContentLength != remaining {
-		return errors.New("package response length mismatch")
+		return fmt.Errorf("%w: package response length mismatch", errPackageResponse)
 	}
 	if _, err := partial.Seek(offset, io.SeekStart); err != nil {
 		return err
 	}
 	if offset == 0 {
-		if err := partial.Truncate(0); err != nil {
+		if err := resetPartial(partial); err != nil {
 			return err
 		}
 	}
+	next := resumeRecord{approved, target, responseTag}
+	if *record != next {
+		if err := saveCheckpoint(partial.Name()+".resume", next); err != nil {
+			return err
+		}
+		*record = next
+	}
 	now := time.Now()
-	progress := &downloadProgress{downloaded: offset, total: total, started: now, reported: now}
+	progress := &downloadProgress{downloaded: offset, total: total, reported: now, report: report}
+	if report != nil {
+		report(transferEvent{"downloading", offset, total, 0})
+	}
 	writer := io.MultiWriter(partial, progress)
-	written, err := io.Copy(writer, io.LimitReader(packageBody{res.Body}, remaining+1))
-	if written > remaining {
-		return errors.Join(errors.New("package download exceeds signed size"), partial.Truncate(0))
+	body := packageBody{res.Body, idle}
+	written, err := io.Copy(writer, io.LimitReader(body, remaining))
+	if err == nil && written == remaining {
+		extra, endErr := io.Copy(io.Discard, io.LimitReader(body, 1))
+		if extra != 0 {
+			return errors.Join(fmt.Errorf("%w: package download exceeds signed size", errPackageResponse), resetPartial(partial))
+		}
+		err = endErr
 	}
 	if err != nil && !errors.Is(err, errDistributionInterrupted) {
 		return err
 	}
+	if err != nil && written == remaining {
+		// A full byte count alone cannot establish that the response ended.
+		if err := partial.Truncate(total - 1); err != nil {
+			return err
+		}
+	}
 	if syncErr := partial.Sync(); syncErr != nil {
 		return syncErr
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if err != nil || written < remaining {
 		return errDistributionInterrupted
