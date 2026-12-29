@@ -521,6 +521,13 @@ internal sealed class DesktopLicenseGate : IDisposable
             if(!closed&&epoch==generation&&current==coordinator)
             {
                 current.NetworkChanged(false);current.NetworkChanged(true);
+                if(error is OfflineStoreBusyException && activated)
+                {
+                    localMessage=renewal.RetryBusyStore(clock.ElapsedMilliseconds)
+                        ?"本地授权记录正忙，将自动重试复核。"
+                        :"本地授权记录持续占用，请稍后手动复核。";
+                    return false;
+                }
                 localMessage=error is OfflineClockException?OfflineStatusMessage(OfflineGrantState.ClockError):
                     error is EnrollmentRecoveryRequired?"设备身份需要恢复，请检查 Windows 设备密钥。":
                     "无法安全读取或写入本地离线授权记录，已暂停复核。";
@@ -685,7 +692,11 @@ internal sealed class DesktopLicenseGate : IDisposable
         try{await CheckOnlineAsync(LicenseOperation.Renew,epoch);return true;}
         catch(Exception)
         {
-            if(!closed&&epoch==generation)renewal.Reset();
+            if(!closed&&epoch==generation)
+            {
+                renewal.Reset();
+                localMessage="自动复核已暂停，请手动核验软件授权。（L15）";
+            }
             return true;
         }
         finally{busy=false;}
@@ -1096,7 +1107,7 @@ internal sealed class DesktopLicenseGate : IDisposable
             var phase=coordinator==null?"NoCardContext":coordinator.Phase.ToString();
             string code="无";
             var details=localMessage??"";
-            foreach(string candidate in new[]{"L04","L13","L14"})
+            foreach(string candidate in new[]{"L04","L13","L14","L15"})
                 if(details.Contains("（"+candidate+"）")){code=candidate;break;}
             return "软件授权: "+phase+"；核验中="+busy+"；当前提示码="+code;
         }

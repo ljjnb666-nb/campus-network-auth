@@ -113,6 +113,19 @@ internal static class LicenseRenewalSmoke
 
     private static int Main()
     {
+        var contention=new LicenseRenewalSchedule();
+        long at=0;
+        foreach(long delay in new long[]{15000,30000,60000})
+        {
+            Check(contention.RetryBusyStore(at),"contention retry missing");
+            at+=delay;
+            Check(!contention.Due(at-1,false)&&contention.Due(at,false),"contention deadline");
+        }
+        Check(!contention.RetryBusyStore(at)&&!contention.Due(long.MaxValue),"unbounded contention");
+        contention.Record(AuthorizationPhase.Authorized,at);
+        Check(contention.RetryBusyStore(at),"fresh result did not reset contention");
+        contention.Record(AuthorizationPhase.Denied,at);
+        Check(!contention.Due(long.MaxValue),"rejection retained contention retry");
         var schedule=new LicenseRenewalSchedule();
         Check(!schedule.Due(1000000),"startup auto renewal");
         schedule.Record(AuthorizationPhase.Authorized,1000);

@@ -6,15 +6,27 @@ internal sealed class LicenseRenewalSchedule
 {
     private long due;
     private bool armed, invalidationDeferred;
-    private int idleChecksRemaining;
+    private int idleChecksRemaining, storeRetries;
     internal bool Due(long now,bool activeSession=true)
     {return armed && now>=due && (activeSession || idleChecksRemaining>0);}
 #if CHEZHI_LICENSE_UI_TEST
     internal void FixtureMakeDue(long now){due=now;}
 #endif
-    internal void Reset(){armed=false;due=0;invalidationDeferred=false;idleChecksRemaining=0;}
+    internal void Reset(){armed=false;due=0;invalidationDeferred=false;idleChecksRemaining=0;storeRetries=0;}
+
+    // Transient contention precedes dispatch. Never treat it as a grant
+    // or as a reason to retry a signed rejection or a damaged record.
+    internal bool RetryBusyStore(long now)
+    {
+        if(storeRetries>=3) { armed=false;idleChecksRemaining=0;return false; }
+        long delay=15000L << storeRetries++;
+        due=now>Int64.MaxValue-delay?Int64.MaxValue:now+delay;
+        armed=true;invalidationDeferred=false;idleChecksRemaining=1;
+        return true;
+    }
     internal void Record(AuthorizationPhase phase,long now)
     {
+        storeRetries=0;
         long delay;
         switch(phase)
         {
