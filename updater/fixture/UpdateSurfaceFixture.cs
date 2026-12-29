@@ -152,6 +152,11 @@ internal static class UpdateSurfaceFixture
                 });
             }
             Require(captures.Count == 3, "installer stage views not shown");
+            using (var main = new Program.MainWindow(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fixture-user-resize"), true)) {
+                main.Show();
+                int resizeFrames = main.CheckDynamicLayoutForTest(name => SampleFirstFrames(main, evidence, name));
+                Console.WriteLine("PASS dynamic Windows WM_SIZE layout, frames=" + resizeFrames + " across eight pages and three maximize/restore cycles");
+            }
 
             Console.WriteLine("PASS public main first visible layout, tray, native restore, navigation, adaptive layout, transfer UI and installer phase UI");
             return 0;

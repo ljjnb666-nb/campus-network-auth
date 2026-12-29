@@ -3444,7 +3444,11 @@ internal static class Program
         // owns credentials, starts a second sampler or grants operation rights.
         private enum Workspace { Home, Account, Hotspot, All }
         private Workspace workspace;
-        private readonly Panel home = new Panel { Dock=DockStyle.Fill, AutoScroll=true, BackColor=FormBgColor };
+        private sealed class WorkspaceSurface : Panel
+        {
+            internal WorkspaceSurface() { DoubleBuffered = true; ResizeRedraw = true; }
+        }
+        private readonly Panel home = new WorkspaceSurface { Dock=DockStyle.Fill, AutoScroll=true, BackColor=FormBgColor };
         // Buffer nested child windows only on the detail pages. The main form's
         // DoubleBuffered flag does not cover their native paint operations.
         private sealed class DetailHost : Panel
@@ -3710,7 +3714,7 @@ internal static class Program
 
             };
             Resize+=delegate { if(!restoringWindow) LayoutRail(); };
-            home.ClientSizeChanged+=delegate { if(!restoringWindow && !iconic) { PlaceHome(); QueuePageLayout(); } };
+            home.ClientSizeChanged+=delegate { if(!restoringWindow && !iconic) PlaceHome(); };
             home.VisibleChanged+=delegate { if(!restoringWindow) PlaceHome(); };
             LayoutRail(); Navigate(Workspace.Home); UpdateConnectionPill();
         }
@@ -3796,19 +3800,6 @@ internal static class Program
             }
         }
         private Action<Graphics,Func<int,int>,int,int> arrangeCards;
-        private bool pageLayoutPending;
-        private void QueuePageLayout()
-        {
-            if(restoringWindow || iconic || pageLayoutPending || !IsHandleCreated || Disposing || resourcesDisposed) return;
-            pageLayoutPending=true;
-            BeginInvoke((MethodInvoker)delegate {
-                pageLayoutPending=false;
-                if(resourcesDisposed || Disposing || IsDisposed || !home.Visible) return;
-                PlaceHome();
-                home.PerformLayout();
-            });
-        }
-
         private void PlaceHome(bool beforeShow=false)
         {
             if(iconic || placingHome || arrangeCards==null || workspace!=Workspace.Home || resourcesDisposed || (!beforeShow && !home.Visible)) return;
@@ -3818,15 +3809,23 @@ internal static class Program
                 using(var g=home.CreateGraphics())
                 {
                     Func<int,int> px=n=>(int)Math.Ceiling(n*g.DpiX/96f);
-                    bool small=home.ClientSize.Width<px(560) || home.ClientSize.Height<px(440);
-                    int pad=px(small ? 12 : 22), width=Math.Max(150,home.ClientSize.Width-pad*2);
-                    int header=px(small ? 51 : 69);
-                    Point origin=home.AutoScrollPosition;
-                    pageTitle.SetBounds(origin.X+pad,origin.Y+(header-px(42))/2,width,px(42));
-                    arrangeCards(g,px,width,header);
-                    connectionCard.Location=new Point(origin.X+pad,origin.Y+header);
-                    speedCard.Location=new Point(origin.X+pad,connectionCard.Bottom+px(14));
-                    home.AutoScrollMinSize=new Size(0,speedCard.Bottom-origin.Y+px(8));
+                    // A scrollbar can change both the usable width and the scroll
+                    // origin during this layout. Reconcile before painting the frame.
+                    for (int pass = 0; pass < 3; pass++) {
+                        Size viewport = home.ClientSize;
+                        Point origin=home.AutoScrollPosition;
+                        bool small=viewport.Width<px(560) || viewport.Height<px(440);
+                        int pad=px(small ? 12 : 22), width=Math.Max(1,viewport.Width-pad*2);
+                        int heading = Math.Max(px(42), pageTitle.Font.Height);
+                        int header=Math.Max(px(small ? 51 : 69), heading + px(8));
+                        pageTitle.SetBounds(origin.X+pad,origin.Y+(header-heading)/2,width,heading);
+                        arrangeCards(g,px,width,header);
+                        connectionCard.Location=new Point(origin.X+pad,origin.Y+header);
+                        speedCard.Location=new Point(origin.X+pad,connectionCard.Bottom+px(14));
+                        home.AutoScrollMinSize=new Size(0,speedCard.Bottom-origin.Y+px(8));
+                        home.PerformLayout();
+                        if (viewport == home.ClientSize && origin == home.AutoScrollPosition) break;
+                    }
                 }
             }
             finally { placingHome=false; }
@@ -3889,7 +3888,7 @@ internal static class Program
                 int pad=(int)Math.Ceiling((compact ? 10 : 20)*scale);
                 detail.Padding=new Padding(pad,0,pad,(int)Math.Ceiling(10*scale));
                 foreach(Control c in detail.Controls)
-                    if(c is Label) c.Height=(int)Math.Ceiling((compact ? 47 : 62)*scale);
+                    if(c is Label) c.Height=Math.Max((int)Math.Ceiling((compact ? 47 : 62)*scale), c.Font.Height + pad);
             }
         }
 
@@ -4072,7 +4071,8 @@ internal static class Program
                     iconic=false;
                     lastOpenState=size==SIZE_MAXIMIZED ? FormWindowState.Maximized : FormWindowState.Normal;
                 }
-                if(restore && !restoringWindow && Visible && !Disposing && !resourcesDisposed)
+                bool layoutFrame = size==SIZE_RESTORED || size==SIZE_MAXIMIZED;
+                if(layoutFrame && !restoringWindow && initialFramePrepared && Visible && !Disposing && !resourcesDisposed)
                 {
                     // Let Windows restore the saved bounds/maximized state first.
                     restoringWindow=true;
@@ -4080,7 +4080,8 @@ internal static class Program
                     {
                         base.WndProc(ref m);
                         ArrangeRestoredPage();
-                        PresentRestoredPage();
+                        if (restore) PresentRestoredPage();
+                        else Invalidate(true);
                     }
                     finally { restoringWindow=false; }
                     return;
@@ -4220,6 +4221,56 @@ internal static class Program
                 status.Text = oldStatus; connect.Text = oldConnect; stop.Text = oldStop; Size = original;
                 RefreshAdaptiveLayout(); Application.DoEvents();
             }
+        }
+
+        internal int CheckDynamicLayoutForTest(Action<string> capture)
+        {
+            var original = Bounds;
+            int frames = 0;
+            try
+            {
+                foreach (int page in new[] { 0, 1, 2, 3, 4, 5, 6, 7 })
+                {
+                    if (page == 7) Navigate(Workspace.All); else navigation[page].PerformClick();
+                    for (int frame = 0; frame <= 12; frame++)
+                    {
+                        int step = Math.Min(frame, 12 - frame);
+                        ClientSize = new Size(MinimumSize.Width + step * 53, MinimumSize.Height + step * 34);
+                        // Inspect geometry before pumping the next message, as a
+                        // normal WM_SIZE can be followed immediately by painting.
+                        if (home.Visible && (connectionCard.Bottom > speedCard.Top || connectionCard.Right > home.ClientSize.Width))
+                            throw new InvalidOperationException("Home resize frame has stale bounds.");
+                        if (detail.Visible && (detail.Controls.Count != 2 || detail.Controls.Cast<Control>().Any(c => c.Width <= 0 || c.Height <= 0)))
+                            throw new InvalidOperationException("Detail resize frame lost its body or heading.");
+                        if (scrollRoot.Visible && (!CheckLayoutBounds(mainLayout, "dynamic", visibleOnly: true) || !CheckTableOverlap(mainLayout, "dynamic")))
+                            throw new InvalidOperationException("Account and tool controls overlap during resize.");
+                        if (frame == 3 && (page == 0 || page == 5 || page == 7)) capture("resize-page-" + page);
+                        if (frame == 0 && detail.Visible) {
+                            var body = detail.Controls.OfType<Form>().Single().Controls.OfType<FlowLayoutPanel>().First(c => c.AutoScroll);
+                            var action = Descendants(body).OfType<Button>().LastOrDefault(c => c.Visible);
+                            if (action != null) {
+                                body.ScrollControlIntoView(action);
+                                Rectangle control = body.RectangleToClient(action.RectangleToScreen(action.ClientRectangle));
+                                Rectangle viewport = body.ClientRectangle;
+                                viewport.Inflate(2, 2);
+                                if (!viewport.Contains(control)) throw new InvalidOperationException("Detail action is unreachable after resize.");
+                                body.AutoScrollPosition = Point.Empty;
+                            }
+                        }
+                        Application.DoEvents();
+                        frames++;
+                    }
+                }
+                navigation[0].PerformClick();
+                Rectangle normal = Bounds;
+                for (int cycle = 0; cycle < 3; cycle++) {
+                    WindowState = FormWindowState.Maximized; Application.DoEvents();
+                    WindowState = FormWindowState.Normal; Application.DoEvents();
+                    if (Bounds != normal) throw new InvalidOperationException("Repeated maximize/restore moved the window.");
+                }
+                return frames;
+            }
+            finally { WindowState = FormWindowState.Normal; Bounds = original; }
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -4400,12 +4451,13 @@ internal static class Program
             }
         }
 
-        private bool CheckLayoutBounds(Control parent, string stage)
+        private bool CheckLayoutBounds(Control parent, string stage, bool visibleOnly = false)
         {
             using (Graphics g = CreateGraphics())
             {
                 foreach (Control c in Descendants(parent))
                 {
+                    if (visibleOnly && !c.Visible) continue;
                     if (c.Width <= 0 || c.Height <= 0) { Console.WriteLine("UI_LAYOUT_EMPTY " + c.GetType().Name); return false; }
                     var label = c as Label;
                     if (label != null && label.Text.Length > 0)
@@ -7904,7 +7956,7 @@ internal static class Program
         }
         private static Form DetailPanel(string title, out FlowLayoutPanel body)
         {
-            var window = new Form { Text=title, AutoScaleMode=AutoScaleMode.Dpi, Font=new Font("Microsoft YaHei UI",10F),
+            var window = new Form { Text=title, AutoScaleDimensions=new SizeF(96,96), AutoScaleMode=AutoScaleMode.Dpi, Font=new Font("Microsoft YaHei UI",10F),
                 StartPosition=FormStartPosition.CenterParent, ClientSize=new Size(535,480),
                 MinimumSize=new Size(360,300), BackColor=FormBgColor, MinimizeBox=false, ShowInTaskbar=false };
             body = new FlowLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(0,1,3,6), AutoScroll=true,
