@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -202,7 +203,7 @@ func TestFetchCatalogRejectsExpiryWhileReceivingBody(t *testing.T) {
 	})}
 	checkpoint := updatefeed.Checkpoint{}
 	_, next, err := fetchCatalog(client, []ed25519.PublicKey{key}, "internal", checkpoint, 12, func() time.Time { return now })
-	if err == nil || err.Error() != "catalog outside validity window" || next != checkpoint {
+	if !errors.Is(err, errCatalogVerification) || err.Error() != "catalog outside validity window" || next != checkpoint {
 		t.Fatalf("catalog expired during receive: checkpoint %+v, error %v", next, err)
 	}
 }

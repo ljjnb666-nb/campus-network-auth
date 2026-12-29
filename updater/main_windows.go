@@ -140,6 +140,11 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 var errPackageIntegrity = errors.New("package failed verification")
 var errCatalogVerification = errors.New("catalog failed verification")
 
+type catalogVerificationError struct{ error }
+
+func (err catalogVerificationError) Unwrap() error        { return err.error }
+func (err catalogVerificationError) Is(target error) bool { return target == errCatalogVerification }
+
 func stageWithProgress(ctx context.Context, client *http.Client, root string, release updatefeed.Release, report func(transferEvent)) error {
 	verifyProgress := func() {
 		if report != nil {
@@ -275,14 +280,14 @@ func fetchCatalogWithContext(ctx context.Context, client *http.Client, keys []ed
 		Signature []byte `json:"signature"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return updatefeed.Catalog{}, checkpoint, fmt.Errorf("%w: invalid catalog envelope", errCatalogVerification)
+		return updatefeed.Catalog{}, checkpoint, catalogVerificationError{errors.New("invalid catalog envelope")}
 	}
 	catalog, next, err := updatefeed.AcceptForSchema(envelope.Catalog, envelope.Signature, keys, scope, channel, checkpoint, now())
 	if err != nil {
-		return updatefeed.Catalog{}, checkpoint, errors.Join(errCatalogVerification, err)
+		return updatefeed.Catalog{}, checkpoint, catalogVerificationError{err}
 	}
 	if catalog.Sequence < floor {
-		return updatefeed.Catalog{}, checkpoint, fmt.Errorf("%w: catalog below trusted sequence floor", errCatalogVerification)
+		return updatefeed.Catalog{}, checkpoint, catalogVerificationError{errors.New("catalog below trusted sequence floor")}
 	}
 	return catalog, next, nil
 }
