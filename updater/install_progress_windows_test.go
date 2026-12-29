@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 	"unsafe"
@@ -72,8 +73,16 @@ func TestWorkerProgressWindow(t *testing.T) {
 
 func captureWorkerWindow(t *testing.T, window uintptr, path string) {
 	t.Helper()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if dpi := progressUser.NewProc("SetThreadDpiAwarenessContext"); dpi.Find() == nil {
+		prior, _, _ := dpi.Call(^uintptr(1))
+		if prior != 0 {
+			defer dpi.Call(prior)
+		}
+	}
 	var bounds installRect
-	if ok, _, _ := progressUser.NewProc("GetWindowRect").Call(window, uintptr(unsafe.Pointer(&bounds))); ok == 0 {
+	if ok, _, _ := progressUser.NewProc("GetClientRect").Call(window, uintptr(unsafe.Pointer(&bounds))); ok == 0 {
 		t.Fatal("installer window bounds unavailable")
 	}
 	width, height := int(bounds.right-bounds.left), int(bounds.bottom-bounds.top)
@@ -102,7 +111,7 @@ func captureWorkerWindow(t *testing.T, window uintptr, path string) {
 	selectObject := progressGDI.NewProc("SelectObject")
 	previous, _, _ := selectObject.Call(dc, bitmap)
 	defer selectObject.Call(dc, previous)
-	if ok, _, _ := progressUser.NewProc("PrintWindow").Call(window, dc, 2); ok == 0 {
+	if ok, _, _ := progressUser.NewProc("PrintWindow").Call(window, dc, 3); ok == 0 {
 		t.Fatal("cannot capture installer window")
 	}
 	img := image.NewRGBA(image.Rect(0, 0, width, height))

@@ -48,7 +48,7 @@ func installText(s string) *uint16 {
 	return p
 }
 
-func installWindowProc(background, track, blue uintptr, step, pulse *int32, hwnd, message, wParam, lParam uintptr) uintptr {
+func installWindowProc(background, track, blue, recovery uintptr, step, pulse *int32, hwnd, message, wParam, lParam uintptr) uintptr {
 	switch message {
 	case 0x10: // The worker owns the installation lifetime.
 		return 0
@@ -79,7 +79,11 @@ func installWindowProc(background, track, blue uintptr, step, pulse *int32, hwnd
 			band.right = min(band.right, item.rect.left+start+width/3)
 		}
 		if band.right > band.left {
-			fill.Call(item.dc, uintptr(unsafe.Pointer(&band)), blue)
+			brush := blue
+			if *step < 0 {
+				brush = recovery
+			}
+			fill.Call(item.dc, uintptr(unsafe.Pointer(&band)), brush)
 		}
 		return 1
 	}
@@ -139,15 +143,17 @@ func runInstallWindow(version string, icon uintptr, phases <-chan string, done <
 	background, _, _ := progressGDI.NewProc("CreateSolidBrush").Call(0xfff8f7)
 	track, _, _ := progressGDI.NewProc("CreateSolidBrush").Call(0xfae9e1)
 	blue, _, _ := progressGDI.NewProc("CreateSolidBrush").Call(0xf57e37)
+	recovery, _, _ := progressGDI.NewProc("CreateSolidBrush").Call(0x2069b5)
 	defer progressGDI.NewProc("DeleteObject").Call(background)
 	defer progressGDI.NewProc("DeleteObject").Call(track)
 	defer progressGDI.NewProc("DeleteObject").Call(blue)
+	defer progressGDI.NewProc("DeleteObject").Call(recovery)
 	instance, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
 	name, _ := windows.UTF16PtrFromString(installProgressClass)
 	var step int32
 	pulse := int32(24)
 	procedure := windows.NewCallback(func(hwnd, message, wParam, lParam uintptr) uintptr {
-		return installWindowProc(background, track, blue, &step, &pulse, hwnd, message, wParam, lParam)
+		return installWindowProc(background, track, blue, recovery, &step, &pulse, hwnd, message, wParam, lParam)
 	})
 	class := installWindowClass{procedure: procedure, instance: instance, background: background, icon: icon,
 		name: uintptr(unsafe.Pointer(name))}
@@ -190,7 +196,7 @@ func runInstallWindow(version string, icon uintptr, phases <-chan string, done <
 	titleX := uintptr(24)
 	if icon != 0 {
 		image := child("STATIC", "", 24, 20, 36, 36, 3, 0, 0)
-		send.Call(image, 0x170, 1, icon) // STM_SETIMAGE, IMAGE_ICON
+		send.Call(image, 0x170, icon, 0) // STM_SETICON
 		titleX = 72
 	}
 	child("STATIC", "更新澈知科技 "+version, titleX, 21, 424, 36, 0, titleFont, 0)
