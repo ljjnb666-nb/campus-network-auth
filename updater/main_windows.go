@@ -47,7 +47,7 @@ var currentVersion string
 var minimumSequence string // Linker-pinned initial replay protection.
 var channel = "stable"
 
-var visibleUpdateLinks = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>\x{3000}-\x{9fff}]+`)
+var visibleUpdateLinks = regexp.MustCompile(`(?i)(?:(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>\x{3000}-\x{9fff}]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?(?:/[^\s<>\x{3000}-\x{9fff}]*)?)`)
 
 func updateDisplayText(value string) string {
 	return strings.TrimSpace(visibleUpdateLinks.ReplaceAllString(value, ""))

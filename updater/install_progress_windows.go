@@ -93,7 +93,11 @@ func showWorkerProgress(version, iconPath string) (func(string), func()) {
 	phases := make(chan string, 1)
 	done := make(chan struct{})
 	closed := make(chan struct{})
-	go func() { defer close(closed); runInstallWindow(version, iconPath, phases, done) }()
+	var icon uintptr
+	if iconPath != "" {
+		progressShell.NewProc("ExtractIconExW").Call(uintptr(unsafe.Pointer(installText(iconPath))), 0, uintptr(unsafe.Pointer(&icon)), 0, 1)
+	}
+	go func() { defer close(closed); runInstallWindow(version, icon, phases, done) }()
 	return func(phase string) {
 			select {
 			case <-phases:
@@ -109,9 +113,12 @@ func showWorkerProgress(version, iconPath string) (func(string), func()) {
 		}
 }
 
-func runInstallWindow(version, iconPath string, phases <-chan string, done <-chan struct{}) {
+func runInstallWindow(version string, icon uintptr, phases <-chan string, done <-chan struct{}) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	if icon != 0 {
+		defer progressUser.NewProc("DestroyIcon").Call(icon)
+	}
 	select {
 	case <-done:
 		return
@@ -135,13 +142,6 @@ func runInstallWindow(version, iconPath string, phases <-chan string, done <-cha
 	defer progressGDI.NewProc("DeleteObject").Call(background)
 	defer progressGDI.NewProc("DeleteObject").Call(track)
 	defer progressGDI.NewProc("DeleteObject").Call(blue)
-	var icon uintptr
-	if iconPath != "" {
-		progressShell.NewProc("ExtractIconExW").Call(uintptr(unsafe.Pointer(installText(iconPath))), 0, uintptr(unsafe.Pointer(&icon)), 0, 1)
-		if icon != 0 {
-			defer progressUser.NewProc("DestroyIcon").Call(icon)
-		}
-	}
 	instance, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
 	name, _ := windows.UTF16PtrFromString(installProgressClass)
 	var step int32

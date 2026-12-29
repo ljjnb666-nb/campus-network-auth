@@ -24,8 +24,10 @@ import (
 )
 
 func TestUpdateDisplayTextRemovesAddresses(t *testing.T) {
-	if got := updateDisplayText("Fix transfer https://example.invalid/releases"); got != "Fix transfer" {
-		t.Fatalf("unexpected visible update text %q", got)
+	for _, note := range []string{"Fix transfer https://example.invalid/releases", "Fix transfer example.invalid:4080/releases"} {
+		if got := updateDisplayText(note); got != "Fix transfer" {
+			t.Fatalf("unexpected visible update text %q", got)
+		}
 	}
 }
 
