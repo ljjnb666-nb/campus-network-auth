@@ -107,6 +107,25 @@ func downloadWithRetry(ctx context.Context, client *http.Client, partial *os.Fil
 		return err
 	}
 	approved := offerDigest(release)
+	if !validResumeSource(record.Target) {
+		var validLegacy bool
+		for _, source := range []string{target, mirror + path} {
+			if record.Target == source && strings.HasPrefix(source, "https://") {
+				record.Target = resumeSourceID(source)
+				validLegacy = true
+				break
+			}
+		}
+		if !validLegacy || record.Offer != approved {
+			if err := resetPartial(partial); err != nil {
+				return err
+			}
+			record = resumeRecord{}
+		}
+		if err := saveCheckpoint(recordPath, record); err != nil {
+			return err
+		}
+	}
 	if record.Offer != "" && record.Offer != approved {
 		if err := resetPartial(partial); err != nil {
 			return err
@@ -139,6 +158,23 @@ func downloadWithRetry(ctx context.Context, client *http.Client, partial *os.Fil
 		}
 	}
 }
+
+func validResumeSource(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) != 64 {
+		return false
+	}
+	for _, b := range value {
+		if (b < '0' || b > '9') && (b < 'a' || b > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func resumeSourceID(target string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(target))) }
 
 func nextTransferDelay(delay time.Duration) time.Duration {
 	return min(delay*2, 30*time.Second)
@@ -214,8 +250,8 @@ func downloadAttempt(ctx context.Context, client *http.Client, partial *os.File,
 		return errors.New("partial package exceeds signed size")
 	}
 	var etag string
-	sourceID := fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
-	if record.Target == sourceID || record.Target == target {
+	sourceID := resumeSourceID(target)
+	if record.Target == sourceID {
 		etag = strongETag(record.ETag)
 	}
 	request, cancel := context.WithCancel(ctx)

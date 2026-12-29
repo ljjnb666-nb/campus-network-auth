@@ -129,6 +129,40 @@ func TestTransferRetriesAndResumesAfterCancel(t *testing.T) {
 	}
 }
 
+func TestLegacyResumeRecordMigratesBeforeNetwork(t *testing.T) {
+	dir := t.TempDir()
+	file, err := os.Create(filepath.Join(dir, "package.part"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString("part"); err != nil {
+		t.Fatal(err)
+	}
+	release := updatefeed.Release{Bytes: 8, PackageSHA256: strings.Repeat("a", 64)}
+	target := distributionOrigin() + "/packages/" + release.PackageSHA256 + ".exe"
+	recordPath := file.Name() + ".resume"
+	if err := saveCheckpoint(recordPath, resumeRecord{offerDigest(release), target, `"stable"`}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		raw, err := os.ReadFile(recordPath)
+		if err != nil || bytes.Contains(raw, []byte("://")) {
+			t.Fatal("legacy address was not removed before the request")
+		}
+		if req.Header.Get("Range") != "bytes=4-" || req.Header.Get("If-Range") != `"stable"` {
+			t.Fatal("valid legacy transfer was reset")
+		}
+		cancel()
+		return nil, context.Canceled
+	})}
+	if err := downloadWithRetry(ctx, client, file, release, "", nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
 func TestTransferHandlesChangedRepresentationAndRangeFallback(t *testing.T) {
 	for _, kind := range []string{"200", "416", "changed", "wrong total", "overlong"} {
 		t.Run(kind, func(t *testing.T) {
