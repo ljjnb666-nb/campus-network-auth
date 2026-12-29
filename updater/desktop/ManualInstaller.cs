@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -256,15 +256,15 @@ internal static class ManualInstaller
     }
 
     internal static void ApplySetup(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch,
-        bool damagedManifest = false, Action<string> report = null)
+        bool damagedManifest = false, Action<string> report = null, string confirmed = null)
     {
         using (DirectoryLease.Open(Path.GetDirectoryName(worker)))
         using (DirectoryLease.Open(Path.GetDirectoryName(root)))
-            ApplySetupWithLeases(worker, root, installed, target, resource, launch, damagedManifest, report);
+            ApplySetupWithLeases(worker, root, installed, target, resource, launch, damagedManifest, report, confirmed);
     }
 
     private static void ApplySetupWithLeases(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch,
-        bool damagedManifest, Action<string> report)
+        bool damagedManifest, Action<string> report, string confirmed)
     {
         if (report != null) report("正在检查磁盘空间并准备安装文件");
         RequireMinimumSetupSpace(worker, root, resource);
@@ -281,6 +281,12 @@ internal static class ManualInstaller
             output.Flush(true);
         }
         var backupId = SameVolume(worker, root) ? "" : Guid.NewGuid().ToString("N");
+        var backup = BackupDirectory(work, root, backupId);
+        if (backupId != "") DesktopUpdateLease.PreparePrivateBackupDirectory(backup, true);
+        string oldTree = installed == null ? "-" : DirectoryLease.Identity(root);
+        if (confirmed != null && confirmed != oldTree) throw new SecurityException("安装目录身份已变更。");
+        string backupIdentity = DirectoryLease.Identity(backup);
+        WriteJournalFile(Path.Combine(work, "tree-identities-v1"), oldTree + "\n" + backupIdentity);
         WriteJournalFile(Path.Combine(work, DestinationFile), root + "\n" + backupId);
         var pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
         var preparation = Path.Combine(work, "preparing");
@@ -300,15 +306,24 @@ internal static class ManualInstaller
         File.Move(preparation, pending);
         try
         {
-            var backup = BackupDirectory(work, root, backupId);
-            if (backupId != "") DesktopUpdateLease.PreparePrivateBackupDirectory(backup, true);
-            if (installed != null)
-                MoveInstallDirectory(root, Path.Combine(backup, "previous"));
+            using (var retained = DirectoryLease.Open(backup)) {
+                if (retained.ObjectID != backupIdentity) throw new SecurityException("安装备份目录身份已变更。");
+                if (installed != null)
+                    MoveInstallDirectory(root, Path.Combine(backup, "previous"), oldTree);
+            }
             if (report != null) report(ApplyingFiles);
-            launch(setup);
-            if (report != null) report(VerifyingFiles);
-            if (ReadInstalledVersion(root) != target || !IsHealthy(root))
-                throw new IOException("安装结果未通过版本和文件校验。");
+            var candidateStage = Path.Combine(Path.GetDirectoryName(root), "." + Product + "-prepare-" + Guid.NewGuid().ToString("N"));
+            DirectoryLease.CreateExclusive(candidateStage);
+            string candidateIdentity = DirectoryLease.Identity(candidateStage);
+            WriteJournalFile(Path.Combine(work, "candidate-identity-v1"), candidateIdentity);
+            MoveInstallDirectory(candidateStage, root, candidateIdentity);
+            using (var candidate = DirectoryLease.Open(root)) {
+                if (candidate.ObjectID != candidateIdentity) throw new SecurityException("待安装目录身份已变更。");
+                launch(setup);
+                if (report != null) report(VerifyingFiles);
+                if (ReadInstalledVersion(root) != target || !IsHealthy(root))
+                    throw new IOException("安装结果未通过版本和文件校验。");
+            }
         }
         catch (ManualInstallerProcess.SetupStopUnconfirmedException)
         {
@@ -364,13 +379,28 @@ internal static class ManualInstaller
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind, IntPtr info, uint size);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool CreateDirectory(string path, IntPtr security);
+
         private readonly System.Collections.Generic.List<SafeFileHandle> handles = new System.Collections.Generic.List<SafeFileHandle>();
         internal uint Volume { get; private set; }
+        internal string ObjectID { get; private set; }
 
-        internal static SafeFileHandle OpenObject(string path, bool directory)
+        private static string FormatIdentity(FileIdentity info) {
+            return info.Volume.ToString("X8") + info.IndexHigh.ToString("X8") + info.IndexLow.ToString("X8");
+        }
+
+        internal static string Identity(string path) { using (var lease = Open(path)) return lease.ObjectID; }
+
+        internal static void CreateExclusive(string path) {
+            if (!CreateDirectory(path, IntPtr.Zero)) throw new IOException("无法独占创建安装目录。");
+        }
+
+        internal static SafeFileHandle OpenObject(string path, bool directory, bool exclusive = false)
         {
             // OPEN_REPARSE_POINT and no delete sharing keep the inspected object pinned.
-            var handle = CreateFile(path, 0x80000000, directory ? 3u : 1u, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+            var handle = CreateFile(path, exclusive ? 0xC0000000 : 0x80000000,
+                exclusive ? 0u : directory ? 3u : 1u, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
             FileIdentity info;
             uint expected = directory ? 0x10u : 0u;
             if (handle.IsInvalid || !GetFileInformationByHandle(handle, out info) || (info.Attributes & 0x410) != expected ||
@@ -402,6 +432,7 @@ internal static class ManualInstaller
                 if (lease.handles.Count == 0 || !GetFileInformationByHandle(lease.handles[lease.handles.Count - 1], out info))
                     throw new IOException("无法确认安装卷身份。");
                 lease.Volume = info.Volume;
+                lease.ObjectID = FormatIdentity(info);
                 return lease;
             } catch { lease.Dispose(); throw; }
         }
@@ -411,13 +442,15 @@ internal static class ManualInstaller
             for (int i = handles.Count - 1; i >= 0; i--) handles[i].Dispose();
         }
 
-        internal static void Move(string source, string target, uint volume)
+        internal static void Move(string source, string target, uint volume, string expected)
         {
             using (var handle = CreateFile(source, 0x00010080, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
                 FileIdentity info;
                 if (handle.IsInvalid) throw new IOException("安装目录正被占用，无法移动。", new System.ComponentModel.Win32Exception());
                 if (!GetFileInformationByHandle(handle, out info) || (info.Attributes & 0x410) != 0x10 || info.Volume != volume)
                     throw new SecurityException("源安装目录的类型或卷已变化。");
+                if (expected != null && FormatIdentity(info) != expected)
+                    throw new SecurityException("待移动的安装目录身份已变更。");
                 byte[] name = Encoding.Unicode.GetBytes(target);
                 int lengthOffset = IntPtr.Size * 2;
                 int nameOffset = lengthOffset + sizeof(uint);
@@ -437,19 +470,46 @@ internal static class ManualInstaller
         }
     }
 
-    private static void MoveInstallDirectory(string source, string target)
+    private static void MoveInstallDirectory(string source, string target, string expected = null)
     {
         using (var from = DirectoryLease.Open(Path.GetDirectoryName(source)))
         using (var to = DirectoryLease.Open(Path.GetDirectoryName(target))) {
             if (from.Volume != to.Volume)
                 throw new SecurityException("安装目录无法在原卷上安全移动。");
-            DirectoryLease.Move(source, target, from.Volume);
+            DirectoryLease.Move(source, target, from.Volume, expected);
         }
     }
 
     private static string BackupDirectory(string work, string root, string id)
     {
         return id == "" ? work : Path.Combine(Path.GetDirectoryName(root), "." + Product + "-rollback-" + id);
+    }
+
+    internal static void WriteTreeEvidence(string work, string oldTree, string backup)
+    {
+        WriteJournalFile(Path.Combine(work, "tree-identities-v1"), oldTree + "\n" + DirectoryLease.Identity(backup));
+    }
+
+    internal static string CaptureTreeIdentity(string directory) { return DirectoryLease.Identity(directory); }
+
+    private static string[] ReadTreeEvidence(string work)
+    {
+        var values = ReadIdentityRecord(work, "tree-identities-v1").Split('\n');
+        if (values.Length != 2 || (values[0] != "-" && !ValidIdentity(values[0])) || !ValidIdentity(values[1]))
+            throw new SecurityException("安装恢复缺少有效的目录身份证据。");
+        return values;
+    }
+
+    private static bool ValidIdentity(string value) { return Regex.IsMatch(value, @"\A[A-F0-9]{24}\z"); }
+
+    private static string ReadIdentityRecord(string work, string name)
+    {
+        using (DirectoryLease.Open(work))
+        using (var input = new FileStream(DirectoryLease.OpenObject(Path.Combine(work, name), false), FileAccess.Read))
+        using (var text = new StreamReader(input, new UTF8Encoding(false, true))) {
+            if (input.Length > 64) throw new SecurityException("安装目录身份证据无效。");
+            return text.ReadToEnd();
+        }
     }
 
     private static string[] ReadDestination(string work)
@@ -513,83 +573,102 @@ internal static class ManualInstaller
 
         // Do not move any installation files until the previous Setup image is no longer in use.
         var image = Path.Combine(work, "VelopackSetup.exe");
-        if ((File.GetAttributes(image) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-            throw new SecurityException("手动安装恢复文件类型无效。");
-        using (var setup = new FileStream(image, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        using (DirectoryLease.Open(work))
+        using (var setup = DirectoryLease.OpenObject(image, false, exclusive: true))
         {
             var backup = BackupDirectory(work, root, id);
-            if (id != "" && Directory.Exists(backup)) DesktopUpdateLease.PreparePrivateBackupDirectory(backup, false);
+            string[] identities = ReadTreeEvidence(work);
+            if ((identities[0] == "-") != (installed == null)) throw new SecurityException("安装恢复记录与原目录不符。");
+            using (var backupLease = DirectoryLease.Open(backup)) {
+                if (backupLease.ObjectID != identities[1]) throw new SecurityException("安装备份目录身份已变更。");
+                if (id != "" && Directory.Exists(backup)) DesktopUpdateLease.PreparePrivateBackupDirectory(backup, false);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-            string jobRecord = Path.Combine(work, SetupJob);
-            if (PathExists(jobRecord)) ManualInstallerProcess.RequireStoppedJob(ReadSmallRecord(jobRecord));
+                string jobRecord = Path.Combine(work, SetupJob);
+                if (PathExists(jobRecord)) ManualInstallerProcess.RequireStoppedJob(ReadSmallRecord(jobRecord));
 #endif
-            var previous = Path.Combine(backup, "previous");
-            bool hasPrevious = Directory.Exists(previous);
+                var previous = Path.Combine(backup, "previous");
+                bool hasPrevious = Directory.Exists(previous);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-            if (PathExists(root) && (File.GetAttributes(root) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
-                throw new SecurityException("Invalid recovery destination.");
+                if (PathExists(root) && (File.GetAttributes(root) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                    throw new SecurityException("Invalid recovery destination.");
 #endif
-            if (installed != null)
-            {
-                if (ReadRecoveryVersion(hasPrevious ? previous : root, damaged) != installed)
-                    throw new IOException("旧版备份未通过版本校验。");
-            }
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-            bool recorded = PathExists(Path.Combine(work, ShellEvidence));
-            if (shellOnly || recorded)
-            {
-                if (installed == null || damaged || PathExists(previous))
-                    throw new SecurityException("Inconsistent shell recovery state.");
-                VerifyShellEvidence(work, root, id, installed, false);
-            }
-#endif
-            if (installed == null || hasPrevious)
-            {
-                if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
-                    throw new SecurityException("待恢复安装目录类型无效。");
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                if (installed == null)
+                if (installed != null)
                 {
-                    if (PathExists(root) && (File.GetAttributes(root) & FileAttributes.Directory) == 0)
-                        throw new SecurityException("Public recovery destination is not an installation directory.");
-                    if (restorePublicShell != null) restorePublicShell(work, root, destination);
-                    else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
-                        RestoreFreshShell(work, root, destination, uninstall,
-                            PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
+                    if (DirectoryLease.Identity(hasPrevious ? previous : root) != identities[0])
+                        throw new SecurityException("原安装目录身份已变更。");
+                    if (ReadRecoveryVersion(hasPrevious ? previous : root, damaged) != installed)
+                        throw new IOException("旧版备份未通过版本校验。");
+                }
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                bool recorded = PathExists(Path.Combine(work, ShellEvidence));
+                if (shellOnly || recorded)
+                {
+                    if (installed == null || damaged || PathExists(previous))
+                        throw new SecurityException("Inconsistent shell recovery state.");
+                    VerifyShellEvidence(work, root, id, installed, false);
                 }
 #endif
-                if (Directory.Exists(root))
-                    MoveInstallDirectory(root, Path.Combine(backup, "interrupted-" + Guid.NewGuid().ToString("N")));
-                if (installed != null) MoveInstallDirectory(previous, root);
-            }
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-            // Once previous has moved back, a pending retry validates root in place
-            // and skips both moves. Shell ownership failures must not strand the old tree.
-            if (installed != null)
-            {
-                try
+                if (installed == null || hasPrevious)
                 {
-                    if (restorePublicShell != null) restorePublicShell(work, root, destination);
-                    else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
-                        RestoreUpgradeShell(work, root, destination[1], installed, uninstall,
-                            PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
-                }
-                catch (Exception error)
-                {
-                    if (!shellOnly)
-                    {
-                        // The old client only recognizes pending. Never release that gate
-                        // without an intact, independently retryable shell journal.
-                        if (damaged || PathExists(previous)) throw;
-                        VerifyShellEvidence(work, root, id, installed, true);
-                        MoveDurably(pending, Path.Combine(work, ShellRetry));
+                    string candidate = null;
+                    if (PathExistsOnDisk(root)) {
+                        candidate = ReadIdentityRecord(work, "candidate-identity-v1");
+                        if (!ValidIdentity(candidate) || DirectoryLease.Identity(root) != candidate)
+                            throw new SecurityException("待恢复的安装目录身份已变更。");
                     }
-                    throw new IOException("旧版文件已恢复。卸载登记或快捷方式仍有冲突，已单独保留修复记录。请核对冲突后关闭客户端，重新运行本安装包重试。" + error.Message, error);
-                }
-            }
+                    if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                        throw new SecurityException("待恢复安装目录类型无效。");
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    if (installed == null)
+                    {
+                        if (PathExists(root) && (File.GetAttributes(root) & FileAttributes.Directory) == 0)
+                            throw new SecurityException("Public recovery destination is not an installation directory.");
+                        if (restorePublicShell != null) restorePublicShell(work, root, destination);
+                        else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
+                            RestoreFreshShell(work, root, destination, uninstall,
+                            PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
+                    }
 #endif
+                    if (Directory.Exists(root))
+                        MoveInstallDirectory(root, Path.Combine(backup, "interrupted-" + Guid.NewGuid().ToString("N")), candidate);
+                    if (installed != null) MoveInstallDirectory(previous, root, identities[0]);
+                }
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                // Once previous has moved back, a pending retry validates root in place
+                // and skips both moves. Shell ownership failures must not strand the old tree.
+                if (installed != null)
+                {
+                    try
+                    {
+                        if (restorePublicShell != null) restorePublicShell(work, root, destination);
+                        else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
+                            RestoreUpgradeShell(work, root, destination[1], installed, uninstall,
+                            PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
+                    }
+                    catch (Exception error)
+                    {
+                        if (!shellOnly)
+                        {
+                            // The old client only recognizes pending. Never release that gate
+                            // without an intact, independently retryable shell journal.
+                            if (damaged || PathExists(previous)) throw;
+                            VerifyShellEvidence(work, root, id, installed, true);
+                            MoveDurably(pending, Path.Combine(work, ShellRetry));
+                        }
+                        throw new IOException("旧版文件已恢复。卸载登记或快捷方式仍有冲突，已单独保留修复记录。请核对冲突后关闭客户端，重新运行本安装包重试。" + error.Message, error);
+                    }
+                }
+#endif
+            }
         }
         RetireJournal(worker, work, shellOnly ? ShellRetry : DesktopUpdateLease.ManualPending);
+    }
+
+    private static bool PathExistsOnDisk(string path)
+    {
+        try { File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     private const string ShellRetry = "shell-retry";
@@ -1221,6 +1300,7 @@ internal static class ManualInstaller
                     throw new IOException("所选位置已有程序。请通过原安装位置升级，或选择其他位置。");
             }
             var installTitle = (repairing ? "修复" : installed == null ? "安装" : "更新") + "澈知科技 " + target;
+            var confirmed = installed == null ? "-" : DirectoryLease.Identity(root);
             if (!ConfirmInstallation(installTitle, root, installed, repairing)) return 0;
             ShowInstallProgress(installTitle, report => {
                 using (var identity = WindowsIdentity.GetCurrent()) {
@@ -1238,7 +1318,7 @@ internal static class ManualInstaller
                                     throw new SecurityException("内层安装资源大小与构建记录不符。");
                                 ApplySetup(DesktopUpdateLease.PrepareWorkerDirectory(), destination, installed, target, resource,
                                     setup => RunSetup(setup, String.Equals(destination, defaultRoot, StringComparison.OrdinalIgnoreCase) ? null : destination),
-                                    damaged, report);
+                                    damaged, report, confirmed);
                             }
                         }
                     }
@@ -1248,10 +1328,17 @@ internal static class ManualInstaller
         }
         catch (Exception ex)
         {
-            string message = Regex.Replace(ex.Message, @"(?i)(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>]+", "");
-            MessageBox.Show(String.IsNullOrWhiteSpace(message) ? "安装未完成。请关闭客户端并重试。" : message,
-                Product, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(SafeFailureText(ex), Product, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
+    }
+
+    internal static string SafeFailureText(Exception error)
+    {
+        if (error is ManualInstallerProcess.SetupStopUnconfirmedException)
+            return "安装程序尚未确认停止。请重启 Windows 后重新运行此安装包。";
+        if (error is SecurityException)
+            return "安装文件或恢复记录未通过校验。请保留现有文件，并联系澈知科技支持。";
+        return "安装未完成。若提示恢复，请重新运行同一安装包。若仍无法完成，请联系澈知科技支持。";
     }
 }

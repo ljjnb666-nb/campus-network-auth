@@ -104,6 +104,8 @@ internal static class PublicFreshRecovery
                 File.WriteAllText(pending, "fresh");
                 string destinationFile = Path.Combine(work, "destination.txt");
                 File.WriteAllText(destinationFile, root + "\n");
+                ManualInstaller.WriteTreeEvidence(work, "-", work);
+                File.WriteAllText(Path.Combine(work, "candidate-identity-v1"), ManualInstaller.CaptureTreeIdentity(root));
                 File.WriteAllText(Path.Combine(work, "VelopackSetup.exe"), "fixture");
                 WriteLink(first, current);
                 WriteLink(second, current);
@@ -172,7 +174,13 @@ internal static class PublicFreshRecovery
         finally
         {
             Registry.CurrentUser.DeleteSubKeyTree(registryPath, false);
-            Directory.Delete(scratch, true);
+            for (int attempt = 0; Directory.Exists(scratch); attempt++) {
+                try { Directory.Delete(scratch, true); }
+                catch (IOException) {
+                    if (attempt == 5) throw;
+                    System.Threading.Thread.Sleep(100);
+                }
+            }
         }
     }
 }

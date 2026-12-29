@@ -94,6 +94,13 @@ internal static class ManualInstallerSmoke {
         Console.WriteLine("PASS embedded Setup digest, actual file lock and mutation refusal");
     }
 
+    private static void TestSafeErrorMessage() {
+        var raw = new Exception(@"example.invalid C:\fixture\private.txt \\server\share");
+        string displayed = ManualInstaller.SafeFailureText(raw);
+        Require(!displayed.Contains("example.invalid") && !displayed.Contains("private.txt") && !displayed.Contains("server"));
+        Console.WriteLine("PASS user-facing Setup failures do not expose raw domains or paths");
+    }
+
     private static void TestManualRecovery(string scratch, string oldManifest, Version oldVersion, Version target) {
         var worker = Path.Combine(scratch, "recovery-worker");
         var root = Path.Combine(scratch, "recovery-product");
@@ -107,7 +114,7 @@ internal static class ManualInstallerSmoke {
         using (var resource = new MemoryStream(new byte[] { 1, 2, 3 })) {
             try {
                 ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
-                    Require(!Directory.Exists(root));
+                    Require(Directory.Exists(root) && !Directory.Exists(current));
                     Directory.CreateDirectory(current);
                     throw new InvalidOperationException("simulated setup failure");
                 }, report: stages.Add);
@@ -124,8 +131,10 @@ internal static class ManualInstallerSmoke {
         var journal = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
         Directory.CreateDirectory(journal);
         File.WriteAllText(Path.Combine(journal, DesktopUpdateLease.ManualPending), oldVersion.ToString());
+        ManualInstaller.WriteTreeEvidence(journal, ManualInstaller.CaptureTreeIdentity(root), journal);
         Directory.Move(root, Path.Combine(journal, "previous"));
         Directory.CreateDirectory(current);
+        File.WriteAllText(Path.Combine(journal, "candidate-identity-v1"), ManualInstaller.CaptureTreeIdentity(root));
         var image = Path.Combine(journal, "VelopackSetup.exe");
         using (var busy = new FileStream(image, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) {
             try {
@@ -134,6 +143,24 @@ internal static class ManualInstallerSmoke {
             } catch (IOException) { }
         }
         Require(DesktopUpdateLease.HasManualRecovery(journal));
+        var proof = Path.Combine(journal, "tree-identities-v1");
+        File.Move(proof, proof + ".held");
+        try {
+            ManualInstaller.RestoreInterrupted(worker, root);
+            throw new Exception("Legacy recovery proceeded without directory evidence.");
+        } catch (IOException) { }
+        Require(Directory.Exists(root) && Directory.Exists(Path.Combine(journal, "previous")));
+        File.Move(proof + ".held", proof);
+        var replacement = root + "-unrelated";
+        Directory.Move(root, replacement);
+        Directory.CreateDirectory(root);
+        try {
+            ManualInstaller.RestoreInterrupted(worker, root);
+            throw new Exception("Replacement directory was accepted.");
+        } catch (System.Security.SecurityException) { }
+        Require(Directory.Exists(Path.Combine(journal, "previous")) && Directory.Exists(root));
+        Directory.Delete(root);
+        Directory.Move(replacement, root);
         ManualInstaller.RestoreInterrupted(worker, root);
         Require(!DesktopUpdateLease.HasManualRecovery(journal));
         ManualInstaller.RestoreInterrupted(worker, root);
@@ -162,7 +189,7 @@ internal static class ManualInstallerSmoke {
         Require(ManualInstaller.ValidateInstallRoot(Path.Combine(scratch, "CheZhiCampus"), worker) == Path.Combine(scratch, "CheZhiCampus"));
         try { ManualInstaller.ValidateInstallRoot(Path.Combine(worker, "CheZhiCampus"), worker); throw new Exception("Unsafe destination accepted."); }
         catch (IOException) { }
-        Console.WriteLine("PASS manual transaction rollback, interrupted recovery, busy-image refusal and commit with journal directory busy");
+        Console.WriteLine("PASS manual rollback, interrupted recovery, missing proof and replacement refusal, busy image and busy commit journal");
     }
 
     private static void TestCrossDriveRecovery(string scratch, string alternate, string manifest, Version oldVersion, Version target) {
@@ -174,7 +201,7 @@ internal static class ManualInstallerSmoke {
         using (var resource = new MemoryStream(new byte[] { 1 })) {
             try {
                 ManualInstaller.ApplySetup(worker, root, oldVersion, target, resource, delegate {
-                    Require(!Directory.Exists(root));
+                    Require(Directory.Exists(root) && !Directory.Exists(Path.Combine(root, "current")));
                     Directory.CreateDirectory(root);
                     File.WriteAllText(Path.Combine(root, "partial"), "discard");
                     throw new InvalidOperationException("isolated cross-drive failure");
@@ -203,6 +230,7 @@ internal static class ManualInstallerSmoke {
             return (int)ManualInstallerProcess.Run(Assembly.GetExecutingAssembly().Location);
         TestSetupProcess(args[0]);
         TestBoundSetup(args[0]);
+        TestSafeErrorMessage();
         const long reserve = 128L * 1024L * 1024L;
         Require(ManualInstaller.HasMinimumSetupSpace(10, reserve + 30, 0, true));
         Require(!ManualInstaller.HasMinimumSetupSpace(10, reserve + 29, 0, true));
