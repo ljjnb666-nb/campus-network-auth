@@ -23,7 +23,7 @@ class Stub {
         if(mode=="not-applicable"){Console.WriteLine("no-applicable-update");return 0;}
         if(mode=="latest" || mode=="withdrawn"){Console.WriteLine(mode=="latest"?"up-to-date":"no-release");return 0;}
         string hash=new string('a',64);
-        if(args[0]=="stage"){
+        if(args[0]=="stage-desktop"){
             if(args.Length!=2 || args[1]!=hash)return 1;
             if(mode=="invalid") { Console.WriteLine("stage-integrity"); return 1; }
             Console.Error.WriteLine("{\"phase\":\"downloading\",\"downloaded\":12582912,\"total\":25165824}");

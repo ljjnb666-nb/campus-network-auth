@@ -583,7 +583,7 @@ internal sealed class UpdatePanel : Form
             using (var hash = SHA256.Create()) {
                 string actual = BitConverter.ToString(hash.ComputeHash(image)).Replace("-", "");
                 if (!actual.Equals(UpdateBuildInfo.HelperHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Unexpected updater digest");
-                var info = new ProcessStartInfo(path, approved == null ? "check" : "stage " + digest) {
+                var info = new ProcessStartInfo(path, approved == null ? "check" : "stage-desktop " + digest) {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                     RedirectStandardInput = approved != null,
                     StandardOutputEncoding = new System.Text.UTF8Encoding(false),

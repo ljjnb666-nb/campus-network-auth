@@ -396,6 +396,10 @@ func validatePublicDistribution() error {
 }
 
 func run(operation, approved string, desktopPID uint32) error {
+	desktopStage := operation == "stage-desktop"
+	if desktopStage {
+		operation = "stage"
+	}
 	if operation == "validate-public-config" {
 		if approved != "" || desktopPID != 0 {
 			return errors.New("configuration validation takes no arguments")
@@ -511,10 +515,12 @@ func run(operation, approved string, desktopPID uint32) error {
 	install := func(release updatefeed.Release) error { return installStaged(root, release, refresh, desktopPID) }
 	var report func(transferEvent)
 	if operation == "stage" {
-		// The desktop sends one byte on cancel. EOF alone also occurs in CLI use.
+		// The desktop owns the redirected stdin writer for this download.
+		// Losing it must release the stage lock even if the UI could not send
+		// its cancel byte. A standalone stage may have no stdin.
 		go func() {
 			var signal [1]byte
-			if n, _ := os.Stdin.Read(signal[:]); n != 0 {
+			if n, err := os.Stdin.Read(signal[:]); n != 0 || desktopStage && err != nil {
 				cancel()
 			}
 		}()
@@ -683,7 +689,7 @@ func main() {
 		if os.Args[1] == "install" && errors.Is(err, wintransaction.ErrUnsafeInstallACL) {
 			fmt.Fprintln(os.Stdout, "ACLNO")
 		}
-		if os.Args[1] == "stage" {
+		if os.Args[1] == "stage" || os.Args[1] == "stage-desktop" {
 			code := "stage-failed"
 			switch {
 			case errors.Is(err, errPackageIntegrity), errors.Is(err, errUntrustedPublisher):
