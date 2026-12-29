@@ -4050,6 +4050,22 @@ internal static class Program
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
 
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct NativeWindowRect
+        {
+            internal int Left, Top, Right, Bottom;
+            internal Rectangle Bounds { get { return Rectangle.FromLTRB(Left, Top, Right, Bottom); } }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hwnd, out NativeWindowRect bounds);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hwnd);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hwnd);
+
         private void ArrangeRestoredPage()
         {
             LayoutRail();
@@ -4072,6 +4088,27 @@ internal static class Program
         protected override void WndProc(ref Message m)
         {
             const int WM_DPICHANGED=0x02E0, WM_SIZE=5, SIZE_RESTORED=0, SIZE_MINIMIZED=1, SIZE_MAXIMIZED=2;
+            const int WM_WINDOWPOSCHANGED = 0x0047;
+            NativeWindowRect nativeRestore;
+            if (m.Msg == WM_WINDOWPOSCHANGED && initialFramePrepared && Visible && !restoringWindow && !Disposing &&
+                !resourcesDisposed && (iconic || lastOpenState == FormWindowState.Maximized) &&
+                !IsIconic(m.HWnd) && !IsZoomed(m.HWnd) && GetWindowRect(m.HWnd, out nativeRestore))
+            {
+                // WinForms can reapply its saved client size after Windows has
+                // restored the outer rectangle, using different frame metrics.
+                // Keep the placement just applied by Windows and present once.
+                restoringWindow = true;
+                try
+                {
+                    base.WndProc(ref m);
+                    if (WindowState == FormWindowState.Normal && Bounds != nativeRestore.Bounds)
+                        Bounds = nativeRestore.Bounds;
+                    ArrangeRestoredPage();
+                    PresentRestoredPage();
+                }
+                finally { restoringWindow = false; }
+                return;
+            }
             if(m.Msg==WM_SIZE)
             {
                 int size=m.WParam.ToInt32();
@@ -4246,9 +4283,7 @@ internal static class Program
                 foreach (int page in new[] { 0, 1, 2, 3, 4, 5, 6, 7 })
                 {
                     if (page == 7) Navigate(Workspace.All); else navigation[page].PerformClick();
-                    // User sizing is expressed in outer-window pixels. Writing
-                    // ClientSize instead leaves a managed client-size restore
-                    // request in WinForms, which is not part of a caption resize.
+                    // Exercise the outer-window geometry used during a caption resize.
                     SendMessage(Handle, WM_ENTERSIZEMOVE, IntPtr.Zero, IntPtr.Zero);
                     try {
                         for (int frame = 0; frame <= 12; frame++)
