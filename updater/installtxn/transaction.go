@@ -120,6 +120,22 @@ func Recover(root string, a Adapter) error {
 	return nil
 }
 
+// RollbackUnstarted reverses the durable decision only when the caller has
+// confirmed the child never received commit and has already exited.
+func RollbackUnstarted(root string, a Adapter, reason error) error {
+	state, err := load(root)
+	if err != nil {
+		return errors.Join(reason, err)
+	}
+	if state != committed {
+		return errors.Join(reason, errors.New("missing committed marker for unstarted candidate"))
+	}
+	if err := os.Remove(filepath.Join(root, string(committed))); err != nil {
+		return errors.Join(reason, err)
+	}
+	return rollback(root, a, reason)
+}
+
 // Install records a restoration obligation before running the installer.
 func Install(root string, a Adapter) error {
 	state, err := load(root)

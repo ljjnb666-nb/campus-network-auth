@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+	"unsafe"
 
 	"chezhi.local/windowsupdater/installtxn"
 	"chezhi.local/windowsupdater/internal/wintransaction"
@@ -266,46 +268,62 @@ func (i *Installation) VerifyApplied(path string, candidate velopackbundle.Ident
 // OpenVerifiedProgram pins the verified application tree until the caller
 // receives the startup receipt. The leases prohibit replacement as well as
 // in-place writes to the executable, config, SDK and other packaged files.
-func (i *Installation) OpenVerifiedProgram(path string, candidate velopackbundle.Identity) (string, func(), error) {
+func (i *Installation) OpenVerifiedProgram(path string, candidate velopackbundle.Identity) (string, func() error, func(), error) {
 	closePackagePath, err := wintransaction.LeaseDirectories(filepath.Dir(path))
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	defer closePackagePath()
 	bundle, err := wintransaction.OpenReadLocked(path)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	defer bundle.Close()
 	return i.openVerifiedProgram(bundle, candidate)
 }
 
-func (i *Installation) OpenRestoredProgram(old velopackbundle.Identity) (string, func(), error) {
+func (i *Installation) OpenRestoredProgram(old velopackbundle.Identity) (string, func() error, func(), error) {
 	bundle, err := installtxn.OpenRollback(i.journal, wintransaction.OpenReadLocked)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	defer bundle.Close()
 	return i.openVerifiedProgram(bundle, old)
 }
 
-func (i *Installation) openVerifiedProgram(bundle *os.File, candidate velopackbundle.Identity) (string, func(), error) {
+func (i *Installation) openVerifiedProgram(bundle *os.File, candidate velopackbundle.Identity) (string, func() error, func(), error) {
 	current := filepath.Join(i.root, "current")
 	var held []func()
+	files := make(map[string]*os.File)
+	var once sync.Once
 	release := func() {
-		for index := len(held) - 1; index >= 0; index-- {
-			held[index]()
-		}
+		once.Do(func() {
+			for index := len(held) - 1; index >= 0; index-- {
+				held[index]()
+			}
+		})
 	}
+	closeCurrent, err := wintransaction.LeaseDirectories(current)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	held = append(held, closeCurrent)
+	guard, closeWatch, err := watchStartupMembers(current)
+	if err != nil {
+		release()
+		return "", nil, nil, err
+	}
+	held = append(held, closeWatch)
 	for _, name := range []string{"Update.exe", candidate.ID + ".exe"} {
 		file, err := wintransaction.OpenReadLocked(filepath.Join(i.root, name))
 		if err != nil {
 			release()
-			return "", nil, err
+			return "", nil, nil, err
 		}
 		held = append(held, func() { _ = file.Close() })
+		files[name] = file
 	}
-	err := filepath.WalkDir(current, func(path string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(current, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -319,18 +337,88 @@ func (i *Installation) openVerifiedProgram(bundle *os.File, candidate velopackbu
 		file, err := wintransaction.OpenReadLocked(path)
 		if err == nil {
 			held = append(held, func() { _ = file.Close() })
+			relative, relErr := filepath.Rel(i.root, path)
+			if relErr != nil {
+				return relErr
+			}
+			files[filepath.ToSlash(relative)] = file
 		}
 		return err
 	})
 	if err == nil {
-		err = i.verifyInstalled(bundle, candidate)
+		var info os.FileInfo
+		info, err = bundle.Stat()
+		if err == nil {
+			err = velopackbundle.VerifyInstalled(bundle, info.Size(), candidate, heldInstallation{root: os.DirFS(i.root), files: files})
+		}
+	}
+	if err == nil {
+		err = guard()
 	}
 	if err != nil {
 		release()
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return filepath.Join(current, candidate.MainExe), release, nil
+	return filepath.Join(current, candidate.MainExe), guard, release, nil
 }
+
+var startupNotifications = windows.NewLazySystemDLL("kernel32.dll")
+
+func watchStartupMembers(current string) (func() error, func(), error) {
+	path, err := windows.UTF16PtrFromString(current)
+	if err != nil {
+		return nil, nil, err
+	}
+	handle, _, err := startupNotifications.NewProc("FindFirstChangeNotificationW").Call(uintptr(unsafe.Pointer(path)), 1, 3)
+	if handle == uintptr(windows.InvalidHandle) {
+		return nil, nil, err
+	}
+	return func() error {
+		status, err := windows.WaitForSingleObject(windows.Handle(handle), 0)
+		if err != nil {
+			return err
+		}
+		if status != uint32(windows.WAIT_TIMEOUT) {
+			return errors.New("installation membership changed during startup")
+		}
+		return nil
+	}, func() { startupNotifications.NewProc("FindCloseChangeNotification").Call(handle) }, nil
+}
+
+// Enumerate the live namespace for exact-set validation but never reopen an
+// application file by name when authenticating its contents.
+type heldInstallation struct {
+	root  fs.FS
+	files map[string]*os.File
+}
+
+func (h heldInstallation) ReadDir(name string) ([]fs.DirEntry, error) {
+	return fs.ReadDir(h.root, name)
+}
+
+func (h heldInstallation) Open(name string) (fs.File, error) {
+	if name == "." || name == "current" {
+		return h.root.Open(name)
+	}
+	file := h.files[name]
+	if file == nil {
+		// fs.WalkDir stats the starting directory before enumeration.
+		return nil, errors.New("installation member has no read lease")
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return heldMember{Reader: io.NewSectionReader(file, 0, info.Size()), info: info}, nil
+}
+
+type heldMember struct {
+	io.Reader
+	info fs.FileInfo
+}
+
+func (f heldMember) Stat() (fs.FileInfo, error) { return f.info, nil }
+func (f heldMember) Close() error               { return nil }
 
 func (i *Installation) VerifyRestored(old velopackbundle.Identity) error {
 	bundle, err := installtxn.OpenRollback(i.journal, wintransaction.OpenReadLocked)

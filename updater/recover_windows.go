@@ -93,7 +93,7 @@ func readRecoveryPlan(journal string) (version, pin string, err error) {
 }
 
 func (t *desktopTransaction) restartOld() error {
-	receipt, err := t.startVerified(t.old.Version, func() (string, func(), error) {
+	receipt, err := t.startVerified(t.old.Version, func() (string, func() error, func(), error) {
 		return t.installation.OpenRestoredProgram(t.old)
 	})
 	if err != nil {

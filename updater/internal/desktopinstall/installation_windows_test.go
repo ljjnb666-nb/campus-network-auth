@@ -53,21 +53,30 @@ func TestVerifiedStartupPinsRuntimeTree(t *testing.T) {
 	}
 	install := &Installation{root: root}
 	identity := velopackbundle.Identity{ID: "Fixture", Version: "1.0.3", MainExe: "Fixture.exe"}
-	_, release, err := install.OpenVerifiedProgram(packagePath, identity)
+	_, guard, release, err := install.OpenVerifiedProgram(packagePath, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sdk := filepath.Join(root, "current", "deps", "Native.dll")
 	writeErr := os.WriteFile(sdk, []byte("new"), 0600)
 	renameErr := os.Rename(filepath.Dir(sdk), filepath.Join(root, "renamed"))
+	if err := os.WriteFile(filepath.Join(root, "current", "unexpected.fixture"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard(); err == nil {
+		t.Fatal("new startup member was not detected")
+	}
 	release()
+	if err := os.Remove(filepath.Join(root, "current", "unexpected.fixture")); err != nil {
+		t.Fatal(err)
+	}
 	if writeErr == nil || renameErr == nil {
 		t.Fatal("runtime file or directory was mutable while pinned")
 	}
 	if err := os.WriteFile(sdk, []byte("new"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, release, err := install.OpenVerifiedProgram(packagePath, identity); err == nil {
+	if _, _, release, err := install.OpenVerifiedProgram(packagePath, identity); err == nil {
 		release()
 		t.Fatal("changed dependency passed startup verification")
 	}

@@ -185,23 +185,26 @@ func (t *desktopTransaction) VerifyNew() error {
 	}
 	var err error
 	t.report("正在启动并检查新版本")
-	t.receipt, err = t.startVerified(t.candidate.Version, func() (string, func(), error) {
+	t.receipt, err = t.startVerified(t.candidate.Version, func() (string, func() error, func(), error) {
 		return t.installation.OpenVerifiedProgram(t.payload, t.candidate)
 	})
 	return err
 }
 
-func (t *desktopTransaction) startVerified(version string, open func() (string, func(), error)) (*startup.Receipt, error) {
-	program, release, err := open()
+func (t *desktopTransaction) startVerified(version string, open func() (string, func() error, func(), error)) (*startup.Receipt, error) {
+	program, guard, release, err := open()
 	if err != nil {
 		return nil, err
 	}
-	defer release()
 	t.unlock()
-	return startup.Start(program, filepath.Dir(program), version, nil, 30*time.Second)
+	return startup.StartWithLease(program, filepath.Dir(program), version, nil, 30*time.Second, guard, release)
 }
 
 func (t *desktopTransaction) Restore() error {
+	if t.receipt != nil {
+		t.receipt.Abort()
+		t.receipt = nil
+	}
 	t.report("安装遇到问题，正在恢复原版本")
 	if err := t.lock(); err != nil {
 		return err
@@ -515,6 +518,13 @@ func (t *desktopTransaction) install(payload string) error {
 		return err
 	}
 	if err := t.receipt.Commit(); err != nil {
+		if errors.Is(err, startup.ErrChangedBeforeCommit) {
+			result := installtxn.RollbackUnstarted(journal, t, err)
+			if t.workerPin != "" && errors.Is(result, installtxn.ErrRecovered) {
+				return errors.Join(result, t.restartOld())
+			}
+			return result
+		}
 		return fmt.Errorf("release committed but desktop restart was not confirmed: %w", err)
 	}
 	t.report("安装完成")
