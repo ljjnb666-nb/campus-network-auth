@@ -417,7 +417,9 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 		return err
 	}
 	tx.workerPin = hex.EncodeToString(image)
-	tx.openProgress = func() (func(string), func()) { return showWorkerProgress(release.Version) }
+	tx.openProgress = func() (func(string), func()) {
+		return showWorkerProgress(release.Version, filepath.Join(root, "current", desktopExe))
+	}
 
 	return tx.applyApprovedOffer(cache, release, refresh, func() error {
 		return awaitDesktopExit(desktopPID, os.Stdin, os.Stdout)

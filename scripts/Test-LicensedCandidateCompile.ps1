@@ -189,7 +189,7 @@ internal static class CandidateTrust {
         $manualSources=@('updater/desktop/ManualInstaller.cs','updater/desktop/ManualInstallerProcess.cs') |
             ForEach-Object { (Join-Path $root $_) }
         & $csc /nologo /platform:x64 /main:UpdateSurfaceFixture /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL `
-            "/out:$surface" "/win32manifest:$(Join-Path $root 'app.manifest')" /r:System.Xml.dll $refs $sources $trust `
+            "/out:$surface" "/win32manifest:$(Join-Path $root 'app.manifest')" "/win32icon:$(Join-Path $root 'chezhi.ico')" /r:System.Xml.dll $refs $sources $trust `
             $updateSource $handoffFixture $manualSources $publicTrust (Join-Path $updateFixture 'UpdateSurfaceFixture.cs')
         if ($LASTEXITCODE) { throw 'Update and installer surface compile failed.' }
         $surfaceArguments = @($evidence)

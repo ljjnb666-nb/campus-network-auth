@@ -13,6 +13,8 @@ internal static class Program {
         internal static DialogResult Reply;
         internal static Button ActionButton(string text,bool primary=false) { return new Button { Text=text }; }
         internal static void Frame(Form f,string title,int w,int h,Control body,params Button[] actions) {
+            f.AccessibleName = title;
+            f.ClientSize = new System.Drawing.Size(w,h);
             f.Controls.Add(body);
             foreach(var button in actions) f.Controls.Add(button);
         }
@@ -25,8 +27,8 @@ internal static class Program {
 }
 internal sealed class DesktopUpdateSpaceException : IOException {}
 internal static class ManualChoice {
-    static T Field<T>(UpdatePanel panel,string name) {
-        return (T)typeof(UpdatePanel).GetField(name,BindingFlags.NonPublic|BindingFlags.Instance).GetValue(panel);
+    static T Field<T>(Form panel,string name) {
+        return (T)panel.GetType().GetField(name,BindingFlags.NonPublic|BindingFlags.Instance).GetValue(panel);
     }
     static void Click(UpdatePanel p,string name) {
         Button button=Field<Button>(p,name);
@@ -40,6 +42,21 @@ internal static class ManualChoice {
         var elapsed=Stopwatch.StartNew();
         while(!done() && elapsed.Elapsed.TotalSeconds<seconds) { Application.DoEvents(); Thread.Sleep(10); }
         Require(done(),message);
+    }
+    static void Download(UpdatePanel panel, Action<Form> assertAndClose) {
+        Exception failure = null;
+        using (var watch = new System.Windows.Forms.Timer { Interval = 30 }) {
+            watch.Tick += delegate {
+                var dialog = Field<Form>(panel,"downloadDialog");
+                if (dialog == null || !dialog.Visible) return;
+                watch.Stop();
+                try { assertAndClose(dialog); } catch (Exception ex) { failure = ex; }
+                finally { dialog.Close(); }
+            };
+            watch.Start();
+            Click(panel,"download");
+        }
+        if (failure != null) throw failure;
     }
     static bool HelperIdle() {
         return (int)typeof(UpdatePanel).GetField("helperInUse",BindingFlags.NonPublic|BindingFlags.Static).GetValue(null)==0;
@@ -159,18 +176,22 @@ internal static class ManualChoice {
                 Require(!notes.Text.Contains("example.invalid") && !notes.Text.Contains("https://"),"URL in notes");
                 Require(Field<Button>(p,"download").Text=="下载更新","incorrect download action");
                 Environment.SetEnvironmentVariable("MANUAL_FIXTURE","interrupted");
-                Click(p,"download");
-                Until(() => Field<Label>(p,"state").Text.Contains("自动重连"),3,"no reconnection status");
-                Require(Field<ProgressBar>(p,"transferBar").Value==500 && Field<Label>(p,"transferDetail").Text.Contains("50"),"incorrect progress");
-                Require(!Field<Button>(p,"download").Enabled && !Field<Button>(p,"install").Enabled,"concurrent stage enabled");
-                Click(p,"cancel"); Wait(p);
+                Download(p, dialog => {
+                    Until(() => Field<Label>(dialog,"networkState").Text.Contains("秒后重连"),3,"no reconnection status");
+                    Require(Field<ProgressBar>(dialog,"transferBar").Value==500 && Field<Label>(dialog,"transferDetail").Text.Contains("50"),"incorrect progress");
+                    Require(!Field<Button>(dialog,"primary").Visible,"unexpected progress action");
+                });
                 Until(() => File.Exists("stage-cancelled") && HelperIdle(),3,"helper did not receive cancel signal");
-                Require(!File.Exists("staged") && Field<Button>(p,"download").Text=="重试下载","cancel did not offer retry");
+                Require(!File.Exists("staged") && Field<Button>(p,"download").Enabled,"cancel did not offer download resume");
                 Environment.SetEnvironmentVariable("MANUAL_FIXTURE","invalid");
-                Click(p,"download"); Wait(p);
-                Require(Field<Label>(p,"state").Text.Contains("签名校验") && !Field<Button>(p,"install").Enabled,"invalid package became installable");
-                Environment.SetEnvironmentVariable("MANUAL_FIXTURE","offer");
-                Click(p,"download"); Wait(p);
+                Download(p, dialog => {
+                    Until(() => Field<Label>(dialog,"networkState").Text.Contains("签名校验"),3,"missing signature failure");
+                    var retry = Field<Button>(dialog,"primary");
+                    Require(retry.Visible && retry.Text=="重试下载" && !Field<Button>(p,"install").Enabled,"invalid package became installable");
+                    Environment.SetEnvironmentVariable("MANUAL_FIXTURE","offer");
+                    retry.PerformClick();
+                    Until(() => Field<Label>(dialog,"networkState").Text.Contains("校验通过"),3,"retry did not finish");
+                });
                 Require(File.Exists("staged") && installs==0 && Program.DialogUI.Prompts==0 && Field<Button>(p,"install").Enabled,"stage");
                 Program.DialogUI.Reply=DialogResult.No;
                 Click(p,"install"); Require(installs==0,"declined install");

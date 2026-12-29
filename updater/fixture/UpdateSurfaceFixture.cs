@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -77,52 +77,95 @@ internal static class UpdateSurfaceFixture
                 Require(main.CheckAdaptiveLayoutForTest(), "adaptive layout regression");
             }
 
-            Environment.SetEnvironmentVariable("MANUAL_FIXTURE", "interrupted");
-            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-            using (var update = new UpdatePanel(new UpdatePanel.Offer {
-                version = "1.0.9", offer_sha256 = new string('a',64), bytes = 25165824, notes = "更新传输与安装体验"
-            }, onInstall: _ => System.Threading.Tasks.Task.FromResult(false))) {
-                update.Show();
-                Field<Button>(update, "download").PerformClick();
-                var stage = Field<Label>(update, "state");
-                try { Wait(() => stage.Text.Contains("自动重连"), "transfer progress not shown"); }
-                catch (InvalidOperationException ex) { throw new InvalidOperationException(ex.Message + ": " + stage.Text); }
-                var bar = Field<ProgressBar>(update, "transferBar");
-                Require(bar.Visible && bar.Value == 500 && bar.Height >= 10, "transfer progress geometry or value");
-                Snapshot(update, evidence, "update-reconnecting");
-                Field<Button>(update, "cancel").PerformClick();
-                Wait(() => File.Exists("stage-cancelled") &&
-                    (int)typeof(UpdatePanel).GetField("helperInUse", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) == 0,
-                    "transfer helper was not cancelled and released");
-            }
 
-            bool captured = false;
-            using (var inspect = new System.Windows.Forms.Timer { Interval = 30 }) {
+            CheckDownloadDialog(evidence, 1.0f, "interrupted", "update-reconnecting");
+            CheckDownloadDialog(evidence, 1.5f, "interrupted", "update-reconnecting-150");
+            CheckDownloadDialog(evidence, 1.0f, "offer", "update-download-ready");
+
+            var captures = new HashSet<string>();
+            using (var inspect = new System.Windows.Forms.Timer { Interval = 25 }) {
                 inspect.Tick += delegate {
-                    var window = Application.OpenForms.Cast<Form>().FirstOrDefault(form => form.AccessibleName == "安装澈知科技（夹具）");
-                    if (window == null || captured) return;
-                    var card = window.Controls.OfType<TableLayoutPanel>().Single();
-                    var bar = card.Controls.OfType<ProgressBar>().Single();
-                    if (!card.GetControlFromPosition(0,0).Text.Contains("核验")) return;
-                    captured = bar.Style == ProgressBarStyle.Marquee && bar.Visible && bar.ClientSize.Width > 0;
-                    Snapshot(window, evidence, "manual-install-verifying");
+                    var window = Application.OpenForms.Cast<Form>().FirstOrDefault(form => form.AccessibleName == "安装澈知科技 1.0.9");
+                    if (window == null) return;
+                    var card = window.Controls.OfType<TableLayoutPanel>().First(c => c.RowCount == 4);
+                    string stage = card.GetControlFromPosition(0, 1).Text;
+                    string name = stage == ManualInstaller.ApplyingFiles ? "manual-install-applying" :
+                        stage == ManualInstaller.VerifyingFiles ? "manual-install-verifying" :
+                        stage == "安装完成" ? "manual-install-complete" : "";
+                    if (name.Length == 0 || !captures.Add(name)) return;
+                    Snapshot(window, evidence, name);
+                    if (stage == "安装完成") ((Button)window.AcceptButton).PerformClick();
                 };
                 inspect.Start();
-                ManualInstaller.ShowInstallProgress("安装澈知科技（夹具）", report => {
-                    WaitForFileStage(report);
+                ManualInstaller.ShowInstallProgress("安装澈知科技 1.0.9", report => {
+                    report(ManualInstaller.ApplyingFiles);
+                    Thread.Sleep(350);
+                    report(ManualInstaller.VerifyingFiles);
+                    Thread.Sleep(350);
                 });
             }
-            Require(captured, "installer indeterminate verification phase not shown");
+            Require(captures.Count == 3, "installer stage views not shown");
+
             Console.WriteLine("PASS public main first visible layout, tray, native restore, navigation, adaptive layout, transfer UI and installer phase UI");
             return 0;
         } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
 
-    private static void WaitForFileStage(Action<string> report)
+
+    private static void CheckDownloadDialog(string evidence, float scale, string mode, string screenshot)
     {
-        report("正在核验已安装的版本和文件");
-        Thread.Sleep(500);
+        Environment.SetEnvironmentVariable("MANUAL_FIXTURE", mode);
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        if (File.Exists("stage-cancelled")) File.Delete("stage-cancelled");
+        using (var update = new UpdatePanel(new UpdatePanel.Offer {
+            version = "1.0.9", offer_sha256 = new string('a',64), bytes = 25165824, notes = "更新传输与安装体验"
+        }, onInstall: _ => System.Threading.Tasks.Task.FromResult(false)))
+        using (var inspect = new System.Windows.Forms.Timer { Interval = 25 }) {
+            Exception failure = null;
+            bool captured = false;
+            bool resized = false;
+            var elapsed = Stopwatch.StartNew();
+            update.Show();
+            inspect.Tick += delegate {
+                var dialog = Field<Form>(update, "downloadDialog");
+                if (dialog == null || !dialog.Visible) return;
+                try {
+                    var phase = Field<Label>(dialog, "networkState");
+                    if (elapsed.ElapsedMilliseconds > 5000) throw new InvalidOperationException("transfer did not reach phase: " + phase.Text);
+                    bool ready = mode == "offer" ? phase.Text.Contains("校验通过") : phase.Text.Contains("秒后重连");
+                    if (!ready) return;
+                    inspect.Stop();
+                    if (!resized && scale != 1f) {
+                        dialog.Scale(new SizeF(scale, scale));
+                        resized = true;
+                    }
+                    var bar = Field<ProgressBar>(dialog, "transferBar");
+                    var metrics = Field<Label>(dialog, "transferDetail");
+                    var primary = Field<Button>(dialog, "primary");
+                    var close = Field<Button>(dialog, "close");
+                    bool complete = mode == "offer";
+                    Require(dialog.Owner == update && dialog.AccessibleName.Contains("1.0.9"), "download window owner or target");
+                    Require(bar.Visible && bar.Value == (complete ? 1000 : 500) && bar.Height >= 10, "transfer progress geometry or value");
+                    Require(metrics.Width >= TextRenderer.MeasureText(metrics.Text, metrics.Font).Width && metrics.ClientSize.Height >= metrics.Font.Height,
+                        "transfer bytes or percentage clipped under scaling");
+                    Require(metrics.Text.Contains(complete ? "24.00" : "12.00") && !phase.Text.Contains("://"), "transfer bytes or network state");
+                    Require(primary.Visible == complete && close.Visible && close.Enabled && (!complete || primary.Enabled),
+                        "unexpected action set");
+                    Snapshot(dialog, evidence, screenshot);
+                    captured = true;
+                    close.PerformClick();
+                } catch (Exception ex) { failure = ex; dialog.Close(); }
+            };
+            inspect.Start();
+            Field<Button>(update, "download").PerformClick();
+            if (failure != null) throw failure;
+            Require(captured, "download dialog did not open");
+            if (mode == "interrupted") Wait(() => File.Exists("stage-cancelled") &&
+                (int)typeof(UpdatePanel).GetField("helperInUse", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) == 0,
+                "transfer helper was not cancelled and released");
+        }
     }
+
 
     private static void CheckPinnedRollback(string baseline)
     {

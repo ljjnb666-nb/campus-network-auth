@@ -208,6 +208,7 @@ $($expectedFiles -join [Environment]::NewLine)
         [string[]]$manualDefines = @(if ($PublicFirstInstall) { '/define:CHEZHI_PUBLIC_FIRST_INSTALL' })
         & $csc @manualDefines /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll "/out:$manual" `
             "/win32manifest:$(Join-Path $PSScriptRoot '../app.manifest')" `
+            "/win32icon:$(Join-Path $PSScriptRoot '../chezhi.ico')" `
             "/resource:$($setups[0].FullName),VelopackSetup" $settings `
             (Join-Path $PSScriptRoot 'desktop/ManualInstaller.cs') (Join-Path $PSScriptRoot 'desktop/ManualInstallerProcess.cs') `
             (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')

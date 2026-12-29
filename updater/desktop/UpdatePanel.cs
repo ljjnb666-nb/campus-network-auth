@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -43,9 +43,6 @@ internal sealed class UpdatePanel : Form
     }
 
     private readonly Label state = new Label();
-    private readonly Label transferDetail = new Label { Dock = DockStyle.Fill };
-    private readonly ProgressBar transferBar = new TransferMeter { Dock = DockStyle.Fill, Maximum = 1000, AccessibleName = "下载进度" };
-    private readonly TableLayoutPanel transferLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
     private readonly RichTextBox notes = new RichTextBox { DetectUrls=false };
 #if CHEZHI_LICENSED
     private readonly Button check = Program.DialogUI.ActionButton("检查更新",true);
@@ -57,7 +54,7 @@ internal sealed class UpdatePanel : Form
     private readonly Button cancel = new Button();
 #endif
     private CancellationTokenSource operation;
-    private bool downloading;
+    private DownloadDialog downloadDialog;
     private Offer selectedOffer;
     private readonly Action<Offer> onOffer;
     private readonly Func<bool> canUpdate;
@@ -90,6 +87,7 @@ internal sealed class UpdatePanel : Form
     {
         if (checkOnly) return;
         if (operation != null) operation.Cancel();
+        if (downloadDialog != null) downloadDialog.Close();
         check.Enabled = download.Enabled = false;
 #if CHEZHI_DESKTOP_HANDOFF
         install.Enabled = false;
@@ -147,11 +145,10 @@ internal sealed class UpdatePanel : Form
         ClientSize = new Size(550, 350);
         MinimumSize = new Size(480, 300);
         StartPosition = FormStartPosition.CenterParent;
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), RowCount = 5, ColumnCount = 1 };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), RowCount = 4, ColumnCount = 1 };
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         layout.Controls.Add(new Label { Text = "当前版本 " + UpdateBuildInfo.Version, Dock = DockStyle.Fill, AutoEllipsis = true }, 0, 0);
         state.Dock = DockStyle.Fill;
@@ -161,13 +158,6 @@ internal sealed class UpdatePanel : Form
         notes.ScrollBars = RichTextBoxScrollBars.Vertical;
         notes.Dock = DockStyle.Fill;
         layout.Controls.Add(notes, 0, 2);
-        transferLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
-        transferLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
-        transferLayout.Controls.Add(transferDetail, 0, 0);
-        transferLayout.Controls.Add(transferBar, 0, 1);
-        layout.Controls.Add(transferLayout, 0, 3);
-        transferLayout.Visible = false;
-        transferLayout.Tag = layout.RowStyles[3];
 #if !CHEZHI_LICENSED
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         check.Text = "检查更新";
@@ -194,7 +184,7 @@ internal sealed class UpdatePanel : Form
 #if CHEZHI_LICENSED
         layout.BackColor=notes.BackColor=Color.White;
         layout.Padding=Padding.Empty;
-        layout.RowStyles[4].Height=0;
+        layout.RowStyles[3].Height=0;
         notes.BorderStyle=BorderStyle.None;
         notes.TabStop=false;
         Program.DialogUI.Frame(this,"软件更新",580,390,layout,check,download,cancel
@@ -211,29 +201,25 @@ internal sealed class UpdatePanel : Form
             action.ForeColor = action == cancel ? ForeColor : Color.White;
             action.Cursor = Cursors.Hand;
         }
-        layout.Controls.Add(actions, 0, 4);
+        layout.Controls.Add(actions, 0, 3);
         Controls.Add(layout);
 #endif
-        check.Click += async delegate { await Perform(false); };
+        check.Click += async delegate { await Check(); };
         download.Visible = !checkOnly;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
         cancel.Text = "关闭";
 #endif
-        download.Click += async delegate { await Perform(true); };
+        download.Click += async delegate { await ShowDownload(); };
         cancel.Click += delegate {
-            if (operation != null) {
-                operation.Cancel();
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                if (!downloading) Close();
+            if (operation != null) operation.Cancel();
+#if CHEZHI_DESKTOP_HANDOFF
+            if (preparingInstall) return;
 #endif
-            }
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-            else if (!preparingInstall) Close();
-#endif
+            Close();
         };
         FormClosing += delegate { if (operation != null) operation.Cancel(); };
         SetOffer(initial);
-        Shown += async delegate { if (initial == null) await Perform(false); };
+        Shown += async delegate { if (initial == null) await Check(); };
     }
 
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -250,9 +236,12 @@ internal sealed class UpdatePanel : Form
         selectedOffer = offer;
         download.Text = "下载更新";
         download.Enabled = !checkOnly && offer != null;
-        cancel.Enabled = false;
+        download.Visible = download.Enabled;
+        cancel.Enabled = true;
+        cancel.Text = "关闭";
 #if CHEZHI_DESKTOP_HANDOFF
         install.Enabled = false;
+        install.Visible = false;
 #endif
         if (offer == null) {
             state.Text = "暂无可用更新";
@@ -269,59 +258,21 @@ internal sealed class UpdatePanel : Form
         }
     }
 
-    private void ShowTransfer(Transfer value)
-    {
-        transferLayout.Visible = true;
-        ((RowStyle)transferLayout.Tag).Height = Math.Max(52, transferDetail.Font.Height * 3);
-        long total = value != null && value.total > 0 ? value.total : selectedOffer == null ? 0 : selectedOffer.bytes;
-        long received = value == null ? 0 : Math.Max(0, Math.Min(total, value.downloaded));
-        transferBar.Value = total > 0 ? (int)(received * transferBar.Maximum / total) : 0;
-        transferBar.Invalidate();
-        transferDetail.Text = total > 0 ? String.Format("{0:P1}   ·   {1} / {2}", (double)received / total,
-            FormatTransferBytes(received), FormatTransferBytes(total)) : "正在核对更新信息…";
-    }
 
-    private static string FormatTransferBytes(long bytes)
+    private async Task Check()
     {
-        if (bytes < 1024) return bytes + " B";
-        if (bytes < 1048576) return (bytes / 1024.0).ToString("N1") + " KiB";
-        return (bytes / 1048576.0).ToString("N2") + " MiB";
-    }
-
-    private async Task Perform(bool stage)
-    {
-        if (stage && checkOnly) return;
+        if (operation != null || downloadDialog != null) return;
         if (!canUpdate()) { RevokeConsent(); return; }
-        var approved = stage ? selectedOffer : null;
-        if (operation != null || (stage && approved == null)) return;
-        using (var tokenSource = new CancellationTokenSource()) {
-            var checkBudget = TimeSpan.FromSeconds(CheckTimeoutSeconds);
-            var elapsed = stage ? null : Stopwatch.StartNew();
-            if (!stage) tokenSource.CancelAfter(checkBudget);
+        var budget = TimeSpan.FromSeconds(CheckTimeoutSeconds);
+        using (var tokenSource = new CancellationTokenSource(budget)) {
+            var elapsed = Stopwatch.StartNew();
             operation = tokenSource;
-            downloading = stage;
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-            if (!stage) SetOffer(null);
-            cancel.Text = stage ? "取消下载" : "取消检查";
-#endif
-            if (stage) ShowTransfer(null);
-            else { transferLayout.Visible = false; ((RowStyle)transferLayout.Tag).Height = 0; }
-            check.Enabled = download.Enabled = false;
-#if CHEZHI_PUBLIC_FIRST_INSTALL
+            SetOffer(null);
+            check.Enabled = false;
+            check.Visible = false;
             cancel.Enabled = true;
-#else
-            cancel.Enabled = stage;
-#endif
-#if CHEZHI_DESKTOP_HANDOFF
-            install.Enabled = false;
-#endif
-            state.Text = stage ? "正在下载并核验…" : "正在检查…";
-            var progress = new Progress<Transfer>(value => {
-                if (!stage || value == null || operation != tokenSource || IsDisposed || tokenSource.IsCancellationRequested) return;
-                ShowTransfer(value);
-                state.Text = value.phase == "reconnecting" ? String.Format("连接中断，{0} 秒后自动重连…", value.retry_seconds) :
-                    value.phase == "verifying" ? "下载完成，正在校验安装包…" : "正在下载更新…";
-            });
+            cancel.Text = "取消检查";
+            state.Text = "正在检查…";
             try {
                 if (priorOperation != null) {
                     if (!priorOperation.IsCompleted && waitedForPriorOperation) throw new HelperBusyException();
@@ -329,13 +280,13 @@ internal sealed class UpdatePanel : Form
                     await AwaitCancellation(priorOperation, tokenSource.Token);
                 }
                 CheckResult result = null;
-                var offer = await QueryCore(approved, progress, tokenSource.Token, value => result = value);
+                var offer = await QueryCore(null, null, tokenSource.Token, value => result = value);
                 tokenSource.Token.ThrowIfCancellationRequested();
-                if (!stage && elapsed.Elapsed >= checkBudget) throw new OperationCanceledException();
+                if (elapsed.Elapsed >= budget) throw new OperationCanceledException();
                 if (IsDisposed) return;
                 if (!canUpdate()) { RevokeConsent(); return; }
                 SetOffer(offer);
-                if (!stage && offer == null) {
+                if (offer == null) {
                     state.Text = result.result == "no-release" ? "检查完成：当前没有已发布版本。" :
                         result.result == "no-applicable-update" ? "检查完成：当前没有适用的更新。" : "检查完成：当前已是最新版。";
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -343,55 +294,192 @@ internal sealed class UpdatePanel : Form
 #endif
                 }
                 if (onOffer != null) onOffer(offer);
-                if (stage && offer != null) {
-                    state.Text = "已下载并核验版本 " + offer.version;
-                    ShowTransfer(new Transfer { downloaded = offer.bytes, total = offer.bytes });
-                    download.Enabled = false;
-#if CHEZHI_DESKTOP_HANDOFF
-                    install.Enabled = onInstall != null;
-#endif
-                }
             } catch (HelperBusyException) {
-                if (!IsDisposed) {
-                    state.Text = "上一次更新操作仍在结束，请稍后重试。";
-                    download.Enabled = stage;
-                }
-            } catch (TransferFailedException ex) {
-                if (!IsDisposed) { state.Text = ex.Message; download.Enabled = stage; }
-            } catch (OfferChangedException) {
-                if (!IsDisposed) {
-                    SetOffer(null);
-                    state.Text = "更新发布已变更，请重新检查";
-                }
+                if (!IsDisposed) state.Text = "上一次更新操作仍在结束，请稍后重试。";
             } catch (OperationCanceledException) {
-                if (!IsDisposed) {
-                    state.Text = stage ? "已取消下载。可重试并继续传输。" : "检查超时，请重试。";
-                    download.Enabled = stage;
-                }
+                if (!IsDisposed) state.Text = "检查超时，请重试。";
             } catch {
-                if (!IsDisposed) {
-                    state.Text = stage ? "下载或验证失败，可重试" : "暂时无法检查更新，请重试。";
-                    download.Enabled = stage;
-                }
+                if (!IsDisposed) state.Text = "暂时无法检查更新，请重试。";
             } finally {
                 operation = null;
-                downloading = false;
                 if (!IsDisposed) {
-                    if (stage && download.Enabled) {
-                        download.Text = "重试下载";
-                        transferBar.Value = 0;
-                        transferDetail.Text = "";
-                        transferLayout.Visible = false;
-                        ((RowStyle)transferLayout.Tag).Height = 0;
-                    }
+                    check.Visible = true;
                     if (!canUpdate()) RevokeConsent();
                     else check.Enabled = true;
-#if CHEZHI_PUBLIC_FIRST_INSTALL
                     cancel.Text = "关闭";
                     cancel.Enabled = true;
-#else
-                    cancel.Enabled = false;
+                }
+            }
+        }
+    }
+
+    private async Task ShowDownload()
+    {
+        var approved = selectedOffer;
+        if (checkOnly || approved == null || operation != null || downloadDialog != null) return;
+        if (!canUpdate()) { RevokeConsent(); return; }
+        bool canInstall = false;
+#if CHEZHI_DESKTOP_HANDOFF
+        canInstall = onInstall != null;
 #endif
+        using (var dialog = new DownloadDialog(approved, canInstall)) {
+            downloadDialog = dialog;
+            DialogResult choice;
+            try { choice = dialog.ShowDialog(this); }
+            finally { downloadDialog = null; }
+            if (IsDisposed) return;
+            if (!canUpdate()) { RevokeConsent(); return; }
+            if (dialog.OfferChanged) {
+                SetOffer(null);
+                state.Text = "更新发布已变更，请重新检查。";
+                return;
+            }
+            var verified = dialog.Verified;
+            if (verified == null) {
+                if (dialog.Cancelled) state.Text = "下载已取消。可再次下载并继续传输。";
+                return;
+            }
+            SetOffer(verified);
+            if (onOffer != null) onOffer(verified);
+            state.Text = "已下载并核验版本 " + verified.version;
+            download.Visible = download.Enabled = false;
+#if CHEZHI_DESKTOP_HANDOFF
+            install.Visible = install.Enabled = canInstall;
+            if (choice == DialogResult.OK) await ConfirmInstall();
+#else
+            await Task.FromResult(false);
+#endif
+        }
+    }
+
+    private sealed class DownloadDialog : Form
+    {
+        private readonly Offer approved;
+        private readonly bool canInstall;
+        private readonly Label networkState = new Label { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+        private readonly Label transferDetail = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        private readonly ProgressBar transferBar = new TransferMeter { Dock = DockStyle.Fill, Maximum = 1000, AccessibleName = "下载进度" };
+        private readonly Button primary;
+        private readonly Button close;
+        private CancellationTokenSource transfer;
+
+        internal Offer Verified { get; private set; }
+        internal bool Cancelled { get; private set; }
+        internal bool OfferChanged { get; private set; }
+
+        internal DownloadDialog(Offer offer, bool canInstall)
+        {
+            approved = offer;
+            this.canInstall = canInstall;
+            primary = Action("重试下载", true);
+            close = Action("取消下载", false);
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Color.White };
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 40));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 27));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 33));
+            layout.Controls.Add(networkState, 0, 0);
+            layout.Controls.Add(transferBar, 0, 1);
+            layout.Controls.Add(transferDetail, 0, 2);
+            string heading = "下载更新  " + offer.version;
+#if CHEZHI_LICENSED
+            Program.DialogUI.Frame(this, heading, 448, 235, layout, primary, close);
+#else
+            Text = heading;
+            AccessibleName = heading;
+            Font = new Font("Microsoft YaHei UI", 10F);
+            BackColor = Color.FromArgb(247, 248, 255);
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(448, 212);
+            Padding = new Padding(20);
+            var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true };
+            footer.Controls.AddRange(new Control[] { primary, close });
+            Controls.Add(layout);
+            Controls.Add(footer);
+#endif
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            ShowInTaskbar = MinimizeBox = MaximizeBox = false;
+            primary.Visible = false;
+            Shown += async delegate { await RunDownload(); };
+            primary.Click += async delegate {
+                if (Verified != null) { DialogResult = DialogResult.OK; Close(); }
+                else await RunDownload();
+            };
+            close.Click += delegate { Close(); };
+            FormClosing += delegate {
+                if (transfer == null) return;
+                Cancelled = true;
+                transfer.Cancel();
+            };
+            CancelButton = close;
+            Render(null);
+            networkState.Text = "正在连接更新服务…";
+        }
+
+        private static Button Action(string caption, bool primary)
+        {
+#if CHEZHI_LICENSED
+            return Program.DialogUI.ActionButton(caption, primary);
+#else
+            return new Button { Text = caption, AutoSize = true };
+#endif
+        }
+
+        private void Render(Transfer value)
+        {
+            long total = value != null && value.total > 0 ? value.total : approved.bytes;
+            long received = value == null ? 0 : Math.Max(0, Math.Min(total, value.downloaded));
+            transferBar.Value = total > 0 ? (int)(received * transferBar.Maximum / total) : 0;
+            transferBar.Invalidate();
+            transferDetail.Text = total > 0 ? String.Format("{0:P1}    已下载 {1} / {2}", (double)received / total,
+                FormatTransferBytes(received), FormatTransferBytes(total)) : "正在核对文件大小…";
+        }
+
+        private static string FormatTransferBytes(long bytes)
+        {
+            if (bytes < 1024) return bytes + " B";
+            if (bytes < 1048576) return (bytes / 1024.0).ToString("N1") + " KiB";
+            return (bytes / 1048576.0).ToString("N2") + " MiB";
+        }
+
+        private async Task RunDownload()
+        {
+            if (transfer != null || Verified != null || OfferChanged) return;
+            using (var tokenSource = new CancellationTokenSource()) {
+                transfer = tokenSource;
+                primary.Visible = false;
+                close.Text = "取消下载";
+                networkState.Text = "正在连接更新服务…";
+                var progress = new Progress<Transfer>(value => {
+                    if (value == null || transfer != tokenSource || IsDisposed || tokenSource.IsCancellationRequested) return;
+                    Render(value);
+                    networkState.Text = value.phase == "reconnecting" ? String.Format("连接中断 · {0} 秒后重连", value.retry_seconds) :
+                        value.phase == "verifying" ? "下载完成 · 正在校验签名" : "已连接 · 正在下载";
+                });
+                try {
+                    var result = await QueryCore(approved, progress, tokenSource.Token, null);
+                    tokenSource.Token.ThrowIfCancellationRequested();
+                    if (IsDisposed) return;
+                    Verified = result;
+                    Render(new Transfer { downloaded = result.bytes, total = result.bytes });
+                    networkState.Text = "下载完成 · 签名与完整性校验通过";
+                    primary.Text = "安装更新";
+                    primary.Visible = canInstall;
+                } catch (OfferChangedException) {
+                    OfferChanged = true;
+                    if (!IsDisposed) networkState.Text = "更新发布已变更，请关闭后重新检查。";
+                } catch (OperationCanceledException) {
+                    Cancelled = true;
+                } catch (Exception ex) {
+                    if (!IsDisposed) {
+                        networkState.Text = ex is TransferFailedException ? ex.Message :
+                            ex is HelperBusyException ? "上一次下载正在结束，请稍后重试。" : "暂时无法完成下载，请重试。";
+                        primary.Visible = true;
+                    }
+                } finally {
+                    transfer = null;
+                    if (!IsDisposed) close.Text = Verified != null && canInstall ? "稍后安装" : "关闭";
                 }
             }
         }

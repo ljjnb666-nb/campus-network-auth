@@ -13,7 +13,7 @@ func TestWorkerProgressWindow(t *testing.T) {
 	if os.Getenv("CHEZHI_FIXTURE_INTERACTIVE") != "1" {
 		t.Skip("requires an interactive Windows desktop")
 	}
-	showPhase, finish := showWorkerProgress("fixture")
+	showPhase, finish := showWorkerProgress("fixture", "")
 	defer finish()
 	find := func() uintptr {
 		name := installText(installProgressClass)
@@ -36,7 +36,7 @@ func TestWorkerProgressWindow(t *testing.T) {
 	label, _, _ := getItem.Call(window, installStageLabel)
 	bar, _, _ := getItem.Call(window, installMarquee)
 	style, _, _ := progressUser.NewProc("GetWindowLongW").Call(bar, ^uintptr(15))
-	if label == 0 || bar == 0 || style&0x08 == 0 {
+	if label == 0 || bar == 0 || style&0x1f != 0x0d {
 		t.Fatalf("missing phase label or indeterminate progress bar (label=%x bar=%x style=%x)", label, bar, style)
 	}
 	text := progressUser.NewProc("SendMessageW")

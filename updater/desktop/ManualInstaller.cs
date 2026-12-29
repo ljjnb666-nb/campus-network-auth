@@ -24,6 +24,10 @@ internal static class ManualInstaller
 #endif
     private const string MainExe = "CheZhi-LicensedCandidate.exe";
     private const string DestinationFile = "destination.txt";
+    internal const string ApplyingFiles = "正在安装应用文件";
+    internal const string VerifyingFiles = "正在核验已安装的版本和文件";
+    private const string FinalizingFiles = "核验通过，正在完成安装";
+    internal const string RestoringFiles = "安装遇到问题，正在恢复安装前的状态";
 
     internal static string ValidateInstallRoot(string path, string transactionRoot)
     {
@@ -263,9 +267,9 @@ internal static class ManualInstaller
             if (backupId != "") DesktopUpdateLease.PreparePrivateBackupDirectory(backup, true);
             if (installed != null)
                 Directory.Move(root, Path.Combine(backup, "previous"));
-            if (report != null) report("正在安装应用文件");
+            if (report != null) report(ApplyingFiles);
             launch(setup);
-            if (report != null) report("正在核验已安装的版本和文件");
+            if (report != null) report(VerifyingFiles);
             if (ReadInstalledVersion(root) != target || !IsHealthy(root))
                 throw new IOException("安装结果未通过版本和文件校验。");
         }
@@ -277,7 +281,7 @@ internal static class ManualInstaller
         }
         catch (Exception failure)
         {
-            if (report != null) report("安装遇到问题，正在恢复安装前的状态");
+            if (report != null) report(RestoringFiles);
             try { RestoreInterrupted(worker, root); }
             catch (Exception recovery)
             {
@@ -286,7 +290,7 @@ internal static class ManualInstaller
             }
             throw;
         }
-        if (report != null) report("核验通过，正在完成安装");
+        if (report != null) report(FinalizingFiles);
         RetireJournal(worker, work);
     }
 
@@ -907,33 +911,108 @@ internal static class ManualInstaller
         }
     }
 
-    internal static void ShowInstallProgress(string title, Action<Action<string>> install)
+    private sealed class InstallMeter : Control
+    {
+        private int pulse;
+        internal bool Complete;
+        internal bool Restoring;
+
+        internal InstallMeter() { DoubleBuffered = true; AccessibleRole = AccessibleRole.ProgressBar; AccessibleName = "安装阶段进度"; }
+
+        internal void Animate() { pulse = (pulse + 3) % 140; Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int height = Math.Max(6, Font.Height / 2);
+            var track = new Rectangle(0, (Height - height) / 2, Width, height);
+            using (var pale = new SolidBrush(Color.FromArgb(225, 233, 250))) e.Graphics.FillRectangle(pale, track);
+            var band = Complete ? track : Rectangle.Intersect(track, new Rectangle((pulse - 34) * Width / 100, track.Y, Width / 3, height));
+            using (var fill = new SolidBrush(Restoring ? Color.FromArgb(181, 105, 32) : Color.FromArgb(55, 126, 245)))
+                if (!band.IsEmpty) e.Graphics.FillRectangle(fill, band);
+        }
+    }
+
+    internal static void ShowInstallProgress(string title, Action<Action<string>> install, bool standaloneRecovery = false)
     {
         Exception error = null;
         bool finished = false;
-        using (var window = InstallWindow(title, 225))
+        using (var window = InstallWindow(title, 283))
+        using (var icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+        using (var emblem = icon == null ? null : icon.ToBitmap())
+        using (var animation = new System.Windows.Forms.Timer { Interval = 35 })
         {
             window.ControlBox = false;
-            var card = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+            if (icon != null) window.Icon = icon;
+            var header = new TableLayoutPanel { Dock = DockStyle.Top, Height = 60, ColumnCount = 2, RowCount = 1 };
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            header.Controls.Add(new PictureBox { Image = emblem, Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.CenterImage }, 0, 0);
+            var heading = InstallHeading(title);
+            heading.Dock = DockStyle.Fill;
+            header.Controls.Add(heading, 1, 0);
+            var card = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
                 BackColor = Color.White, Padding = new Padding(18), Margin = Padding.Empty };
-            card.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+            card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             card.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-            card.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-            var detail = new Label { Dock = DockStyle.Fill, Text = "正在准备安装", TextAlign = ContentAlignment.MiddleLeft };
-            var bar = new ProgressBar { Dock = DockStyle.Fill, Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 35 };
-            card.Controls.Add(detail, 0, 0);
-            card.Controls.Add(bar, 0, 1);
-            card.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "请保持电脑开启，直到安装完成。", TextAlign = ContentAlignment.MiddleLeft }, 0, 2);
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
+            string[] names = { "准备", "安装", "核验", "完成" };
+            var stages = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = names.Length, RowCount = 1, Margin = Padding.Empty };
+            var labels = new Label[names.Length];
+            for (int i = 0; i < names.Length; i++) {
+                stages.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+                labels[i] = new Label { Text = names[i], Dock = DockStyle.Fill, Margin = new Padding(0, 0, 6, 3), TextAlign = ContentAlignment.MiddleCenter };
+                stages.Controls.Add(labels[i], i, 0);
+            }
+            var detail = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+            var bar = new InstallMeter { Dock = DockStyle.Fill };
+            var note = new Label { Dock = DockStyle.Fill, ForeColor = Color.FromArgb(77, 94, 131), Text = "请保持澈知科技关闭，直到安装完成。",
+                TextAlign = ContentAlignment.MiddleLeft };
+            card.Controls.Add(stages, 0, 0);
+            card.Controls.Add(detail, 0, 1);
+            card.Controls.Add(bar, 0, 2);
+            card.Controls.Add(note, 0, 3);
+            var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(0, 8, 0, 0), Visible = false };
+            var close = new Button { Text = "完成", MinimumSize = new Size(94, 34), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(55, 126, 245), ForeColor = Color.White };
+            close.FlatAppearance.BorderSize = 0;
+            close.Click += delegate { window.Close(); };
+            footer.Controls.Add(close);
             window.Controls.Add(card);
-            window.Controls.Add(InstallHeading(title));
+            window.Controls.Add(footer);
+            window.Controls.Add(header);
+            Action<string, int, bool> render = (text, active, restoring) => {
+                detail.Text = text;
+                bar.Restoring = restoring;
+                bar.Invalidate();
+                for (int i = 0; i < labels.Length; i++) {
+                    labels[i].BackColor = i == active ? Color.FromArgb(55, 126, 245) : Color.FromArgb(235, 240, 253);
+                    labels[i].ForeColor = i == active ? Color.White : Color.FromArgb(52, 71, 109);
+                }
+            };
+            render(standaloneRecovery ? "正在准备恢复" : "正在准备安装", standaloneRecovery ? -1 : 0, standaloneRecovery);
+            animation.Tick += delegate { bar.Animate(); };
             window.FormClosing += delegate(object sender, FormClosingEventArgs e) {
                 if (!finished) e.Cancel = true;
             };
             window.Shown += async delegate {
-                var progress = new Progress<string>(stage => detail.Text = stage);
-                try { await Task.Run(() => install(((IProgress<string>)progress).Report)); }
-                catch (Exception ex) { error = ex; }
-                finally { finished = true; window.Close(); }
+                animation.Start();
+                var progress = new Progress<string>(stage => {
+                    if (finished) return;
+                    int step = stage == ApplyingFiles ? 1 : stage == VerifyingFiles ? 2 : stage == FinalizingFiles ? 3 : 0;
+                    bool restoring = standaloneRecovery || stage == RestoringFiles;
+                    render(stage, restoring ? -1 : step, restoring);
+                });
+                try {
+                    await Task.Run(() => install(((IProgress<string>)progress).Report));
+                    finished = true;
+                    bar.Complete = true;
+                    render(standaloneRecovery ? "已恢复安装前的状态" : "安装完成", standaloneRecovery ? -1 : 3, false);
+                    note.Text = standaloneRecovery ? "如需升级，请重新运行安装包。" : "可从开始菜单打开澈知科技。";
+                    footer.Visible = true;
+                    window.AcceptButton = close;
+                    close.Focus();
+                } catch (Exception ex) { error = ex; finished = true; window.Close(); }
+                finally { animation.Stop(); }
             };
             Application.Run(window);
         }
@@ -953,20 +1032,18 @@ internal static class ManualInstaller
             var transactionRoot = Path.Combine(local, DesktopUpdateLease.RootName);
             if (HasInstallerRecovery(Path.Combine(transactionRoot, "worker", DesktopUpdateLease.ManualDirectory)))
             {
-                using (LockDesktop())
-                {
-                    var worker = DesktopUpdateLease.PrepareWorkerDirectory();
-                    var destination = ReadDestination(Path.Combine(worker, DesktopUpdateLease.ManualDirectory));
+                ShowInstallProgress("恢复澈知科技安装", report => {
+                    using (LockDesktop()) {
+                        var worker = DesktopUpdateLease.PrepareWorkerDirectory();
+                        var destination = ReadDestination(Path.Combine(worker, DesktopUpdateLease.ManualDirectory));
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                    if (destination == null) throw new SecurityException("Missing public recovery destination.");
+                        if (destination == null) throw new SecurityException("Missing public recovery destination.");
 #endif
-                    var recoveryRoot = ValidateInstallRoot(destination == null ? defaultRoot : destination[0], transactionRoot);
-                    ShowInstallProgress("恢复澈知科技安装", report => {
+                        var recoveryRoot = ValidateInstallRoot(destination == null ? defaultRoot : destination[0], transactionRoot);
                         report("正在恢复安装前的状态");
                         RestoreInterrupted(worker, recoveryRoot);
-                    });
-                }
-                MessageBox.Show("已恢复中断前的安装状态。如需升级，请重新运行安装包。", Product);
+                    }
+                }, standaloneRecovery: true);
                 return 1;
             }
             var registeredRoot = FindInstalledRoot(defaultRoot, transactionRoot);
@@ -995,28 +1072,25 @@ internal static class ManualInstaller
             }
             var installTitle = (repairing ? "修复" : installed == null ? "安装" : "更新") + "澈知科技 " + target;
             if (!ConfirmInstallation(installTitle, root, installed, repairing)) return 0;
-            using (var identity = WindowsIdentity.GetCurrent())
-            {
-                bool created;
-                using (var instance = new Mutex(false, @"Local\CheZhiCampus-" + identity.User.Value + "-instance", out created))
-                {
-                    if (!created) throw new InvalidOperationException("客户端仍在运行，请正常退出后重试。");
-                    using (LockDesktop())
-                    {
-                        root = ValidateInstallRoot(root, transactionRoot);
-                        bool currentDamaged;
-                        if (!String.Equals(registeredRoot, FindInstalledRoot(defaultRoot, transactionRoot), StringComparison.OrdinalIgnoreCase) ||
-                            !Object.Equals(installed, ReadRepairableVersion(root, out currentDamaged)) || currentDamaged != damaged)
-                            throw new InvalidOperationException("安装状态已变化，请重新运行安装包。");
-                        using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("VelopackSetup"))
-                            ShowInstallProgress(installTitle, report =>
-                                ApplySetup(DesktopUpdateLease.PrepareWorkerDirectory(), root, installed, target, resource,
-                                    setup => RunSetup(setup, String.Equals(root, defaultRoot, StringComparison.OrdinalIgnoreCase) ? null : root),
-                                    damaged, report));
+            ShowInstallProgress(installTitle, report => {
+                using (var identity = WindowsIdentity.GetCurrent()) {
+                    bool created;
+                    using (var instance = new Mutex(false, @"Local\CheZhiCampus-" + identity.User.Value + "-instance", out created)) {
+                        if (!created) throw new InvalidOperationException("客户端仍在运行，请正常退出后重试。");
+                        using (LockDesktop()) {
+                            var destination = ValidateInstallRoot(root, transactionRoot);
+                            bool currentDamaged;
+                            if (!String.Equals(registeredRoot, FindInstalledRoot(defaultRoot, transactionRoot), StringComparison.OrdinalIgnoreCase) ||
+                                !Object.Equals(installed, ReadRepairableVersion(destination, out currentDamaged)) || currentDamaged != damaged)
+                                throw new InvalidOperationException("安装状态已变化，请重新运行安装包。");
+                            using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("VelopackSetup"))
+                                ApplySetup(DesktopUpdateLease.PrepareWorkerDirectory(), destination, installed, target, resource,
+                                    setup => RunSetup(setup, String.Equals(destination, defaultRoot, StringComparison.OrdinalIgnoreCase) ? null : destination),
+                                    damaged, report);
+                        }
                     }
                 }
-            }
-            MessageBox.Show((repairing ? "已修复 " : "已安装 ") + target + "。可从开始菜单打开客户端。", Product);
+            });
             return 0;
         }
         catch (Exception ex)
