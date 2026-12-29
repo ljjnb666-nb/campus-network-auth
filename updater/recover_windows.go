@@ -189,6 +189,9 @@ func recoverInstalled(desktopPID uint32) error {
 		return err
 	}
 	defer closeRoot()
+	if err := wintransaction.CheckInstallationACL(root); err != nil {
+		return err
+	}
 	if err := validateRecoveryDirectory(root, location.Identity); err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@ internal static class Program {
     }
 }
 internal sealed class DesktopUpdateSpaceException : IOException {}
+internal sealed class DesktopUpdatePermissionsException : IOException {}
 internal static class ManualChoice {
     static T Field<T>(Form panel,string name) {
         return (T)panel.GetType().GetField(name,BindingFlags.NonPublic|BindingFlags.Instance).GetValue(panel);

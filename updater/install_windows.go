@@ -426,6 +426,9 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 		return err
 	}
 	defer closeRoot()
+	if err := wintransaction.CheckInstallationACL(root); err != nil {
+		return err
+	}
 
 	tx := &desktopTransaction{root: root, state: state,
 		old:       velopackbundle.Identity{ID: desktopProduct(), MainExe: desktopExe, Version: currentVersion},

@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 internal sealed class DesktopUpdateSpaceException : IOException { }
+internal sealed class DesktopUpdatePermissionsException : IOException { }
 
 internal sealed class DesktopInstallHandoff : IDisposable
 {
@@ -124,6 +125,7 @@ internal sealed class DesktopInstallHandoff : IDisposable
                 throw new IOException("Update worker did not accept the handoff.");
             string reply = new String(response);
             if (reply == "SPACE\n") throw new DesktopUpdateSpaceException();
+            if (reply == "ACLNO\n") throw new DesktopUpdatePermissionsException();
             if (reply != "READY\n")
                 throw new IOException("Update worker did not accept the handoff.");
             return handoff;

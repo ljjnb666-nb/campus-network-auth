@@ -269,7 +269,12 @@ internal static class Program
             if (updateNonce == null && DesktopUpdateLease.NeedsRecoveryDefault())
             {
 #if CHEZHI_DESKTOP_HANDOFF
-                DesktopInstallHandoff.RecoverAtStartupAsync().GetAwaiter().GetResult();
+                try { DesktopInstallHandoff.RecoverAtStartupAsync().GetAwaiter().GetResult(); }
+                catch (DesktopUpdatePermissionsException) {
+                    DialogUI.Show("安装位置的权限不安全。已保留恢复记录，请联系支持核对目录权限。",
+                        "澈知科技", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 1;
+                }
                 return 0;
 #else
                 return 1;
@@ -7377,6 +7382,7 @@ internal static class Program
             DesktopInstallHandoff handoff;
             try { handoff = await DesktopInstallHandoff.PrepareAsync(offer.offer_sha256); }
             catch (DesktopUpdateSpaceException) { throw; }
+            catch (DesktopUpdatePermissionsException) { throw; }
             catch (Exception e)
             {
                 if (e is IOException || e is InvalidOperationException || e is UnauthorizedAccessException ||

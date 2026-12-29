@@ -233,6 +233,7 @@ internal static class UpdateSurfaceFixture
             "chezhi_license_sdk.dll", helper, "Velopack.dll", "Newtonsoft.Json.dll" })
             File.Copy(Path.Combine(baseline, name), Path.Combine(current, name));
         File.WriteAllText(Path.Combine(root, "Update.exe"), "fixture engine");
+        ManualInstaller.CheckInstallationPermissions(root);
         File.WriteAllText(Path.Combine(current, "sq.version"), "<package xmlns=\"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd\">" +
             "<metadata><id>" + ManualInstaller.Product + "</id><version>" + previous + "</version>" +
             "<mainExe>CheZhi-LicensedCandidate.exe</mainExe><os>win</os><machineArchitecture>x64</machineArchitecture></metadata></package>");

@@ -509,6 +509,9 @@ internal sealed class UpdatePanel : Form
         catch (DesktopUpdateSpaceException) {
             if (!IsDisposed) state.Text = "可用磁盘空间不足，无法保留回滚所需空间。请释放空间后重试。";
         }
+        catch (DesktopUpdatePermissionsException) {
+            if (!IsDisposed) state.Text = "安装位置的权限不安全。请联系支持核对目录权限。";
+        }
         finally {
             preparingInstall = false;
             if (!IsDisposed)

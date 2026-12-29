@@ -650,6 +650,9 @@ func main() {
 			err = recoverInstalled(uint32(pid))
 		}
 		if err != nil {
+			if desktopPID := pid; desktopPID != 0 && errors.Is(err, wintransaction.ErrUnsafeInstallACL) {
+				fmt.Fprintln(os.Stdout, "ACLNO")
+			}
 			fmt.Fprintln(os.Stderr, updateDisplayText(err.Error()))
 			os.Exit(1)
 		}
@@ -676,6 +679,9 @@ func main() {
 	if err := run(os.Args[1], approved, desktopPID); err != nil {
 		if os.Args[1] == "install" && errors.Is(err, wintransaction.ErrInsufficientSpace) {
 			fmt.Fprintln(os.Stdout, "SPACE")
+		}
+		if os.Args[1] == "install" && errors.Is(err, wintransaction.ErrUnsafeInstallACL) {
+			fmt.Fprintln(os.Stdout, "ACLNO")
 		}
 		if os.Args[1] == "stage" {
 			code := "stage-failed"

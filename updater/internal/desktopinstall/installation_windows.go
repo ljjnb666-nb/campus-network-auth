@@ -42,6 +42,10 @@ func Open(root, journal string) (*Installation, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := wintransaction.CheckInstallationACL(root); err != nil {
+		closeRoot()
+		return nil, err
+	}
 	closeParent, err := wintransaction.LeaseDirectories(filepath.Dir(journal))
 	if err != nil {
 		closeRoot()
@@ -292,6 +296,9 @@ func (i *Installation) OpenRestoredProgram(old velopackbundle.Identity) (string,
 }
 
 func (i *Installation) openVerifiedProgram(bundle *os.File, candidate velopackbundle.Identity) (string, func() error, func(), error) {
+	if err := wintransaction.CheckInstallationACL(i.root); err != nil {
+		return "", nil, nil, err
+	}
 	current := filepath.Join(i.root, "current")
 	var held []func()
 	files := make(map[string]*os.File)

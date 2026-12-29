@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
@@ -266,6 +267,7 @@ internal static class ManualInstaller
     private static void ApplySetupWithLeases(string worker, string root, Version installed, Version target, Stream resource, Action<string> launch,
         bool damagedManifest, Action<string> report, string confirmed)
     {
+        CheckInstallationPermissions(root);
         if (report != null) report("正在检查磁盘空间并准备安装文件");
         RequireMinimumSetupSpace(worker, root, resource);
         var work = Path.Combine(worker, DesktopUpdateLease.ManualDirectory);
@@ -319,7 +321,9 @@ internal static class ManualInstaller
             MoveInstallDirectory(candidateStage, root, candidateIdentity);
             using (var candidate = DirectoryLease.Open(root)) {
                 if (candidate.ObjectID != candidateIdentity) throw new SecurityException("待安装目录身份已变更。");
+                CheckInstallationPermissions(root);
                 launch(setup);
+                CheckInstallationPermissions(root);
                 if (report != null) report(VerifyingFiles);
                 if (ReadInstalledVersion(root) != target || !IsHealthy(root))
                     throw new IOException("安装结果未通过版本和文件校验。");
@@ -344,6 +348,55 @@ internal static class ManualInstaller
         }
         if (report != null) report(FinalizingFiles);
         RetireJournal(worker, work);
+    }
+
+    internal sealed class UnsafeInstallPermissionsException : SecurityException { }
+
+    internal static void CheckInstallationPermissions(string root)
+    {
+        const int ancestorMutation = 0x500D0150;
+        const int treeMutation = ancestorMutation | 6;
+        using (var identity = WindowsIdentity.GetCurrent())
+        using (DirectoryLease.Open(Path.GetDirectoryName(root))) {
+            for (var path = Path.GetDirectoryName(root); !String.IsNullOrEmpty(path); path = Path.GetDirectoryName(path))
+                CheckPermission(path, true, ancestorMutation, identity.User);
+            if (PathExistsOnDisk(root)) CheckPermissionTree(root, treeMutation, identity.User);
+        }
+    }
+
+    private static void CheckPermissionTree(string path, int mask, SecurityIdentifier user)
+    {
+        bool directory = (File.GetAttributes(path) & FileAttributes.Directory) != 0;
+        using (directory ? (IDisposable)DirectoryLease.Open(path) : DirectoryLease.OpenObject(path, false)) {
+            CheckPermission(path, directory, mask, user);
+            if (directory)
+                foreach (var child in Directory.EnumerateFileSystemEntries(path)) CheckPermissionTree(child, mask, user);
+        }
+    }
+
+    private static void CheckPermission(string path, bool directory, int mask, SecurityIdentifier user)
+    {
+        var sections = AccessControlSections.Owner | AccessControlSections.Access;
+        var security = directory ? (FileSystemSecurity)Directory.GetAccessControl(path, sections) : File.GetAccessControl(path, sections);
+        var raw = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+        if (!TrustedOwner(raw.Owner, user) || raw.DiscretionaryAcl == null) throw new UnsafeInstallPermissionsException();
+        foreach (GenericAce entry in raw.DiscretionaryAcl) {
+            bool inheritedOnly = (entry.AceFlags & AceFlags.InheritOnly) != 0;
+            if (inheritedOnly && ((mask & 6) == 0 || (entry.AceFlags & (AceFlags.ObjectInherit | AceFlags.ContainerInherit)) == 0)) continue;
+            var ace = entry as QualifiedAce;
+            if (ace == null) throw new UnsafeInstallPermissionsException();
+            if (inheritedOnly && ace is CommonAce && !ace.IsCallback && ace.SecurityIdentifier.IsWellKnown(WellKnownSidType.CreatorOwnerSid)) continue;
+            if ((ace.AccessMask & mask) != 0 && ace.AceQualifier != AceQualifier.AccessDenied &&
+                (!(ace is CommonAce) || ace.IsCallback || !TrustedOwner(ace.SecurityIdentifier, user)))
+                throw new UnsafeInstallPermissionsException();
+        }
+    }
+
+    private static bool TrustedOwner(SecurityIdentifier sid, SecurityIdentifier user)
+    {
+        return sid != null && (sid.Equals(user) || sid.IsWellKnown(WellKnownSidType.LocalSystemSid) ||
+            sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+            sid.Value == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
     }
 
     private static void WriteJournalFile(string path, string value)
@@ -588,6 +641,11 @@ internal static class ManualInstaller
 #endif
                 var previous = Path.Combine(backup, "previous");
                 bool hasPrevious = Directory.Exists(previous);
+                CheckInstallationPermissions(root);
+                using (var identity = WindowsIdentity.GetCurrent()) {
+                    CheckPermission(backup, true, 0x500D0156, identity.User);
+                    if (hasPrevious) CheckPermissionTree(previous, 0x500D0156, identity.User);
+                }
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                 if (PathExists(root) && (File.GetAttributes(root) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
                     throw new SecurityException("Invalid recovery destination.");
@@ -1335,6 +1393,8 @@ internal static class ManualInstaller
 
     internal static string SafeFailureText(Exception error)
     {
+        if (error is UnsafeInstallPermissionsException || error.InnerException is UnsafeInstallPermissionsException)
+            return "安装位置的权限不安全。请选择仅由你或管理员管理的本机目录，或联系支持。";
         if (error is ManualInstallerProcess.SetupStopUnconfirmedException)
             return "安装程序尚未确认停止。请重启 Windows 后重新运行此安装包。";
         if (error is SecurityException)

@@ -101,6 +101,34 @@ internal static class ManualInstallerSmoke {
         Console.WriteLine("PASS user-facing Setup failures do not expose raw domains or paths");
     }
 
+    private static void TestPermissionBoundary(string scratch) {
+        var parent = Directory.CreateDirectory(Path.Combine(scratch, "acl-fixture")).FullName;
+        var root = Directory.CreateDirectory(Path.Combine(parent, "product")).FullName;
+        var basic = Directory.GetAccessControl(parent);
+        var users = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null);
+        var rule = new System.Security.AccessControl.FileSystemAccessRule(users,
+            System.Security.AccessControl.FileSystemRights.CreateDirectories | System.Security.AccessControl.FileSystemRights.CreateFiles,
+            System.Security.AccessControl.AccessControlType.Allow);
+        basic.AddAccessRule(rule);
+        Directory.SetAccessControl(parent, basic);
+        ManualInstaller.CheckInstallationPermissions(root);
+        basic.RemoveAccessRuleSpecific(rule);
+        var delete = new System.Security.AccessControl.FileSystemAccessRule(users,
+            System.Security.AccessControl.FileSystemRights.DeleteSubdirectoriesAndFiles, System.Security.AccessControl.AccessControlType.Allow);
+        basic.AddAccessRule(delete);
+        Directory.SetAccessControl(parent, basic);
+        try { ManualInstaller.CheckInstallationPermissions(root); throw new Exception("Shared ancestor could delete the target."); }
+        catch (ManualInstaller.UnsafeInstallPermissionsException) { }
+        basic.RemoveAccessRuleSpecific(delete);
+        Directory.SetAccessControl(parent, basic);
+        var rootSecurity = Directory.GetAccessControl(root);
+        rootSecurity.AddAccessRule(rule);
+        Directory.SetAccessControl(root, rootSecurity);
+        try { ManualInstaller.CheckInstallationPermissions(root); throw new Exception("Shared application root was accepted."); }
+        catch (ManualInstaller.UnsafeInstallPermissionsException) { }
+        Console.WriteLine("PASS ACL accepts sibling creation and rejects target deletion and shared application writes");
+    }
+
     private static void TestManualRecovery(string scratch, string oldManifest, Version oldVersion, Version target) {
         var worker = Path.Combine(scratch, "recovery-worker");
         var root = Path.Combine(scratch, "recovery-product");
@@ -207,6 +235,12 @@ internal static class ManualInstallerSmoke {
                     throw new InvalidOperationException("isolated cross-drive failure");
                 });
                 throw new Exception("Expected interrupted setup.");
+            } catch (ManualInstaller.UnsafeInstallPermissionsException) {
+                Require(ManualInstaller.ReadInstalledVersion(root) == oldVersion);
+                Require(!File.Exists(Path.Combine(root, "partial")));
+                Require(!DesktopUpdateLease.HasManualRecovery(Path.Combine(worker, DesktopUpdateLease.ManualDirectory)));
+                Console.WriteLine("PASS cross-drive shared destination refused before setup or journal mutation");
+                return;
             } catch (InvalidOperationException e) { Require(e.Message == "isolated cross-drive failure"); }
         }
         Require(ManualInstaller.ReadInstalledVersion(root) == oldVersion && !File.Exists(Path.Combine(root, "partial")));
@@ -231,6 +265,7 @@ internal static class ManualInstallerSmoke {
         TestSetupProcess(args[0]);
         TestBoundSetup(args[0]);
         TestSafeErrorMessage();
+        TestPermissionBoundary(args[0]);
         const long reserve = 128L * 1024L * 1024L;
         Require(ManualInstaller.HasMinimumSetupSpace(10, reserve + 30, 0, true));
         Require(!ManualInstaller.HasMinimumSetupSpace(10, reserve + 29, 0, true));
