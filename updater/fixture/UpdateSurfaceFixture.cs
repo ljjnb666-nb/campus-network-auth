@@ -53,6 +53,56 @@ internal static class UpdateSurfaceFixture
     [DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
 
+    private sealed class ResizeTrace : NativeWindow, IDisposable
+    {
+        private readonly Form window;
+        private readonly string evidence;
+        private readonly StreamWriter log;
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private int sequence;
+
+        internal ResizeTrace(Form window, string evidence)
+        {
+            this.window = window;
+            this.evidence = evidence;
+            if (evidence != null) log = new StreamWriter(Path.Combine(evidence, "window-messages.log")) { AutoFlush = true };
+            AssignHandle(window.Handle);
+        }
+
+        internal void Mark(string phase)
+        {
+            Record(phase);
+            Snapshot(window, evidence, phase);
+        }
+
+        private void Record(string phase)
+        {
+            if (log == null) return;
+            using (var drawing = window.CreateGraphics()) {
+                log.WriteLine("{0:D5} {1,6}ms {2} state={3} bounds={4} client={5} restore={6} work={7} dpi={8:F1}",
+                    ++sequence, clock.ElapsedMilliseconds, phase, window.WindowState, window.Bounds,
+                    window.ClientSize, window.RestoreBounds, Screen.FromHandle(Handle).WorkingArea, drawing.DpiX);
+            }
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            int id = message.Msg;
+            bool observed = id == 0x0005 || id == 0x0046 || id == 0x0047 || id == 0x007c || id == 0x007d ||
+                id == 0x0112 || id == 0x0231 || id == 0x0232 || id == 0x02e0;
+            string label = observed ? id.ToString("X4") + " arg=" + message.WParam.ToInt64().ToString("X") : "";
+            if (observed) Record("before " + label);
+            base.WndProc(ref message);
+            if (observed) Record("after " + label);
+        }
+
+        public void Dispose()
+        {
+            ReleaseHandle();
+            if (log != null) log.Dispose();
+        }
+    }
+
     private static void SampleFirstFrames(Form window, string evidence, string entry)
     {
         const int count = 8;
@@ -153,9 +203,19 @@ internal static class UpdateSurfaceFixture
             }
             Require(captures.Count == 3, "installer stage views not shown");
             using (var main = new Program.MainWindow(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fixture-user-resize"), true)) {
+                int monitor;
+                if (Int32.TryParse(Environment.GetEnvironmentVariable("CHEZHI_FIXTURE_MONITOR"), out monitor)) {
+                    var screens = Screen.AllScreens.OrderBy(screen => screen.Bounds.Left).ThenBy(screen => screen.Bounds.Top).ToArray();
+                    Require(monitor >= 0 && monitor < screens.Length, "requested fixture monitor is unavailable");
+                    var area = screens[monitor].WorkingArea;
+                    main.StartPosition = FormStartPosition.Manual;
+                    main.Location = new Point(area.Left + 30, area.Top + 30);
+                }
                 main.Show();
-                int resizeFrames = main.CheckDynamicLayoutForTest(name => SampleFirstFrames(main, evidence, name));
-                Console.WriteLine("PASS dynamic Windows WM_SIZE layout, frames=" + resizeFrames + " across eight pages and three maximize/restore cycles");
+                using (var trace = new ResizeTrace(main, evidence)) {
+                    int resizeFrames = main.CheckDynamicLayoutForTest(name => SampleFirstFrames(main, evidence, name), trace.Mark);
+                    Console.WriteLine("PASS dynamic Windows WM_SIZE layout, frames=" + resizeFrames + " across eight pages and three maximize/restore cycles");
+                }
             }
 
             Console.WriteLine("PASS public main first visible layout, tray, native restore, navigation, adaptive layout, transfer UI and installer phase UI");

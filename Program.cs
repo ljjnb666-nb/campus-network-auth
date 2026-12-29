@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -4044,6 +4044,12 @@ internal static class Program
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hwnd, int command);
 
+        [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+
         private void ArrangeRestoredPage()
         {
             LayoutRail();
@@ -4228,50 +4234,80 @@ internal static class Program
             }
         }
 
-        internal int CheckDynamicLayoutForTest(Action<string> capture)
+        internal int CheckDynamicLayoutForTest(Action<string> capture, Action<string> trace = null)
         {
             var original = Bounds;
             int frames = 0;
+            const int WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232, WM_SYSCOMMAND = 0x0112;
+            const int SC_MAXIMIZE = 0xf030, SC_RESTORE = 0xf120, SC_MINIMIZE = 0xf020;
+            const uint SWP_NOMOVE = 0x0002, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010;
             try
             {
                 foreach (int page in new[] { 0, 1, 2, 3, 4, 5, 6, 7 })
                 {
                     if (page == 7) Navigate(Workspace.All); else navigation[page].PerformClick();
-                    for (int frame = 0; frame <= 12; frame++)
-                    {
-                        int step = Math.Min(frame, 12 - frame);
-                        ClientSize = new Size(MinimumSize.Width + step * 53, MinimumSize.Height + step * 34);
-                        // Inspect geometry before pumping the next message, as a
-                        // normal WM_SIZE can be followed immediately by painting.
-                        if (home.Visible && (connectionCard.Bottom > speedCard.Top || connectionCard.Right > home.ClientSize.Width))
-                            throw new InvalidOperationException("Home resize frame has stale bounds.");
-                        if (detail.Visible && (detail.Controls.Count != 2 || detail.Controls.Cast<Control>().Any(c => c.Width <= 0 || c.Height <= 0)))
-                            throw new InvalidOperationException("Detail resize frame lost its body or heading.");
-                        if (scrollRoot.Visible && (!CheckLayoutBounds(mainLayout, "dynamic", visibleOnly: true) || !CheckTableOverlap(mainLayout, "dynamic")))
-                            throw new InvalidOperationException("Account and tool controls overlap during resize.");
-                        if (frame == 3 && (page == 0 || page == 5 || page == 7)) capture("resize-page-" + page);
-                        if (frame == 0 && detail.Visible) {
-                            var body = detail.Controls.OfType<Form>().Single().Controls.OfType<FlowLayoutPanel>().First(c => c.AutoScroll);
-                            var action = Descendants(body).OfType<Button>().LastOrDefault(c => c.Visible);
-                            if (action != null) {
-                                body.ScrollControlIntoView(action);
-                                Rectangle control = body.RectangleToClient(action.RectangleToScreen(action.ClientRectangle));
-                                Rectangle viewport = body.ClientRectangle;
-                                viewport.Inflate(2, 2);
-                                if (!viewport.Contains(control)) throw new InvalidOperationException("Detail action is unreachable after resize.");
-                                body.AutoScrollPosition = Point.Empty;
+                    // User sizing is expressed in outer-window pixels. Writing
+                    // ClientSize instead leaves a managed client-size restore
+                    // request in WinForms, which is not part of a caption resize.
+                    SendMessage(Handle, WM_ENTERSIZEMOVE, IntPtr.Zero, IntPtr.Zero);
+                    try {
+                        for (int frame = 0; frame <= 12; frame++)
+                        {
+                            int step = Math.Min(frame, 12 - frame);
+                            if (!SetWindowPos(Handle, IntPtr.Zero, 0, 0, MinimumSize.Width + step * 53,
+                                MinimumSize.Height + step * 34, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+                                throw new InvalidOperationException("Native resize request failed.");
+                            // Inspect geometry before pumping the next message, as a
+                            // normal WM_SIZE can be followed immediately by painting.
+                            if (home.Visible && (connectionCard.Bottom > speedCard.Top || connectionCard.Right > home.ClientSize.Width))
+                                throw new InvalidOperationException("Home resize frame has stale bounds.");
+                            if (detail.Visible && (detail.Controls.Count != 2 || detail.Controls.Cast<Control>().Any(c => c.Width <= 0 || c.Height <= 0)))
+                                throw new InvalidOperationException("Detail resize frame lost its body or heading.");
+                            if (scrollRoot.Visible && (!CheckLayoutBounds(mainLayout, "dynamic", visibleOnly: true) || !CheckTableOverlap(mainLayout, "dynamic")))
+                                throw new InvalidOperationException("Account and tool controls overlap during resize.");
+                            if (frame == 3 && (page == 0 || page == 5 || page == 7)) capture("resize-page-" + page);
+                            if (frame == 0 && detail.Visible) {
+                                var body = detail.Controls.OfType<Form>().Single().Controls.OfType<FlowLayoutPanel>().First(c => c.AutoScroll);
+                                var action = Descendants(body).OfType<Button>().LastOrDefault(c => c.Visible);
+                                if (action != null) {
+                                    body.ScrollControlIntoView(action);
+                                    Rectangle control = body.RectangleToClient(action.RectangleToScreen(action.ClientRectangle));
+                                    Rectangle viewport = body.ClientRectangle;
+                                    viewport.Inflate(2, 2);
+                                    if (!viewport.Contains(control)) throw new InvalidOperationException("Detail action is unreachable after resize.");
+                                    body.AutoScrollPosition = Point.Empty;
+                                }
                             }
+                            Application.DoEvents();
+                            frames++;
                         }
-                        Application.DoEvents();
-                        frames++;
-                    }
+                    } finally { SendMessage(Handle, WM_EXITSIZEMOVE, IntPtr.Zero, IntPtr.Zero); }
                 }
                 navigation[0].PerformClick();
                 Rectangle normal = Bounds;
                 for (int cycle = 0; cycle < 3; cycle++) {
-                    WindowState = FormWindowState.Maximized; Application.DoEvents();
-                    WindowState = FormWindowState.Normal; Application.DoEvents();
-                    if (Bounds != normal) throw new InvalidOperationException("Repeated maximize/restore moved the window.");
+                    if (trace != null) trace("cycle-" + cycle + "-normal");
+                    SendMessage(Handle, WM_SYSCOMMAND, (IntPtr)SC_MAXIMIZE, IntPtr.Zero);
+                    Application.DoEvents();
+                    if (trace != null) trace("cycle-" + cycle + "-maximized");
+                    if (WindowState != FormWindowState.Maximized || RestoreBounds != normal)
+                        throw new InvalidOperationException("Native maximize did not preserve normal bounds.");
+                    SendMessage(Handle, WM_SYSCOMMAND, (IntPtr)SC_RESTORE, IntPtr.Zero);
+                    Application.DoEvents();
+                    if (trace != null) trace("cycle-" + cycle + "-restored");
+                    if (WindowState != FormWindowState.Normal || Bounds != normal)
+                        throw new InvalidOperationException("Repeated maximize/restore moved the window.");
+                    SendMessage(Handle, WM_SYSCOMMAND, (IntPtr)SC_MINIMIZE, IntPtr.Zero);
+                    if (WindowState != FormWindowState.Minimized) throw new InvalidOperationException("Native minimize did not take effect.");
+                    ShowFromTray(); Application.DoEvents();
+                    if (trace != null) trace("cycle-" + cycle + "-taskbar-restore");
+                    if (WindowState != FormWindowState.Normal || Bounds != normal)
+                        throw new InvalidOperationException("Minimize and restore changed normal bounds.");
+                    Close();
+                    if (Visible) throw new InvalidOperationException("The window did not hide to tray.");
+                    ShowFromTray(); Application.DoEvents();
+                    if (trace != null) trace("cycle-" + cycle + "-tray-reopen");
+                    if (!Visible || Bounds != normal) throw new InvalidOperationException("Tray reopening changed normal bounds.");
                 }
                 return frames;
             }
