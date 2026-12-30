@@ -79,9 +79,9 @@ internal static partial class Program
         {
             return !ms.HasValue ? "—" : ms.Value == 0 ? "<1 ms" : ms.Value + " ms";
         }
-        private static string Bytes(long value)
+        private string Bytes(long value)
         {
-            return FormatRate(0, value, 1).Replace("/s","");
+            return FormatRate(0, value, 1, preferences.BinaryUnits).Replace("/s","");
         }
         private void StartCounting()
         {
@@ -94,9 +94,13 @@ internal static partial class Program
             counters.End();
             onlineClock.Reset();
         }
+        private string trafficSource="尚无网卡采样";
+        private Action refreshTraffic;
         private void RecordTraffic(LinkSample current)
         {
+            trafficSource="默认接口 "+current.Index+" · "+DateTime.Now.ToString("MM-dd HH:mm:ss");
             if (!counters.Record(DateTime.Today, current.Route, current.Received, current.Sent)) return;
+            if (refreshTraffic!=null) refreshTraffic();
             if (!isSelfTest && evidenceClock.ElapsedMilliseconds-lastCounterSave >= 60000) SaveCounters();
         }
         private void SaveCounters()
@@ -216,13 +220,14 @@ internal static partial class Program
                 Index=index, Adapter=adapter, Gateway=gateway, Received=counters.BytesReceived, Sent=counters.BytesSent };
         }
 
-        private static string FormatRate(long before, long after, double seconds)
+        private static string FormatRate(long before, long after, double seconds, bool binary=false)
         {
             if (before < 0 || after < before || seconds <= 0 || seconds > 5) return "—";
             double rate = (after - before) / seconds;
-            string[] units = { "B/s", "KB/s", "MB/s", "GB/s", "TB/s" };
+            int divisor=binary ? 1024 : 1000;
+            string[] units = binary ? new[] { "B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s" } : new[] { "B/s", "KB/s", "MB/s", "GB/s", "TB/s" };
             int unit = 0;
-            while (rate >= 1000 && unit < units.Length - 1) { rate /= 1000; unit++; }
+            while (rate >= divisor && unit < units.Length - 1) { rate /= divisor; unit++; }
             return rate.ToString(unit == 0 ? "0" : "0.0") + " " + units[unit];
         }
 
@@ -266,7 +271,8 @@ internal static partial class Program
         {
             using (var chart = new ThroughputGraph())
                 if (!chart.CheckDrawingForTest()) return false;
-            bool ok = FormatRate(1000, 3000, 2) == 1.0.ToString("0.0") + " KB/s" &&
+            bool ok = FormatRate(0,1024,1,true) == 1.0.ToString("0.0")+" KiB/s" &&
+                FormatRate(1000, 3000, 2) == 1.0.ToString("0.0") + " KB/s" &&
                 FormatRate(1000, 1000, 1) == "0 B/s" && FormatRate(1000, 10, 1) == "—" &&
                 FormatRate(1000, 3000, 0) == "—" && FormatRate(1000, 3000, 6) == "—" &&
                 downloadRate.Text == "下行\r\n—" && uploadRate.Text == "上行\r\n—" &&
@@ -297,8 +303,8 @@ internal static partial class Program
             uploadRate.Text = "上行\r\n—";
             gatewayLatency.Text = (preferences.PublicPing ? "公网延迟" : "网关延迟")+"\r\n—";
             sessionTime.Text="—"; hotspotValue.Text="待检查";
-            daily.Text="今日下载  "+Bytes(counters.DownToday)+"    上传 "+Bytes(counters.UpToday);
-            totals.Text = "在线 —    ·    今日下载 " + Bytes(counters.DownToday)+"   上传 "+Bytes(counters.UpToday)+"    ·    热点待检查";
+            daily.Text="今日设备估算 ↓  "+Bytes(counters.DownToday)+"    上传 "+Bytes(counters.UpToday);
+            totals.Text = "在线 —    ·    今日设备估算 ↓ " + Bytes(counters.DownToday)+"   上传 "+Bytes(counters.UpToday)+"    ·    热点待检查";
         }
 
         private long lastTrafficPoll;
@@ -355,16 +361,18 @@ internal static partial class Program
                 RecordTraffic(current);
                 bool sameRoute = previous != null && previous.Route == current.Route;
                 double seconds = sameRoute ? (current.Timestamp - previous.Timestamp) / (double)Stopwatch.Frequency : 0;
-                downloadRate.Text = "下行\r\n" + (sameRoute ? FormatRate(previous.Received, current.Received, seconds) : "—");
-                uploadRate.Text = "上行\r\n" + (sameRoute ? FormatRate(previous.Sent, current.Sent, seconds) : "—");
+                downloadRate.Text = "下行\r\n" + (sameRoute ? FormatRate(previous.Received, current.Received, seconds, preferences.BinaryUnits) : "—");
+                uploadRate.Text = "上行\r\n" + (sameRoute ? FormatRate(previous.Sent, current.Sent, seconds, preferences.BinaryUnits) : "—");
                 if (preferences.Chart && seconds>0 && seconds<2 && previous.Received<=current.Received && previous.Sent<=current.Sent)
                     graph.Push((current.Received-previous.Received)/seconds,(current.Sent-previous.Sent)/seconds);
+                else if (preferences.Chart && sameRoute && seconds>=2)
+                    graph.Gap((int)Math.Min(60, Math.Round(seconds)));
                 else graph.ResetGraph();
                 TimeSpan elapsed = onlineClock.Elapsed;
                 string time = counters.InSession ? ((int)elapsed.TotalHours).ToString("00")+elapsed.ToString(@"\:mm\:ss") : "—";
                 sessionTime.Text=time; hotspotValue.Text=hotspotSummary.Replace("热点","").Trim();
-                daily.Text="今日下载  "+Bytes(counters.DownToday)+"    上传 "+Bytes(counters.UpToday);
-                totals.Text = "在线 " + time + "    ·    今日下载 " + Bytes(counters.DownToday) + "   上传 " + Bytes(counters.UpToday) + "    ·    " + hotspotSummary;
+                daily.Text="今日设备估算 ↓  "+Bytes(counters.DownToday)+"    上传 "+Bytes(counters.UpToday);
+                totals.Text = "在线 " + time + "    ·    今日设备估算 ↓ " + Bytes(counters.DownToday) + "   上传 " + Bytes(counters.UpToday) + "    ·    " + hotspotSummary;
                 if (current.ProbedGateway)
                 {
                     lastGatewayProbe = evidenceClock.ElapsedMilliseconds;

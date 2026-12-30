@@ -10,7 +10,7 @@ internal sealed class PreferencesPage
     internal readonly Button Apply, Cancel;
     internal readonly CheckBox Login, Updates;
     private readonly CheckBox QuietStart, CloseToTray, TrayHint, NotifyConnected, NotifyOffline, NotifyFailed, NotifyRestored;
-    private readonly CheckBox latency, chart, retry, auto;
+    private readonly CheckBox binaryUnits, latency, chart, retry, auto;
 
     internal PreferencesPage(DesktopPreferences preferences, bool startup,
         bool? updateSelection, bool updatesConfigured, string summary)
@@ -22,6 +22,7 @@ internal sealed class PreferencesPage
         retry = PageControls.Option(connection, "断线重试", "网络探测失败后最多重试两次。", preferences.Reconnect);
         var display = new PageGroup(Body, "网络显示");
         chart = PageControls.Option(display, "实时网速", "在主页显示最近 60 秒的上传和下载曲线。", preferences.Chart);
+        binaryUnits = PageControls.Option(display,"二进制流量单位","开启使用 KiB、MiB，关闭使用 KB、MB。",preferences.BinaryUnits);
         latency = PageControls.Option(display, "公网延迟", "联网时每 5 秒探测 223.5.5.5，关闭后显示网关延迟。", preferences.PublicPing);
         if (updateSelection.HasValue)
         {
@@ -54,7 +55,9 @@ internal sealed class PreferencesPage
     internal DesktopPreferences Selection()
     {
         return new DesktopPreferences(latency.Checked, chart.Checked, retry.Checked, auto.Checked,
-            QuietStart.Checked, CloseToTray.Checked, TrayHint.Checked, NotifyConnected.Checked, NotifyOffline.Checked, NotifyFailed.Checked, NotifyRestored.Checked);
+            quietStart:QuietStart.Checked, closeToTray:CloseToTray.Checked, trayHint:TrayHint.Checked,
+            notifyConnected:NotifyConnected.Checked, notifyOffline:NotifyOffline.Checked,
+            notifyFailed:NotifyFailed.Checked, notifyRestored:NotifyRestored.Checked, binaryUnits:binaryUnits.Checked);
     }
 
     internal void Reload(DesktopPreferences preferences)
@@ -66,6 +69,7 @@ internal sealed class PreferencesPage
         NotifyOffline.Checked = preferences.NotifyOffline;
         NotifyFailed.Checked = preferences.NotifyFailed;
         NotifyRestored.Checked = preferences.NotifyRestored;
+        binaryUnits.Checked = preferences.BinaryUnits;
         latency.Checked = preferences.PublicPing;
         chart.Checked = preferences.Chart;
         retry.Checked = preferences.Reconnect;

@@ -7,12 +7,14 @@ internal sealed class DesktopPreferences
     internal static readonly DesktopPreferences Defaults = new DesktopPreferences(false, true, true, false);
     internal readonly bool PublicPing, Chart, Reconnect, AutoConnect;
 
+    internal readonly bool BinaryUnits;
     internal readonly bool QuietStart, CloseToTray, NotifyConnected, NotifyOffline, NotifyFailed, NotifyRestored, TrayHint;
 
     internal DesktopPreferences(bool publicPing, bool chart, bool reconnect, bool autoConnect,
         bool quietStart=false, bool closeToTray=true, bool notifyConnected=false, bool notifyOffline=true,
-        bool notifyFailed=true, bool notifyRestored=true, bool trayHint=true)
+        bool notifyFailed=true, bool notifyRestored=true, bool trayHint=true, bool binaryUnits=false)
     {
+        BinaryUnits=binaryUnits;
         QuietStart=quietStart; CloseToTray=closeToTray; NotifyConnected=notifyConnected;
         NotifyOffline=notifyOffline; NotifyFailed=notifyFailed; NotifyRestored=notifyRestored; TrayHint=trayHint;
         PublicPing = publicPing;
@@ -28,7 +30,7 @@ internal sealed class DesktopPreferences
             Object.Equals(get("AutoConnect"), 1), Object.Equals(get("QuietStart"), 1),
             !Object.Equals(get("CloseToTray"), 0), Object.Equals(get("NotifyConnected"), 1),
             !Object.Equals(get("NotifyOffline"), 0), !Object.Equals(get("NotifyFailed"), 0),
-            !Object.Equals(get("NotifyRestored"), 0), !Object.Equals(get("TrayHint"), 0));
+            !Object.Equals(get("NotifyRestored"), 0), !Object.Equals(get("TrayHint"), 0), Object.Equals(get("BinaryUnits"),1));
     }
 
     // Login and update consent have their own ownership and validation rules.
@@ -42,6 +44,7 @@ internal sealed class DesktopPreferences
 
     internal void WriteExperience(Action<string,int> set)
     {
+        set("BinaryUnits",BinaryUnits ? 1 : 0);
         set("QuietStart",QuietStart ? 1 : 0);
         set("CloseToTray",CloseToTray ? 1 : 0);
         set("NotifyConnected",NotifyConnected ? 1 : 0);

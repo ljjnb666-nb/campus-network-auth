@@ -38,6 +38,16 @@ internal sealed class ThroughputGraph : Control
         if (samples.Count == Capacity) samples.Dequeue();
         samples.Enqueue(new PointF((float)down, (float)up)); Invalidate();
     }
+    internal void Gap(int seconds)
+    {
+        for(int i=0;i<Math.Min(seconds,Capacity);i++)
+        {
+            if(samples.Count==Capacity) samples.Dequeue();
+            samples.Enqueue(new PointF(-1,-1));
+        }
+        Invalidate();
+    }
+
     internal bool CheckDrawingForTest()
     {
         using (var bitmap = new Bitmap(512,60))
@@ -79,23 +89,35 @@ internal sealed class ThroughputGraph : Control
         for (int line=0;line<2;line++)
         {
             stroke.Reset();
-            int first = Capacity - samples.Count;
-            int slot = first;
-            PointF previous = PointF.Empty;
-            foreach (var sample in samples)
+            int slot=Capacity-samples.Count;
+            PointF previous=PointF.Empty;
+            float first=-1;
+            foreach(var sample in samples)
             {
-                var point = new PointF(slot*(Width-1)/(float)(Capacity-1),
-                    Height-2-(Height-4)*(line==0 ? sample.X : sample.Y)/peak);
-                if (slot > first)
-                    stroke.AddLine(previous,point);
-                previous = point;
-                slot++;
+                float x=slot++*(Width-1)/(float)(Capacity-1);
+                if(sample.X<0)
+                {
+                    DrawSegment(e.Graphics,line,first,previous);
+                    first=-1;
+                    continue;
+                }
+                var point=new PointF(x,Height-2-(Height-4)*(line==0 ? sample.X : sample.Y)/peak);
+                if(first<0) first=x;
+                else stroke.AddLine(previous,point);
+                previous=point;
             }
-            e.Graphics.DrawPath(line==0 ? download : upload,stroke);
-            stroke.AddLine(previous.X,previous.Y,previous.X,Height);
-            stroke.AddLine(previous.X,Height,first*(Width-1)/(float)(Capacity-1),Height);
-            stroke.CloseFigure();
-            e.Graphics.FillPath(line==0 ? downArea : upArea,stroke);
+            DrawSegment(e.Graphics,line,first,previous);
         }
+    }
+
+    private void DrawSegment(Graphics graphics,int line,float first,PointF previous)
+    {
+        if(stroke.PointCount==0) return;
+        graphics.DrawPath(line==0 ? download : upload,stroke);
+        stroke.AddLine(previous.X,previous.Y,previous.X,Height);
+        stroke.AddLine(previous.X,Height,first,Height);
+        stroke.CloseFigure();
+        graphics.FillPath(line==0 ? downArea : upArea,stroke);
+        stroke.Reset();
     }
 }

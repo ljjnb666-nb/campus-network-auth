@@ -285,9 +285,19 @@ internal static partial class Program
             var statusLine=overview.Add("校园网连接",state.PillText,test);
             var traffic=new PageGroup(body,"流量统计",false,true);
             counters.RollDay(DateTime.Today);
-            traffic.Add("本次连接","下载  "+Bytes(counters.DownSession)+"      上传  "+Bytes(counters.UpSession));
-            traffic.Add("今日累计","下载  "+Bytes(counters.DownToday)+"      上传  "+Bytes(counters.UpToday));
-            tips.SetToolTip(traffic,"按默认网卡估算，包含其他应用。休眠或切换网卡时可能少计。");
+            var session=traffic.Add("本次连接","—");
+            var today=traffic.Add("今日设备估算","—");
+            var sampled=traffic.Add("统计来源",trafficSource);
+            traffic.Add("统计说明","按默认网卡估算，含其他应用流量。休眠或切换网卡时可能少计，不代表运营商计费。");
+            Action updateTraffic=delegate {
+                if(dialog.IsDisposed) return;
+                session.Text=(counters.InSession ? "" : "上次记录 · ")+"下载 "+Bytes(counters.DownSession)+"   上传 "+Bytes(counters.UpSession);
+                today.Text="下载 "+Bytes(counters.DownToday)+"   上传 "+Bytes(counters.UpToday);
+                sampled.Text=trafficSource;
+            };
+            refreshTraffic=updateTraffic;
+            updateTraffic();
+            dialog.Disposed+=delegate { if(refreshTraffic==updateTraffic) refreshTraffic=null; };
             var checks=new PageGroup(body,"检测结果");
             var adapter=checks.Add("网卡与网关","等待检测");
             var dns=checks.Add("电脑 DNS","等待检测");
@@ -300,6 +310,7 @@ internal static partial class Program
             test.Click+=async delegate {
                 if(diagnosticWork!=null && !diagnosticWork.IsCompleted)
                 { advice.Text="上次系统查询仍在结束，请稍后重试。"; return; }
+                updateTraffic();
                 test.Enabled=false;
                 int epoch=networkEvidence.Epoch;
                 adapter.Text=dns.Text=sharing.Text="正在检测…";

@@ -94,7 +94,8 @@ internal static partial class Program
             RefreshTray();
             if (counters.RollDay(DateTime.Today))
             {
-                daily.Text = "今日下载  0 B    上传 0 B";
+                if(refreshTraffic!=null) refreshTraffic();
+                daily.Text = "今日设备估算 ↓ 0 B    上传 0 B";
                 totals.Text = "今日下载  0 B   上传 0 B";
             }
             // Expiry must not wait behind a slow WMI/SCM observation.
