@@ -156,6 +156,16 @@ internal static class DesktopPolicySmoke
     private static void Main()
     {
         Recovery();
+        var stable = new ConnectionRecovery();
+        stable.Fail(Failure.Network);
+        stable.Schedule(true,true,false,false);
+        stable.BeginRun();
+        for(int i=0;i<=595000;i+=5000) stable.ObserveConnectivity(true,i);
+        stable.ObserveConnectivity(false,600000);
+        stable.ObserveConnectivity(true,605000);
+        Check(stable.Attempts==1,"interrupted stability");
+        for(int i=610000;i<=1205000;i+=5000) stable.ObserveConnectivity(true,i);
+        Check(stable.Attempts==0,"stable recovery allowance");
         Evidence();
         NetworkNotifications();
         Reviews().GetAwaiter().GetResult();

@@ -99,6 +99,9 @@ internal static partial class Program
             }
             // Expiry must not wait behind a slow WMI/SCM observation.
             ExpireNetworkEvidence(evidenceClock.ElapsedMilliseconds);
+            recovery.ObserveConnectivity(!powerSuspended && !stopping && counters.InSession &&
+                state.Network==ConnectionStates.NetworkState.InternetAvailable &&
+                networkEvidence.Current(evidenceClock.ElapsedMilliseconds), evidenceClock.ElapsedMilliseconds);
 #if CHEZHI_LICENSED
             if (!isSelfTest) await RecheckLicenseEvidenceAsync();
             if (IsDisposed || Disposing || resourcesDisposed) return;
@@ -251,6 +254,7 @@ internal static partial class Program
                     SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                     SystemEvents.SessionSwitch -= OnSessionSwitch;
                     networkChanges.Dispose();
+                    presentationTimer.Dispose();
                     timer.Stop(); animTimer.Stop(); evidenceTimer.Stop();
                     timer.Dispose(); animTimer.Dispose(); retryTimer.Dispose(); evidenceTimer.Dispose();
 #if CHEZHI_PUBLIC_FIRST_INSTALL

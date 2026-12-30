@@ -165,7 +165,7 @@ internal static partial class Program
             taskGeneration++;
             activeTask = new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, remember.Checked);
             hideAfterStartup=startup && preferences.QuietStart;
-            notifiedConnection=false; wasOffline=false;
+            notifiedConnection=false; wasOffline=false; lastRecovery=null;
             userStopped = false; rememberRevoked = false; recovery.BeginConnection();
             await CheckAndStartAsync(taskGeneration);
         }
@@ -396,6 +396,9 @@ internal static partial class Program
             if (plan == ConnectionRecovery.Plan.Stop)
             {
                 activeTask = null;
+                if(recovery.NetworkFailed && !userStopped)
+                    SetStatus(preferences.Reconnect ? "网络恢复未成功，已停止自动重试。请检查网络后手动连接。" :
+                        "网络中断，断线重试已关闭。请检查网络后手动连接。", DesktopTheme.ToneWarn);
                 if (preferences.NotifyFailed && !userStopped) Notice("认证已中断，自动恢复已停止。请检查网络后手动连接。",true);
                 return;
             }
@@ -411,7 +414,9 @@ internal static partial class Program
         {
             int delay = recovery.DelayMilliseconds;
             if (delay == 0) { retryTimer.Stop(); activeTask = null; return; }
+            retryDeadline=evidenceClock.ElapsedMilliseconds+delay;
             retryTimer.Stop(); retryTimer.Interval = delay; retryTimer.Start();
+            presentationTimer.Start();
             RefreshOperationPermissions();
             SetAuthState(ConnectionStates.AuthState.RetryScheduled, "网络连接中断，" + (delay / 1000) + " 秒后自动重试（第 " + recovery.Attempts + "/" + ConnectionRecovery.Limit + " 次）。", DesktopTheme.ToneWarn, true);
         }

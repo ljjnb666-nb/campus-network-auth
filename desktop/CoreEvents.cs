@@ -43,7 +43,7 @@ internal static partial class Program
             if (coreEvents.Count > 200) coreEvents.RemoveRange(0, coreEvents.Count - 200);
         }
 
-        private const string SessionOnlineMessage = "网络连接正常，已自动沿用现有校园网会话。";
+        private const string SessionOnlineMessage = "正在沿用已有校园网会话，本次未重新验证账号密码。";
 
         private void OnCoreStatus(Process sender, string token)
         {

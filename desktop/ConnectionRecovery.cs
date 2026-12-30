@@ -19,8 +19,18 @@ internal sealed class ConnectionRecovery
         BeginRun();
     }
 
+    private long stableSince = -1, lastStable = -1;
+    internal void ObserveConnectivity(bool confirmed, long now)
+    {
+        if (!confirmed || Terminal || Attempts == 0) { stableSince = lastStable = -1; return; }
+        if (stableSince < 0 || now < lastStable || now - lastStable > 15000) stableSince = now;
+        lastStable = now;
+        if (now - stableSince >= 600000) { Attempts = 0; stableSince = lastStable = -1; }
+    }
+
     internal void BeginRun()
     {
+        stableSince = lastStable = -1;
         failure = null;
         SawProgress = false;
     }

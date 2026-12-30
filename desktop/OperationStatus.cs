@@ -37,7 +37,9 @@ internal static partial class Program
             statusPill.UpdateStatus(state.PillText, pillColor);
             railState.Text=state.PillText;
             railIndicator.ForeColor=pillColor;
-            connectionTitle.Text=state.PillText;
+            connectionTitle.Text=state.Auth==ConnectionStates.AuthState.Authenticated ?
+                (state.Network==ConnectionStates.NetworkState.InternetAvailable ? "已认证 · 互联网可用" : "已认证 · 网络待确认") : state.PillText;
+            RefreshHomeMessage();
             connectionTitle.ForeColor=pillColor==DesktopTheme.ToneFail || pillColor==DesktopTheme.ToneWarn ? pillColor : Color.FromArgb(23,30,54);
         }
 
@@ -91,7 +93,7 @@ internal static partial class Program
             stop.Text = view.StopCaption;
             StyleStopArmed(view.Force);
             SyncMainAction();
-            RefreshAccount();
+            RefreshAccount(); RefreshHomeMessage();
             if (trayConnect != null) { trayConnect.Enabled = connect.Enabled && !stop.Enabled; trayConnect.Text = connect.Text; }
             if (trayStop != null) { trayStop.Enabled = stop.Enabled; trayStop.Text = stop.Text; }
             if (trayRecover != null) trayRecover.Enabled = rights.CanRecover;

@@ -538,6 +538,8 @@ internal static partial class Program
             trayConnect=trayMenu.Items.Add("立即连接",null,delegate {
                 ShowFromTray(); Navigate(Workspace.Home); mainAction.PerformClick();
             });
+            var retryNow=trayMenu.Items.Add("立即重试",null,delegate { if(retryTimer.Enabled) RetryTimerTick(retryTimer,EventArgs.Empty); });
+            trayMenu.Opening+=delegate { retryNow.Visible=retryTimer.Enabled; };
             trayMenu.Items.Add("网络诊断",null,delegate { ShowFromTray(); ShowNetworkPanel(); });
             trayMenu.Items.Add("移动热点",null,delegate { ShowFromTray(); Navigate(Workspace.Hotspot); });
             trayMenu.Items.Add(new ToolStripSeparator());

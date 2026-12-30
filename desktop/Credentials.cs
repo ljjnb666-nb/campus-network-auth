@@ -50,7 +50,7 @@ internal static partial class Program
                 activeTask.Password != password.Text || activeTask.Channel != channel.SelectedIndex + 1);
             accountAction.Text = switching ? "停止后切换" : connect.Text;
             accountAction.Enabled = switching ? CurrentPermissions().Stop == ConnectionStates.StopIntent.StopCore : connect.Enabled;
-            accountSummary.Text = "当前任务  " + (activeTask == null ? "无" : MaskAccount(activeTask.Username)) +
+            accountSummary.Text = (feedback==null ? "" : feedback+"\r\n")+"当前任务  " + (activeTask == null ? "无" : MaskAccount(activeTask.Username)) +
                 "    已保存  " + (storedAccount ?? "无") + "\r\n" +
                 (switching ? "编辑或保存不会切换当前任务。停止后请确认新账号并连接。" :
                 credentialLoadError ?? (loadedCredential && savedRevision == credentialChanges ? "已加密保存。" :
@@ -104,7 +104,7 @@ internal static partial class Program
                 await RunCredentialWriteAsync(() => credentials.Save(value));
                 if (resourcesDisposed) return true;
                 RecordSaved(value.Username, revision);
-                if (announce) SetStatus("已加密保存，仅当前 Windows 用户可读取。", DesktopTheme.ToneOk);
+                if (announce) Feedback("已加密保存，仅当前 Windows 用户可读取。");
                 return true;
             }
             catch (InvalidDataException)
@@ -137,11 +137,11 @@ internal static partial class Program
                 await RunCredentialWriteAsync(() => credentials.Forget());
                 if (resourcesDisposed) return;
                 loadedCredential = false; storedAccount = null; savedRevision = -1; RefreshAccount();
-                if (credentialChanges != version) { SetStatus("已删除保存记录，保留当前输入。", DesktopTheme.ToneOk); return; }
+                if (credentialChanges != version) { Feedback("已删除保存记录，保留当前输入。"); return; }
                 remember.Checked = false; account.Clear(); password.Clear();
                 password.UseSystemPasswordChar = true; reveal.Text = "显示";
                 credentialLoadError = null; loadedCredential = false;
-                SetStatus("已删除保存的账号密码。", DesktopTheme.ToneOk);
+                Feedback("已删除保存的账号密码。");
             }
             catch (CredentialStoreBusyException) { SetStatus("保存的账号正在被另一个操作使用，请稍后重试删除。", DesktopTheme.ToneWarn); }
             catch { SetStatus("删除失败：无法安全访问保存的账号。", DesktopTheme.ToneFail); }

@@ -53,6 +53,7 @@ internal static partial class Program
         private void ApplyNetworkChange()
         {
             if (IsDisposed || Disposing || resourcesDisposed) return;
+            recovery.ObserveConnectivity(false,0);
             idleMonitor.Invalidate();
             ResetLinkMetrics(); counters.ResetBaseline(); lastHotspotSample = -15000;
             hotspotSummary = "热点待检查";
@@ -91,6 +92,7 @@ internal static partial class Program
             if (IsDisposed || Disposing || resourcesDisposed || powerSuspended == suspended) return;
             bool checkIdleEnvironment = false;
             powerSuspended = suspended;
+            recovery.ObserveConnectivity(false,0);
             counters.ResetBaseline(); SyncSampling();
 #if CHEZHI_LICENSED
             licenseGate.Invalidate(recheckWhenIdle: !suspended);
@@ -185,7 +187,7 @@ internal static partial class Program
                 using (var g = CreateGraphics()) { sb.AppendLine("DPI: " + g.DpiX); }
                 if (DialogUI.Document(this,"诊断预览 · 仅保存到本机",sb.ToString(),true)!=DialogResult.OK) return;
                 File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
-                SetStatus("诊断信息已导出：" + file, DesktopTheme.ToneOk);
+                Feedback("诊断信息已导出。");
                 DialogUI.Show(this, "诊断信息已导出（不含账号密码）：\r\n" + file, "导出诊断", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex) { SetStatus("诊断导出失败：" + ex.GetType().Name, DesktopTheme.ToneFail); }

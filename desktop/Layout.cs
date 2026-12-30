@@ -141,8 +141,11 @@ internal static partial class Program
                 c.EnabledChanged+=delegate { SyncMainAction(); };
                 c.TextChanged+=delegate { SyncMainAction(); };
             }
-            status.TextChanged+=delegate { connectionDetail.Text=status.Text; PlaceHome(); };
-            connectionDetail.Text=status.Text;
+            nextStep=PageControls.PageButton("网络诊断",NextStep);
+            connectionCard.Controls.Add(nextStep);
+            presentationTimer.Tick+=delegate { RefreshHomeMessage(); };
+            status.TextChanged+=delegate { RefreshHomeMessage(); };
+            RefreshHomeMessage();
             gatewayLatency.TextChanged+=delegate {
                 latencyTitle.Text=preferences.PublicPing ? "公网延迟" : "网关延迟";
                 latency.Text=gatewayLatency.Text.Split('\n').Last();
@@ -164,6 +167,11 @@ internal static partial class Program
                 connectionDetail.SetBounds(left,start+titleHeight,textWidth,detailHeight);
                 mainAction.SetBounds(narrow ? pad : w-pad-action,narrow ? top+gap : start+(top-start-px(44))/2,narrow ? inner : action,px(44));
                 if(narrow) top+=gap+px(44);
+                if (nextStep!=null && nextStep.Visible)
+                {
+                    nextStep.SetBounds(left,top+gap,Math.Min(inner,px(172)),px(40));
+                    top+=gap+px(40);
+                }
                 top+=px(compact ? 10 : 24)+extra; rule.SetBounds(pad,top,inner,1); top+=gap+extra/2;
                 int col=inner/3;
                 int inset=narrow ? 0 : col/5;
@@ -323,6 +331,59 @@ internal static partial class Program
             finally { placingHome=false; }
         }
 
+        private ModernButton nextStep;
+        private readonly Timer presentationTimer=new Timer { Interval=1000 };
+        private long retryDeadline, feedbackUntil;
+        private string feedback, lastRecovery;
+
+        private void Feedback(string message)
+        {
+            if(resourcesDisposed) return;
+            feedback=message;
+            feedbackUntil=evidenceClock.ElapsedMilliseconds+4500;
+            presentationTimer.Start();
+            RefreshHomeMessage();
+            RefreshAccount();
+        }
+
+        private void NextStep()
+        {
+            if(retryTimer.Enabled) { RetryTimerTick(retryTimer,EventArgs.Empty); return; }
+#if CHEZHI_LICENSED
+            if(authorizationLocked) { ShowLicenseCenter(); return; }
+#endif
+            if(recovery.AuthenticationFailed) Navigate(Workspace.Account);
+            else if(state.Handoff==ConnectionStates.HandoffState.PreparationRequired) Navigate(Workspace.Hotspot);
+            else ShowNetworkPanel();
+        }
+
+        private void RefreshHomeMessage()
+        {
+            if(resourcesDisposed || nextStep==null) return;
+            long now=evidenceClock.ElapsedMilliseconds;
+            if(feedback!=null && now>=feedbackUntil) { feedback=null; RefreshAccount(); }
+            bool retry=retryTimer.Enabled && state.Auth==ConnectionStates.AuthState.RetryScheduled;
+            if(feedback==null && !retry) presentationTimer.Stop();
+            else if(!presentationTimer.Enabled) presentationTimer.Start();
+            string message=retry ? "网络中断，"+Math.Max(0,(retryDeadline-now+999)/1000)+" 秒后重试（"+
+                recovery.Attempts+"/"+ConnectionRecovery.Limit+"）。" : status.Text;
+            if(activeTask!=null) message+="\r\n任务账号 "+MaskAccount(activeTask.Username);
+            if(lastRecovery!=null && counters.InSession) message+=" · "+lastRecovery;
+            if(feedback!=null) message+="\r\n"+feedback;
+            connectionDetail.Text=message;
+            string action=retry ? "立即重试" :
+#if CHEZHI_LICENSED
+                authorizationLocked ? "软件授权" :
+#endif
+                recovery.AuthenticationFailed ? "检查账号" :
+                state.Handoff==ConnectionStates.HandoffState.PreparationRequired ? "查看切换步骤" :
+                state.Auth==ConnectionStates.AuthState.Failed || state.Handoff==ConnectionStates.HandoffState.Blocked ||
+                (counters.InSession && state.Network!=ConnectionStates.NetworkState.InternetAvailable) ? "网络诊断" : null;
+            nextStep.Text=action ?? "";
+            nextStep.Visible=action!=null;
+            PlaceHome();
+        }
+
         private void SyncMainAction()
         {
             var source=stop.Enabled ? stop : connect;
@@ -357,7 +418,7 @@ internal static partial class Program
                 navigation[i].Selected=i==(int)page && page!=Workspace.All;
                 navigation[i].Invalidate();
             }
-            SyncMainAction();
+            RefreshHomeMessage(); SyncMainAction();
             scrollRoot.AutoScrollPosition=Point.Empty; home.AutoScrollPosition=Point.Empty;
             RefreshAdaptiveLayout(); PlaceHome();
         }
