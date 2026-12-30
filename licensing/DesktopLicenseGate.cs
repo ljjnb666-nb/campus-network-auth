@@ -10,7 +10,7 @@ using Chezhi.Licensing;
 
 // All entrypoints are called on the WinForms thread; worker completion
 // resumes there. Device enrollment always requires the user's consent.
-internal sealed partial class DesktopLicenseGate : IDisposable
+internal sealed partial class DesktopLicenseGate : IDisposable, ISavedCardRecovery
 {
     private LicenseCoordinator coordinator;
     private bool closed,busy,activated,automaticLeaseVerificationFailed;
@@ -58,15 +58,15 @@ internal sealed partial class DesktopLicenseGate : IDisposable
     // Denied is an authoritative rejection, not a network failure or a
     // short-lived online proof reaching its refresh deadline.
     internal bool RequiresReactivation {get{return Access==DesktopAuthorizationAccess.Rejected;}}
-    internal bool CanRetrySavedVerification
+    public bool CanRetrySavedVerification
     {get{return !closed&&!busy&&activated&&coordinator!=null&&coordinator.Phase==AuthorizationPhase.SecurityError;}}
-    internal bool DeferFailedAutomaticLease()
+    public bool DeferFailedAutomaticLease()
     {
         if(closed||busy||!automaticLeaseVerificationFailed)return false;
         automaticRetryAt=clock.ElapsedMilliseconds+600000;
         return true;
     }
-    internal bool CanRecheckExistingCard
+    public bool CanRecheckExistingCard
     {
         get
         {
@@ -81,7 +81,7 @@ internal sealed partial class DesktopLicenseGate : IDisposable
             }
         }
     }
-    internal void ArmSavedCardStartupRecovery()
+    public void ArmSavedCardStartupRecovery()
     {
         if(!closed&&!busy&&activated&&coordinator!=null)
             renewal.ArmStartupRecovery(coordinator.Phase);

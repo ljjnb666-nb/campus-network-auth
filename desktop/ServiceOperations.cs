@@ -51,21 +51,9 @@ internal static partial class Program
     private static bool CanConnect(ServiceControllerStatus service, int count)
     { return service == ServiceControllerStatus.Stopped && count == 0; }
 
-    private static ConnectionStates.ServiceState MapServiceState(string value)
-    {
-        switch (value)
-        {
-            case "Running": return ConnectionStates.ServiceState.Running;
-            case "Stopped": return ConnectionStates.ServiceState.Stopped;
-            case "NotInstalled": return ConnectionStates.ServiceState.NotInstalled;
-            case "StartPending": case "StopPending": case "PausePending": case "ContinuePending":
-                return ConnectionStates.ServiceState.Transitioning;
-            default: return ConnectionStates.ServiceState.Unknown;
-        }
-    }
     private static HandoffObservation ObserveHandoff()
     {
-        try { bool visible; int count = ReadClients(out visible); return new HandoffObservation(MapServiceState(CurrentServiceState()), count, visible); }
+        try { bool visible; int count = ReadClients(out visible); return new HandoffObservation(ServiceProcessMonitor.MapServiceState(CurrentServiceState()), count, visible); }
         catch { return new HandoffObservation(ConnectionStates.ServiceState.Unknown, -1); }
     }
     private static string HandoffMessage(ConnectionStates.HandoffDecision decision)

@@ -92,6 +92,14 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Independent desktop policies failed to compile' }
     & $policyProbe
     if ($LASTEXITCODE) { throw 'Desktop policy regression' }
+    $workflowProbe=Join-Path $temp 'desktop-workflow.exe'
+    $workflowFiles=@('ConnectionStates.cs','desktop/IdleEnvironmentMonitor.cs','desktop/ConnectionPreflight.cs',
+        'desktop/LicenseManagement.cs','desktop/ServiceProcessMonitor.cs','scripts/DesktopWorkflowSmoke.cs') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:exe /define:CHEZHI_LICENSED,CHEZHI_UPDATE_INSTALL "/out:$workflowProbe" $workflowFiles
+    if ($LASTEXITCODE) { throw 'Independent desktop workflows failed to compile' }
+    & $workflowProbe
+    if ($LASTEXITCODE) { throw 'Desktop workflow regression' }
     $settingsFiles=@('ConnectionStates.cs','desktop/DesktopPreferences.cs','desktop/PreferenceStore.cs',
         'desktop/TrafficCounters.cs','desktop/OperationView.cs','desktop/WindowLifetime.cs',
         'scripts/DesktopSettingsSmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
@@ -130,7 +138,7 @@ internal static class CandidateTrust {
         ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     $releaseSmoke=Join-Path $temp 'release-smoke.exe'
     $releaseSources=@('licensing/AuthorizationState.cs','licensing/LicenseDisplay.cs',
-        'updater/desktop/ManualInstallPolicy.cs','scripts/DesktopReleaseSmoke.cs') |
+        'updater/desktop/ManualInstallPolicy.cs','updater/desktop/ManualTransaction.cs','scripts/DesktopReleaseSmoke.cs') |
         ForEach-Object { Join-Path $root $_ }
     $updateCore=$updateSource | Where-Object { (Split-Path $_ -Leaf) -ne 'UpdatePanel.cs' }
     & $csc /nologo /define:CHEZHI_LICENSED "/out:$releaseSmoke" /r:System.Web.Extensions.dll $releaseSources $updateCore $previewTrust $handoffFixture

@@ -23,9 +23,7 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
-        private Process pendingServiceChild;
-        private ServiceJournal pendingServiceJournal;
-        private bool pollingService;
+        private readonly ServiceProcessMonitor serviceProcess = new ServiceProcessMonitor();
         private Func<string> readServiceState = CurrentServiceState;
 
         private void SetHandoff(ConnectionStates.HandoffState phase, string message, Color tone, bool pulse = false)
@@ -255,47 +253,20 @@ internal static partial class Program
                 Process child = Process.Start(info);
                 if (child == null) throw new InvalidOperationException();
                 started = true;
-                bool keepForPolling = false;
-                string actual = null;
-                try
+                try { serviceProcess.Track(child, (exitCode, observedState) => journal.Complete(exitCode, observedState, false)); }
+                catch { child.Dispose(); throw; }
+                var outcome = await serviceProcess.ObserveAsync(readServiceState, true);
+                if (outcome == null || outcome.State == null)
                 {
-                    bool exited = await Task.Run(() => child.WaitForExit(60000));
-                    if (!exited)
-                    {
-                        keepForPolling = true;
-                        if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked,
-                            "服务操作超时，结果待确认。已取消后续自动连接或启动，程序将继续只读检查。", DesktopTheme.ToneWarn);
-                        return false;
-                    }
-                    code = child.ExitCode;
-                    string observed = await Task.Run(readServiceState);
-                    if (MapServiceState(observed) == ConnectionStates.ServiceState.Unknown || MapServiceState(observed) == ConnectionStates.ServiceState.Transitioning)
-                    {
-                        keepForPolling = true;
-                        if (!IsDisposed && !Disposing) SetHandoff(ConnectionStates.HandoffState.Blocked, "服务操作已退出，但实际服务状态仍待确认；不会自动继续。", DesktopTheme.ToneWarn);
-                        return false;
-                    }
-                    journal.Complete(code, observed, false);
-                    actual = observed;
+                    if (!IsDisposed && !Disposing) SetHandoff(ConnectionStates.HandoffState.Blocked,
+                        outcome == null ? "服务操作超时，结果待确认。已取消后续自动连接或启动，程序将继续只读检查。" :
+                        "服务操作已退出，但实际服务状态仍待确认；不会自动继续。", DesktopTheme.ToneWarn);
+                    return false;
                 }
-                catch
-                {
-                    keepForPolling = true;
-                    throw;
-                }
-                finally
-                {
-                    // The window may have been disposed while awaiting the process or SCM.
-                    // Leave the journal pending for recovery, but never orphan a process handle.
-                    if (keepForPolling && !resourcesDisposed && !IsDisposed && !Disposing)
-                    {
-                        pendingServiceChild = child;
-                        pendingServiceJournal = journal;
-                    }
-                    else child.Dispose();
-                }
+                code = outcome.Code;
+                string actual = outcome.State;
                 if (HandoffCancelled(generation, fromConnect)) return false;
-                state.SetService(MapServiceState(actual));
+                state.SetService(ServiceProcessMonitor.MapServiceState(actual));
                 bool expected = forPrepare ? actual == "Stopped" || actual == "NotInstalled" : actual == "Running";
                 if (journal.HasConfirmedOutcome && expected)
                 {
@@ -329,7 +300,7 @@ internal static partial class Program
             }
             finally
             {
-                serviceBusy = pendingServiceChild != null;
+                serviceBusy = serviceProcess.Pending;
                 if (!serviceBusy && !IsDisposed && !Disposing && !exitRequested && generation != taskGeneration)
                     SetHandoff(ConnectionStates.HandoffState.Blocked, "系统状态已变化，服务操作后续步骤已取消；请重新检查。", DesktopTheme.ToneWarn);
                 RefreshOperationPermissions();
@@ -338,20 +309,13 @@ internal static partial class Program
 
         private async Task PollTimedOutServiceAsync()
         {
-            if (pollingService || pendingServiceChild == null || IsDisposed || Disposing) return;
-            Process child = pendingServiceChild;
-            pollingService = true;
+            if (!serviceProcess.Pending || IsDisposed || Disposing) return;
             try
             {
-                if (!child.HasExited) return;
-                int code = child.ExitCode;
-                string actual = await Task.Run(readServiceState);
-                if (IsDisposed || Disposing) return;
-                // A terminated helper is not proof that an SCM transition has settled.
-                var observed = MapServiceState(actual);
-                if (observed == ConnectionStates.ServiceState.Unknown || observed == ConnectionStates.ServiceState.Transitioning) return;
-                pendingServiceJournal.Complete(code, actual, false);
-                state.SetService(MapServiceState(actual));
+                var outcome = await serviceProcess.ObserveAsync(readServiceState, false);
+                if (outcome == null || outcome.State == null || IsDisposed || Disposing) return;
+                var actual = outcome.State;
+                state.SetService(ServiceProcessMonitor.MapServiceState(actual));
                 SetHandoff(ConnectionStates.HandoffState.Blocked,
                     "超时服务操作已结束（" + actual + "），请重新选择准备、连接或恢复；不会自动继续。", DesktopTheme.ToneWarn);
             }
@@ -360,11 +324,13 @@ internal static partial class Program
                 if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked, "服务操作结果仍无法确认；已保留事务记录。", DesktopTheme.ToneWarn);
                 return;
             }
-            finally { pollingService = false; }
-            if (!IsDisposed && !Disposing && Object.ReferenceEquals(pendingServiceChild, child))
+            finally
             {
-                pendingServiceChild = null; pendingServiceJournal = null; child.Dispose();
-                serviceBusy = false; RefreshOperationPermissions();
+                if (!serviceProcess.Pending && !IsDisposed && !Disposing)
+                {
+                    serviceBusy = false;
+                    RefreshOperationPermissions();
+                }
             }
         }
     }

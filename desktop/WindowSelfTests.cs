@@ -792,7 +792,7 @@ internal static partial class Program
             OnPowerModeChanged(this, new PowerModeChangedEventArgs(PowerModes.Resume));
             await FlushUiEventsForTest();
             if (await Task.WhenAny(serviceWork, Task.Delay(5000)) != serviceWork || await serviceWork) return false;
-            if (serviceBusy || activeTask != null || !connect.Enabled || pendingServiceChild != null) return false;
+            if (serviceBusy || activeTask != null || !connect.Enabled || serviceProcess.Pending) return false;
             Process previous = running;
             OnPowerModeChanged(this, new PowerModeChangedEventArgs(PowerModes.Suspend));
             await FlushUiEventsForTest();
@@ -924,7 +924,7 @@ internal static partial class Program
                 var journal = ServiceJournal.Load(path);
                 journal.Begin("prepare", "Running");
                 // Inject the same ownership transfer state as a timed-out helper.
-                pendingServiceChild = stub; pendingServiceJournal = journal; serviceBusy = true;
+                serviceProcess.Track(stub, (exitCode, observedState) => journal.Complete(exitCode, observedState, false)); serviceBusy = true;
                 RefreshOperationPermissions();
                 readServiceState = delegate { return "StopPending"; };
                 if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000) || !serviceBusy) return false;
@@ -938,7 +938,7 @@ internal static partial class Program
                     if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000) || !serviceBusy || !journal.HasPending) return false;
                 }
                 if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000)) return false;
-                bool ok = !serviceBusy && pendingServiceChild == null && !ServiceJournal.Load(path).HasPending &&
+                bool ok = !serviceBusy && !serviceProcess.Pending && !ServiceJournal.Load(path).HasPending &&
                     connect.Enabled && prepare.Enabled && restore.Enabled && running == null && activeTask == null &&
                     ServiceJournal.Load(path).Result == "failed:unknown" && !ServiceJournal.Load(path).HasConfirmedOutcome;
                 Console.WriteLine(ok ? "SERVICE_RECOVERY_PASS" : "SERVICE_RECOVERY_FAIL");
@@ -946,11 +946,11 @@ internal static partial class Program
             }
             finally
             {
-                if (Object.ReferenceEquals(pendingServiceChild, stub))
+                if (serviceProcess.Pending)
                 {
-                    pendingServiceChild = null; pendingServiceJournal = null; serviceBusy = false;
+                    serviceBusy = false;
                     try { if (!stub.HasExited) { RequestStop(stub); if (!stub.WaitForExit(5000)) stub.Kill(); } } catch { }
-                    stub.Dispose();
+                    serviceProcess.Dispose();
                 }
                 readServiceState = CurrentServiceState;
                 try { File.Delete(path); File.Delete(path + ".lock"); } catch { }
@@ -1007,12 +1007,12 @@ internal static partial class Program
                 !CurrentPermissions().CanSwitch || !restore.Enabled) return false;
             if (!LicenseManagementContextValid()) return false;
             if (!CheckLicensePageForTest() || refreshLicensePage != null) return false;
-            licenseManagementPending = true;
+            licenseManagement.Begin();
             RefreshOperationPermissions();
             if (connect.Enabled || prepare.Enabled || !restore.Enabled ||
                 trayLicenseReplace.Enabled || trayLicenseForget.Enabled) return false;
             if (!PumpTaskForTest(ConnectCommandAsync(), 3000) || activeTask != null || running != null) return false;
-            licenseManagementPending = false;
+            licenseManagement.End();
             RefreshOperationPermissions();
             if (!trayLicenseReplace.Enabled || !trayLicenseForget.Enabled) return false;
             powerSuspended = true;

@@ -79,8 +79,38 @@ internal static class DesktopReleaseSmoke
         Console.WriteLine("PASS shared update query, policy retention, supersession, consent and shutdown");
     }
 
+    private static void RejectRecord(Action read)
+    {
+        try { read(); }
+        catch (System.Security.SecurityException) { return; }
+        throw new Exception("unsafe recovery record accepted");
+    }
+
+    private static void TransactionRecords()
+    {
+        const string root = @"C:\fixture\app";
+        var fresh = ManualTransaction.Create(root, true, null, false);
+        Check(fresh.Marker == "fresh" && fresh.Destination.Serialize() == root + "\n" &&
+            fresh.Destination.BackupPath("work", "app") == "work", "fresh journal");
+        var repair = ManualTransaction.Create(root, false, new Version(1, 0, 4), true);
+        var destination = ManualDestination.Parse(repair.Destination.Serialize());
+        destination.Validate(root, false);
+        var restored = ManualTransaction.Recover(destination, repair.Marker);
+        Check(restored.Damaged && restored.Installed == repair.Installed && repair.Marker == "damaged:1.0.4" &&
+            destination.BackupPath("work", "app") == @"C:\fixture\.app-rollback-" + destination.BackupId,
+            "cross-volume repair journal");
+        RejectRecord(() => destination.Validate(root, true));
+        RejectRecord(() => destination.Validate(root + "-other", false));
+        RejectRecord(() => ManualDestination.Parse(root + "\n../other"));
+        RejectRecord(() => ManualDestination.Parse(root + "\n\n"));
+        RejectRecord(() => ManualTransaction.Recover(destination, "damaged:fresh"));
+        RejectRecord(() => ManualTransaction.Recover(destination, "01.0.4"));
+        Console.WriteLine("PASS fresh and repair journal compatibility, destination and volume mismatch");
+    }
+
     private static void Main()
     {
+        TransactionRecords();
         CheckUpdates().GetAwaiter().GetResult();
         CheckReply(new StringReader("READY\n"), null);
         CheckReply(new StringReader("SPACE\n"), typeof(DesktopUpdateSpaceException));

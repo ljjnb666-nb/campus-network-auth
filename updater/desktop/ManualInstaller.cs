@@ -26,7 +26,6 @@ internal static partial class ManualInstaller
     internal const string Product = "CheZhiCampus";
 #endif
     private const string MainExe = "CheZhi-LicensedCandidate.exe";
-    private const string DestinationFile = "destination.txt";
     internal const string ApplyingFiles = "正在安装应用文件";
     internal const string VerifyingFiles = "正在核验已安装的版本和文件";
     private const string FinalizingFiles = "核验通过，正在完成安装";
@@ -266,18 +265,18 @@ internal static partial class ManualInstaller
             resource.CopyTo(output);
             output.Flush(true);
         }
-        var backupId = SameVolume(worker, root) ? "" : Guid.NewGuid().ToString("N");
-        var backup = BackupDirectory(work, root, backupId);
+        var transaction = ManualTransaction.Create(root, SameVolume(worker, root), installed, damagedManifest);
+        var backupId = transaction.Destination.BackupId;
+        var backup = transaction.Destination.BackupPath(work, Product);
         if (backupId != "") DesktopUpdateLease.PreparePrivateBackupDirectory(backup, true);
         string oldTree = installed == null ? "-" : DirectoryLease.Identity(root);
         if (confirmed != null && confirmed != oldTree) throw new SecurityException("安装目录身份已变更。");
         string backupIdentity = DirectoryLease.Identity(backup);
         WriteJournalFile(Path.Combine(work, "tree-identities-v1"), oldTree + "\n" + backupIdentity);
-        WriteJournalFile(Path.Combine(work, DestinationFile), root + "\n" + backupId);
+        WriteJournalFile(Path.Combine(work, ManualDestination.FileName), transaction.Destination.Serialize());
         var pending = Path.Combine(work, DesktopUpdateLease.ManualPending);
         var preparation = Path.Combine(work, "preparing");
-        WriteJournalFile(preparation, installed == null ? "fresh" :
-            (damagedManifest ? "damaged:" : "") + installed.ToString());
+        WriteJournalFile(preparation, transaction.Marker);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
         if (report != null) report("正在保存安装状态和快捷方式");
         using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath))
@@ -355,7 +354,7 @@ internal static partial class ManualInstaller
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                         if (destination == null) throw new SecurityException("Missing public recovery destination.");
 #endif
-                        var recoveryRoot = ValidateInstallRoot(destination == null ? defaultRoot : destination[0], transactionRoot);
+                        var recoveryRoot = ValidateInstallRoot(destination == null ? defaultRoot : destination.Root, transactionRoot);
                         string registered = ReadRegisteredRoot();
                         if (!String.IsNullOrEmpty(registered) && !String.Equals(ValidateInstallRoot(registered, transactionRoot), recoveryRoot, StringComparison.OrdinalIgnoreCase))
                             throw new SecurityException("当前登记位置与待恢复的安装不一致。");

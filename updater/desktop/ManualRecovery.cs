@@ -34,37 +34,29 @@ internal static partial class ManualInstaller
         if (!HasInstallerRecovery(work)) return;
         var destination = ReadDestination(work);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-        if (destination == null || !String.Equals(root, destination[0], StringComparison.Ordinal) ||
+        if (destination == null || !String.Equals(root, destination.Root, StringComparison.Ordinal) ||
             !String.Equals(root, ValidateInstallRoot(root, worker), StringComparison.Ordinal))
             throw new SecurityException("Missing or noncanonical public recovery destination.");
 #endif
-        string id = destination == null ? "" : destination[1];
-        if (destination != null && (!String.Equals(destination[0], root, StringComparison.OrdinalIgnoreCase) ||
-            (id == "") != SameVolume(worker, root)))
-            throw new SecurityException("恢复目标与原安装记录不一致。");
+        if (destination != null) destination.Validate(root, SameVolume(worker, root));
+        // Derive paths only from the validated install root, including for legacy non-public journals.
+        string id = destination == null ? "" : destination.BackupId;
+        destination = new ManualDestination(root, id);
         bool shellOnly = !DesktopUpdateLease.HasManualRecovery(work);
         var pending = Path.Combine(work, shellOnly ? ShellRetry : DesktopUpdateLease.ManualPending);
         var marker = new FileInfo(pending);
         if (marker.Length == 0 || marker.Length > 25)
             throw new SecurityException("手动安装恢复记录无效。");
-        string saved = File.ReadAllText(pending);
-        bool damaged = saved.StartsWith("damaged:", StringComparison.Ordinal);
-        if (damaged) saved = saved.Substring("damaged:".Length);
-        Version installed = null;
-        if (saved != "fresh" &&
-            (!Regex.IsMatch(saved, @"\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z") ||
-             !Version.TryParse(saved, out installed)))
-            throw new SecurityException("手动安装恢复版本无效。");
-
-        if (damaged && installed == null)
-            throw new SecurityException("手动修复记录缺少原版本。");
+        var transaction = ManualTransaction.Recover(destination, File.ReadAllText(pending));
+        var installed = transaction.Installed;
+        bool damaged = transaction.Damaged;
 
         // Do not move any installation files until the previous Setup image is no longer in use.
         var image = Path.Combine(work, "VelopackSetup.exe");
         using (DirectoryLease.Open(work))
         using (var setup = DirectoryLease.OpenObject(image, false, exclusive: true))
         {
-            var backup = BackupDirectory(work, root, id);
+            var backup = transaction.Destination.BackupPath(work, Product);
             string[] identities = ReadTreeEvidence(work);
             if ((identities[0] == "-") != (installed == null)) throw new SecurityException("安装恢复记录与原目录不符。");
             using (var backupLease = DirectoryLease.Open(backup)) {
@@ -116,9 +108,9 @@ internal static partial class ManualInstaller
                     {
                         if (PathExists(root) && (File.GetAttributes(root) & FileAttributes.Directory) == 0)
                             throw new SecurityException("Public recovery destination is not an installation directory.");
-                        if (restorePublicShell != null) restorePublicShell(work, root, destination);
+                        if (restorePublicShell != null) restorePublicShell(work, root, destination.Fields());
                         else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
-                            RestoreFreshShell(work, root, destination, uninstall,
+                            RestoreFreshShell(work, root, destination.Fields(), uninstall,
                             PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
                     }
 #endif
@@ -133,9 +125,9 @@ internal static partial class ManualInstaller
                 {
                     try
                     {
-                        if (restorePublicShell != null) restorePublicShell(work, root, destination);
+                        if (restorePublicShell != null) restorePublicShell(work, root, destination.Fields());
                         else using (var uninstall = Registry.CurrentUser.OpenSubKey(UninstallPath, true))
-                            RestoreUpgradeShell(work, root, destination[1], installed, uninstall,
+                            RestoreUpgradeShell(work, root, id, installed, uninstall,
                             PublicKnownFolder(PublicDesktop), PublicKnownFolder(PublicStartMenu));
                     }
                     catch (Exception error)

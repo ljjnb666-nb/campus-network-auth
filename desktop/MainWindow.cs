@@ -74,7 +74,9 @@ internal static partial class Program
 #else
         private readonly DesktopLicenseGate licenseGate = new DesktopLicenseGate();
 #endif
-        private bool licenseManagementPending, authorizationLocked;
+        private readonly LicenseManagement licenseManagement;
+        private bool licenseManagementPending { get { return licenseManagement.Pending; } }
+        private bool authorizationLocked { get { return licenseManagement.Locked; } }
         private Action refreshLicensePage;
         private ToolStripItem trayLicenseReplace, trayLicenseForget, trayLicenseActivate;
 #endif
@@ -151,7 +153,7 @@ internal static partial class Program
             this.skipStartupAutoConnect = skipStartupAutoConnect;
             ReadPreferences();
 #if CHEZHI_LICENSED
-            authorizationLocked = !selfTest;
+            licenseManagement = new LicenseManagement(!selfTest);
             // Keep the recovery shell visible during saved-card verification.
 #endif
             Text = "澈知科技 - 校园网连接";

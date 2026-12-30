@@ -160,7 +160,7 @@ internal static partial class Program
         private bool IsIdleForUpdate()
         {
             if (resourcesDisposed || IsDisposed || Disposing || serviceBusy || connectCheckPending || activeTask != null ||
-                retryTimer.Enabled || stopping || powerSuspended || pendingServiceChild != null ||
+                retryTimer.Enabled || stopping || powerSuspended || serviceProcess.Pending ||
                 state.Auth != ConnectionStates.AuthState.Idle) return false;
             try { return running == null || running.HasExited; }
             catch (InvalidOperationException) { return false; }

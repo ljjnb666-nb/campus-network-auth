@@ -103,7 +103,7 @@ internal static partial class Program
             if (IsDisposed || Disposing || resourcesDisposed) return;
             if (ForegroundMetrics && refreshLicensePage != null) refreshLicensePage();
 #endif
-            if (pendingServiceChild != null) await PollTimedOutServiceAsync();
+            if (serviceProcess.Pending) await PollTimedOutServiceAsync();
             else if (!isSelfTest && !serviceBusy && !connectCheckPending && !retryTimer.Enabled && activeTask == null)
             {
                 if (WindowLifetime.ShouldObserveIdle(ForegroundMetrics, evidenceClock.ElapsedMilliseconds-lastIdleSample))
@@ -257,7 +257,7 @@ internal static partial class Program
                     metricsTimer.Dispose(); SaveCounters();
                     password.Clear(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); tips.Dispose();
                     if (running != null) DisposeCoreProcess(running);
-                    if (pendingServiceChild != null) pendingServiceChild.Dispose();
+                    serviceProcess.Dispose();
                     if (appIcon != null) { appIcon.Dispose(); appIcon = null; }
                 }
             }

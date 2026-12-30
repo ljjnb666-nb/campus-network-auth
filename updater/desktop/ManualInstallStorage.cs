@@ -203,11 +203,6 @@ internal static partial class ManualInstaller
         }
     }
 
-    private static string BackupDirectory(string work, string root, string id)
-    {
-        return id == "" ? work : Path.Combine(Path.GetDirectoryName(root), "." + Product + "-rollback-" + id);
-    }
-
     internal static void WriteTreeEvidence(string work, string oldTree, string backup)
     {
         WriteJournalFile(Path.Combine(work, "tree-identities-v1"), oldTree + "\n" + DirectoryLease.Identity(backup));
@@ -235,9 +230,9 @@ internal static partial class ManualInstaller
         }
     }
 
-    private static string[] ReadDestination(string work)
+    private static ManualDestination ReadDestination(string work)
     {
-        var file = Path.Combine(work, DestinationFile);
+        var file = Path.Combine(work, ManualDestination.FileName);
         try
         {
             if ((File.GetAttributes(file) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
@@ -248,10 +243,7 @@ internal static partial class ManualInstaller
         using (var reader = new StreamReader(stream, new UTF8Encoding(false, true)))
         {
             if (stream.Length > 4096) throw new SecurityException("安装目标记录过大。");
-            var fields = reader.ReadToEnd().Split('\n');
-            if (fields.Length != 2 || (fields[1] != "" && !Regex.IsMatch(fields[1], @"\A[a-f0-9]{32}\z")))
-                throw new SecurityException("安装目标记录无效。");
-            return fields;
+            return ManualDestination.Parse(reader.ReadToEnd());
         }
     }
 }

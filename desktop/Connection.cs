@@ -21,7 +21,7 @@ using System.Windows.Forms;
 
 internal static partial class Program
 {
-    internal sealed partial class MainWindow
+    internal sealed partial class MainWindow : IConnectionSteps
     {
         internal static bool ShouldAutoConnectAtStartup(bool enabled, bool skipForThisLaunch)
         { return WindowLifetime.AllowStartup(enabled, skipForThisLaunch); }
@@ -180,7 +180,7 @@ internal static partial class Program
                 if (latestBoot == null || latestBoot.Ticks != boot.Ticks || latestBoot.Sequence != boot.Sequence || latestState != actual)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, "核对期间状态变化，未修改记录。", DesktopTheme.ToneWarn); return; }
                 journal.ResolveAfterRestart(latestBoot.Ticks, latestBoot.Sequence, latestState);
-                state.SetService(MapServiceState(latestState));
+                state.SetService(ServiceProcessMonitor.MapServiceState(latestState));
                 SetHandoff(ConnectionStates.HandoffState.None, "遗留事务已记录为中断；请重新选择连接或恢复，未自动执行任何网络操作。", DesktopTheme.ToneInfo);
             }
             catch { if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked, "遗留事务核对失败，记录保持原状，请导出诊断。", DesktopTheme.ToneWarn); }
@@ -224,77 +224,7 @@ internal static partial class Program
             bool ready = false;
             try
             {
-#if CHEZHI_UPDATE_INSTALL && !CHEZHI_PUBLIC_FIRST_INSTALL
-                if (!isSelfTest && !automaticRetry)
-                {
-                    await updateChecks.RefreshAsync();
-                    if (HandoffCancelled(generation, true)) return;
-                    string required = updateChecks.RequiredVersion;
-                    if (required != null)
-                    {
-                        SetHandoff(ConnectionStates.HandoffState.Blocked, "当前版本低于发布要求。请从托盘检查更新，安装 " + required + " 或更高版本后再连接。", DesktopTheme.ToneWarn);
-                        return;
-                    }
-                }
-#endif
-#if CHEZHI_LICENSED
-                SetStatus("正在核验软件授权…", DesktopTheme.ToneBusy, true);
-                MarkStage("授权核验");
-                if (!await licenseGate.VerifyAsync(this, !automaticRetry) || HandoffCancelled(generation, true))
-                {
-                    if (!HandoffCancelled(generation, true)) SetHandoff(ConnectionStates.HandoffState.Blocked, licenseGate.Message, DesktopTheme.ToneWarn);
-                    return;
-                }
-#endif
-                MarkStage("环境检查");
-                SetStatus("正在检查天翼服务和残留进程…", DesktopTheme.ToneBusy, true);
-                var observation = await WaitForHandoffAsync(ConnectionStates.HandoffIntent.Connect, generation, true);
-                if (observation == null || HandoffCancelled(generation, true)) return;
-                var decision = observation.Decide(ConnectionStates.HandoffIntent.Connect);
-                if (decision == ConnectionStates.HandoffDecision.NeedStopService && !automaticRetry)
-                {
-                    SetHandoff(ConnectionStates.HandoffState.PreparationRequired, HandoffMessage(decision), DesktopTheme.ToneWarn);
-                    MarkStage("请求切换服务");
-                    if (!await RunServiceAction(true, true) || HandoffCancelled(generation, true)) return;
-                    observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
-                    if (HandoffCancelled(generation, true)) return;
-                    state.SetService(observation.Service);
-                    decision = observation.Decide(ConnectionStates.HandoffIntent.Connect);
-                }
-                if (decision != ConnectionStates.HandoffDecision.Ready)
-                {
-                    SetHandoff(decision == ConnectionStates.HandoffDecision.NeedStopService ?
-                        ConnectionStates.HandoffState.PreparationRequired : ConnectionStates.HandoffState.Blocked, HandoffMessage(decision), DesktopTheme.ToneWarn);
-                    return;
-                }
-                if (HandoffCancelled(generation, true)) return;
-#if CHEZHI_LICENSED
-                SetStatus("启动前正在复核授权和网络环境…", DesktopTheme.ToneBusy, true);
-                MarkStage("启动前复核");
-                // Handoff may have interrupted connectivity. Revalidate
-                // before launching; never treat a prior grant as offline permission.
-                if (!await licenseGate.VerifyAsync(this, false) || HandoffCancelled(generation, true))
-                {
-                    if (!HandoffCancelled(generation, true)) SetHandoff(ConnectionStates.HandoffState.Blocked, licenseGate.Message + " 可使用恢复天翼功能。", DesktopTheme.ToneWarn);
-                    return;
-                }
-#endif
-#if CHEZHI_LICENSED
-                // Authorization awaited network I/O after the previous
-                // observation. Re-observe local handoff before launch.
-                observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
-                if (HandoffCancelled(generation, true)) return;
-                if (observation.Decide(ConnectionStates.HandoffIntent.Connect) != ConnectionStates.HandoffDecision.Ready || !licenseGate.Allowed)
-                {
-                    SetHandoff(ConnectionStates.HandoffState.Blocked, "授权或天翼环境已变化，请重新检查；可恢复天翼。", DesktopTheme.ToneWarn);
-                    return;
-                }
-#endif
-                // Keep preflight ownership until the synchronous launch has returned.
-                state.SetHandoff(ConnectionStates.HandoffState.None);
-                MarkStage("启动认证核心");
-                StartAuthProcess(isSelfTest && offlineLifecycleProbe ? "--ephemeral-probe" : "--ephemeral-auth");
-                ready = true;
+                ready = await ConnectionPreflight.RunAsync(this, generation, automaticRetry);
             }
             catch
             {
@@ -310,6 +240,75 @@ internal static partial class Program
                     RefreshOperationPermissions();
                 }
             }
+        }
+
+        bool IConnectionSteps.Cancelled(int generation) { return HandoffCancelled(generation, true); }
+
+#if CHEZHI_UPDATE_INSTALL && !CHEZHI_PUBLIC_FIRST_INSTALL
+        async Task<bool> IConnectionSteps.CheckUpdateAsync(int generation)
+        {
+            if (isSelfTest) return true;
+            await updateChecks.RefreshAsync();
+            if (HandoffCancelled(generation, true)) return false;
+            string required = updateChecks.RequiredVersion;
+            if (required == null) return true;
+            SetHandoff(ConnectionStates.HandoffState.Blocked, "当前版本低于发布要求。请从托盘检查更新，安装 " + required + " 或更高版本后再连接。", DesktopTheme.ToneWarn);
+            return false;
+        }
+#endif
+#if CHEZHI_LICENSED
+        Task<bool> IConnectionSteps.VerifyAsync(bool final, bool interactive)
+        {
+            SetStatus(final ? "启动前正在复核授权和网络环境…" : "正在核验软件授权…", DesktopTheme.ToneBusy, true);
+            MarkStage(final ? "启动前复核" : "授权核验");
+            return licenseGate.VerifyAsync(this, interactive);
+        }
+
+        bool IConnectionSteps.Allowed { get { return licenseGate.Allowed; } }
+
+        void IConnectionSteps.Rejected(bool final)
+        {
+            SetHandoff(ConnectionStates.HandoffState.Blocked, licenseGate.Message +
+                (final ? " 可使用恢复天翼功能。" : ""), DesktopTheme.ToneWarn);
+        }
+
+        void IConnectionSteps.EnvironmentChanged()
+        {
+            SetHandoff(ConnectionStates.HandoffState.Blocked, "授权或天翼环境已变化，请重新检查；可恢复天翼。", DesktopTheme.ToneWarn);
+        }
+#endif
+        Task<HandoffObservation> IConnectionSteps.WaitAsync(int generation)
+        {
+            MarkStage("环境检查");
+            SetStatus("正在检查天翼服务和残留进程…", DesktopTheme.ToneBusy, true);
+            return WaitForHandoffAsync(ConnectionStates.HandoffIntent.Connect, generation, true);
+        }
+
+        Task<HandoffObservation> IConnectionSteps.ObserveAsync()
+        {
+            return Task.Run((Func<HandoffObservation>)ObserveHandoff);
+        }
+
+        void IConnectionSteps.ServiceObserved(ConnectionStates.ServiceState value) { state.SetService(value); }
+
+        void IConnectionSteps.Blocked(ConnectionStates.HandoffDecision decision)
+        {
+            SetHandoff(decision == ConnectionStates.HandoffDecision.NeedStopService ?
+                ConnectionStates.HandoffState.PreparationRequired : ConnectionStates.HandoffState.Blocked,
+                HandoffMessage(decision), DesktopTheme.ToneWarn);
+        }
+
+        Task<bool> IConnectionSteps.PrepareAsync()
+        {
+            MarkStage("请求切换服务");
+            return RunServiceAction(true, true);
+        }
+
+        void IConnectionSteps.Launch()
+        {
+            state.SetHandoff(ConnectionStates.HandoffState.None);
+            MarkStage("启动认证核心");
+            StartAuthProcess(isSelfTest && offlineLifecycleProbe ? "--ephemeral-probe" : "--ephemeral-auth");
         }
 
         // The actual process always uses the immutable, user-authorized task snapshot.
