@@ -97,6 +97,31 @@ internal static class DesktopWorkflowSmoke
 
     private static async Task ServiceRecovery()
     {
+        using (var monitor = new ServiceProcessMonitor(150))
+        using (var release = new System.Threading.ManualResetEventSlim())
+        {
+            var child = Process.Start(new ProcessStartInfo(typeof(DesktopWorkflowSmoke).Assembly.Location, "child")
+                { UseShellExecute = false, CreateNoWindow = true });
+            int writes = 0;
+            monitor.Track(child, (code,state) => {
+                System.Threading.Interlocked.Increment(ref writes);
+                if (!release.Wait(5000)) throw new TimeoutException();
+            });
+            try
+            {
+                var pending = await monitor.ObserveAsync(() => "Stopped", true);
+                Check(pending == null && monitor.Pending, "slow commit released service");
+                Check(await monitor.ObserveAsync(() => "Running",false) == null, "overlap during commit");
+            }
+            finally { release.Set(); }
+            for (int i = 0; monitor.Pending && i < 200; i++)
+            {
+                await Task.Delay(10);
+                var result = await monitor.ObserveAsync(() => "Running",false);
+                if (result != null) Check(result.State == "Stopped", "stale service outcome");
+            }
+            Check(!monitor.Pending && writes == 1, "late commit was lost or repeated");
+        }
         // Only launch this fixture's no-op child. No SCM, production journal or elevation.
         using (var monitor = new ServiceProcessMonitor())
         {

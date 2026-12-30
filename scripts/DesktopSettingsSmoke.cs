@@ -72,6 +72,16 @@ internal static class DesktopSettingsSmoke
         }
         values.Remove("DarkTheme");
         Check(DesktopPreferences.Read(get).FollowTheme,"legacy system theme");
+        bool loginFixture=false, wroteFixture=false;
+        Check(!PreferenceStore.Commit(false,true,value=>false,()=>wroteFixture=true) && !wroteFixture,
+            "foreign login prevented commit");
+        try
+        {
+            PreferenceStore.Commit(false,true,value=>{loginFixture=value;return true;},
+                ()=>{throw new System.IO.IOException("fixture");});
+            throw new Exception("save failure swallowed");
+        }
+        catch (System.IO.IOException) { Check(!loginFixture,"login compensation"); }
         var mock = new System.Collections.Generic.Dictionary<string,object>();
         mock["Chart"]=0;
         bool rolledBack=false;

@@ -27,10 +27,16 @@ internal static partial class Program
 
         private async void RunRetry(bool immediate)
         {
-            if (!retryTimer.Enabled || userStopped || exitRequested || powerSuspended || serviceBusy ||
-                stopping || connectCheckPending || activeTask == null || isSelfTest || resourcesDisposed ||
+            if (!retryTimer.Enabled || operations.Cancelled || operations.ExitRequested || operations.Suspended || operations.ServiceBusy ||
+                operations.Stopping || operations.Checking || activeTask == null || isSelfTest || resourcesDisposed ||
                 state.Auth != ConnectionStates.AuthState.RetryScheduled) return;
             long now = evidenceClock.ElapsedMilliseconds;
+            if (recovery.HoldForLink(networkChanges.LinkDown, now, immediate))
+            {
+                retryTimer.Interval = 1000;
+                RefreshHomeMessage();
+                return;
+            }
             if (!recovery.TryConsume(now, immediate))
             {
                 // A timer message already queued before suspend can arrive after rearming.
@@ -38,7 +44,7 @@ internal static partial class Program
                 return;
             }
             retryTimer.Stop();
-            await CheckAndStartAsync(taskGeneration);
+            await CheckAndStartAsync(operations.Generation);
         }
 
         private void ExpireNetworkEvidence(long now)
@@ -53,8 +59,8 @@ internal static partial class Program
             bool hadPositiveEvidence = state.Network == ConnectionStates.NetworkState.InternetAvailable;
             state.SetNetwork(ConnectionStates.NetworkState.Unknown);
             UpdateConnectionPill();
-            if (hadPositiveEvidence && !serviceBusy && !connectCheckPending && !stopping &&
-                !userStopped && !recovery.Terminal &&
+            if (hadPositiveEvidence && !operations.ServiceBusy && !operations.Checking && !operations.Stopping &&
+                !operations.Cancelled && !recovery.Terminal &&
                 (state.Auth == ConnectionStates.AuthState.Authenticated || state.Auth == ConnectionStates.AuthState.AuthenticatedBySession))
                 SetStatus(message, DesktopTheme.ToneWarn);
         }
@@ -73,7 +79,9 @@ internal static partial class Program
 #if CHEZHI_LICENSED
             licenseGate.Invalidate(recheckWhenIdle: true, networkChange: true);
 #endif
-            InvalidateNetworkEvidence("检测到网络接口变化，当前可达性待重新确认。");
+            InvalidateNetworkEvidence(networkChanges.LinkDown ?
+                "Windows 报告网络不可用，请检查网线或 Wi-Fi。" :
+                "检测到网络接口变化，当前可达性待重新确认。");
             // Do not start/restart a core, change a service or revoke an authorized handoff.
             // Existing retry rules and idle observation timer remain responsible.
         }
@@ -101,28 +109,28 @@ internal static partial class Program
 
         private async Task ApplyPowerTransitionAsync(bool suspended)
         {
-            if (IsDisposed || Disposing || resourcesDisposed || powerSuspended == suspended) return;
+            if (IsDisposed || Disposing || resourcesDisposed || operations.Suspended == suspended) return;
             bool checkIdleEnvironment = false;
-            powerSuspended = suspended;
+            operations.ChangePower(suspended);
+            networkChanges.ResetAvailability();
             recovery.ObserveConnectivity(false,0);
             counters.ResetBaseline(); SyncSampling();
 #if CHEZHI_LICENSED
             licenseGate.Invalidate(recheckWhenIdle: !suspended);
 #endif
-            taskGeneration++; // revoke stale environment checks and post-service continuation
             idleMonitor.Invalidate();
             state.SetNetwork(ConnectionStates.NetworkState.Unknown);
             UpdateConnectionPill();
             password.UseSystemPasswordChar = true; reveal.Text = "显示";
-            if (serviceBusy)
+            if (operations.ServiceBusy)
             {
                 // Already-started helpers remain owned and supervised; never clear their journal.
                 // A generation change prevents automatically launching a client afterwards.
-                if (connectCheckPending) { userStopped = true; activeTask = null; }
+                if (operations.Checking) { operations.Cancelled = true; activeTask = null; }
                 RefreshOperationPermissions();
                 return;
             }
-            if (!connectCheckPending && activeTask != null && !userStopped && !exitRequested &&
+            if (!operations.Checking && activeTask != null && !operations.Cancelled && !operations.ExitRequested &&
                 state.Auth == ConnectionStates.AuthState.RetryScheduled)
             {
                 if (suspended)
@@ -134,14 +142,15 @@ internal static partial class Program
                 }
                 else ArmAutoRetry();
             }
-            else if (connectCheckPending)
+            else if (operations.Checking)
             {
-                userStopped = true; activeTask = null; retryTimer.Stop(); recovery.Cancel();
+                operations.Cancelled = true; activeTask = null; retryTimer.Stop(); recovery.Cancel();
+                operations.SignalCancellation();
                 state.SetHandoff(ConnectionStates.HandoffState.None);
                 SetAuthState(ConnectionStates.AuthState.Idle, "系统电源状态变化，已取消待执行连接或重试，请重新连接。", DesktopTheme.ToneWarn);
             }
-            else if (running != null && !Object.ReferenceEquals(running, completedProcess) && !stopping &&
-                !userStopped && !recovery.Terminal)
+            else if (running != null && !Object.ReferenceEquals(running, completedProcess) && !operations.Stopping &&
+                !operations.Cancelled && !recovery.Terminal)
             {
                 // Existing core may continue its own recovery; no new authentication is launched here.
                 SetStatus(suspended ? "系统即将休眠，网络可达性待确认。" : "系统已唤醒，网络可达性待确认。", DesktopTheme.ToneWarn);
@@ -182,13 +191,13 @@ internal static partial class Program
 #if CHEZHI_LICENSED
                 sb.AppendLine(licenseGate.DiagnosticSummary);
 #endif
-                sb.AppendLine("自动恢复: 重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit + ", 用户已停止=" + userStopped + ", 本轮曾见网络=" + recovery.SawProgress);
+                sb.AppendLine("自动恢复: 重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit + ", 用户已停止=" + operations.Cancelled + ", 本轮曾见网络=" + recovery.SawProgress);
                 sb.AppendLine();
                 sb.AppendLine("== 非法状态迁移记录（应恒为空） ==");
                 foreach (string r in state.RejectedTransitions) sb.AppendLine(r);
                 sb.AppendLine();
-                sb.AppendLine("== 核心事件归档（最近 " + coreEvents.Count + " 条） ==");
-                foreach (string ev in coreEvents) sb.AppendLine(ev);
+                sb.AppendLine("== 核心事件归档（最近 " + diagnostics.Count + " 条） ==");
+                foreach (string ev in diagnostics.Events) sb.AppendLine(ev);
                 sb.AppendLine();
                 try
                 {

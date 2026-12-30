@@ -10,8 +10,7 @@ internal static partial class Program
         private ToolStripItem traySummary, trayConnect;
         private Icon stateIcon;
         private Color lastBadge;
-        private string lastNotice;
-        private long lastNoticeAt;
+        private readonly NoticePolicy notices = new NoticePolicy();
         private bool wasOffline, notifiedConnection, hideAfterStartup;
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -61,10 +60,8 @@ internal static partial class Program
 
         private void Notice(string text, bool warning=false)
         {
-            if (isSelfTest || resourcesDisposed || exitRequested || !tray.Visible) return;
-            long now=evidenceClock.ElapsedMilliseconds;
-            if (text==lastNotice && now-lastNoticeAt<30000) return;
-            lastNotice=text; lastNoticeAt=now;
+            if (isSelfTest || resourcesDisposed || operations.ExitRequested || !tray.Visible) return;
+            if (!notices.Admit(text, evidenceClock.ElapsedMilliseconds)) return;
             try {
                 tray.BalloonTipTitle=warning ? "澈知 · 需要处理" : "澈知科技";
                 tray.BalloonTipText=text;
@@ -80,7 +77,7 @@ internal static partial class Program
             else if (!wasOffline && !notifiedConnection && preferences.NotifyConnected) Notice("互联网连接正常。");
             wasOffline=false; notifiedConnection=true;
             if(hideAfterStartup && preferences.QuietStart && Visible && workspace==Workspace.Home &&
-                !detail.Visible && !isSelfTest && tray.Visible && !exitRequested) HideToTray();
+                !detail.Visible && !isSelfTest && tray.Visible && !operations.ExitRequested) HideToTray();
             hideAfterStartup=false;
         }
     }

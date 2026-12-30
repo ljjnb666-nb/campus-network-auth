@@ -56,9 +56,8 @@ internal static partial class Program
         private ConnectionStates.OperationPermissions CurrentPermissions()
         {
             bool owned = running != null && !Object.ReferenceEquals(running, completedProcess);
-            bool force = stopping && grace != null && grace.Elapsed.TotalSeconds >= WindowLifetime.StopGraceSeconds;
-            return ConnectionStates.DecideOperations(serviceBusy, connectCheckPending, retryTimer.Enabled,
-                owned, stopping, force, exitRequested || powerSuspended, userStopped);
+            bool force = operations.Stopping && grace != null && grace.Elapsed.TotalSeconds >= WindowLifetime.StopGraceSeconds;
+            return operations.Permissions(retryTimer.Enabled, owned, force);
         }
 
         private bool showingAuthorizationCommand;
@@ -68,7 +67,7 @@ internal static partial class Program
             if (IsDisposed || Disposing || resourcesDisposed) return;
             var rights = CurrentPermissions();
 #if CHEZHI_LICENSED
-            bool mayActivate = !exitRequested && !powerSuspended && !serviceBusy && !connectCheckPending && !stopping;
+            bool mayActivate = !operations.ExitRequested && !operations.Suspended && !operations.ServiceBusy && !operations.Checking && !operations.Stopping;
             bool recheck = licenseGate.CanRecheckExistingCard;
             var view = new OperationView(rights, loadingCredentials, authorizationLocked, licenseManagementPending,
                 licenseGate.Busy, mayActivate, recheck || (authorizationLocked && licenseGate.CanRetrySavedVerification));

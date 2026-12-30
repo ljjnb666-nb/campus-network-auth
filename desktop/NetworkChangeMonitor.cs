@@ -9,7 +9,10 @@ internal sealed class NetworkChangeMonitor : IDisposable
     private Action<Action> post;
     private Action refresh;
     private bool addressSubscribed, availabilitySubscribed;
-    private int queued;
+    private int queued, availability;
+    // Unknown is distinct from an explicit Windows link-down notification.
+    internal bool LinkDown { get { return Volatile.Read(ref availability) < 0; } }
+    internal void ResetAvailability() { Interlocked.Exchange(ref availability, 0); }
     internal bool Pending { get { return Volatile.Read(ref queued) != 0; } }
     internal bool Subscribed { get { return addressSubscribed || availabilitySubscribed; } }
 
@@ -45,7 +48,11 @@ internal sealed class NetworkChangeMonitor : IDisposable
     }
 
     internal void AddressChanged(object sender, EventArgs args) { Notify(); }
-    internal void AvailabilityChanged(object sender, NetworkAvailabilityEventArgs args) { Notify(); }
+    internal void AvailabilityChanged(object sender, NetworkAvailabilityEventArgs args)
+    {
+        if (args != null) Interlocked.Exchange(ref availability, args.IsAvailable ? 1 : -1);
+        Notify();
+    }
 
     private void Notify()
     {

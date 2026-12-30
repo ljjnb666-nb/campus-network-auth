@@ -32,8 +32,8 @@ internal static partial class Program
         }
         private bool HandoffCancelled(int generation, bool connectionTask)
         {
-            return IsDisposed || Disposing || exitRequested || powerSuspended || generation != taskGeneration ||
-                (connectionTask && (userStopped || activeTask == null));
+            return IsDisposed || Disposing || resourcesDisposed ||
+                !operations.IsCurrent(generation, connectionTask, activeTask != null);
         }
         // A stalled OS query must not hold the connection workflow indefinitely.
         // Keep its slot until it actually exits, and never reuse a late result.
@@ -43,8 +43,8 @@ internal static partial class Program
         {
             if (HandoffCancelled(generation, connectionTask)) return null;
             var read = handoffMonitor.ReadAsync(observeHandoff, timeoutMs);
-            var cancel = connectionTask ? cancelObservation : null;
-            if (cancel != null && await Task.WhenAny(read, cancel.Task) != read) return null;
+            var cancel = connectionTask ? operations.ObservationCancelled : null;
+            if (cancel != null && await Task.WhenAny(read, cancel) != read) return null;
             var result = await read;
             if (HandoffCancelled(generation, connectionTask)) return null;
             if (result != null && result.Observation != null) return result.Observation;
@@ -74,10 +74,10 @@ internal static partial class Program
                     (decision == ConnectionStates.HandoffDecision.WaitForClient ?
                         "等待天翼或旧认证进程正常退出（" + observation.Clients + " 个），" : "等待后台服务完成切换，") +
                     "剩余约 " + remaining + " 秒。", DesktopTheme.ToneBusy, true);
-                var cancel = connectionTask ? cancelObservation : null;
+                var cancel = connectionTask ? operations.ObservationCancelled : null;
                 var delay = Task.Delay(1000);
                 if (cancel == null) await delay;
-                else await Task.WhenAny(delay, cancel.Task);
+                else await Task.WhenAny(delay, cancel);
             }
             return null;
         }
@@ -87,9 +87,9 @@ internal static partial class Program
         {
             try
             {
-                int generation = taskGeneration;
+                int generation = operations.Generation;
                 var journal = await ReadJournalAsync();
-                if (HandoffCancelled(generation, false) || serviceBusy || connectCheckPending || activeTask != null || journal == null) return;
+                if (HandoffCancelled(generation, false) || operations.ServiceBusy || operations.Checking || activeTask != null || journal == null) return;
                 if (journal.Invalid)
                 {
                     SetStatus("服务事务记录损坏，请手动核对天翼服务状态。", DesktopTheme.ToneWarn);
@@ -102,7 +102,7 @@ internal static partial class Program
                 }
                 if (!journal.NeedsRecovery && !journal.Uncertain) return;
                 string actual = await Task.Run((Func<string>)CurrentServiceState);
-                if (HandoffCancelled(generation, false) || serviceBusy || connectCheckPending || activeTask != null) return;
+                if (HandoffCancelled(generation, false) || operations.ServiceBusy || operations.Checking || activeTask != null) return;
                 if (actual == "Running") { await Task.Run(() => journal.ReconcileRunning()); return; }
                 if (actual != "Stopped" || (!journal.NeedsRecovery && journal.StateBefore != "Running"))
                 {
@@ -185,13 +185,13 @@ internal static partial class Program
         private async Task<bool> RunServiceAction(bool forPrepare, bool fromConnect = false)
         {
             var rights = CurrentPermissions();
-            if (exitRequested || (fromConnect ? !rights.CanPrepareForConnection : !rights.CanSwitch)) return false;
+            if (operations.ExitRequested || (fromConnect ? !rights.CanPrepareForConnection : !rights.CanSwitch)) return false;
 #if CHEZHI_LICENSED
             if (forPrepare && (authorizationLocked || licenseManagementPending || licenseGate.Busy)) return false;
 #endif
-            if (!fromConnect) { taskGeneration++; state.TrySetAuth(ConnectionStates.AuthState.Idle, "handoff request"); }
-            int generation = taskGeneration;
-            serviceBusy = true; RefreshOperationPermissions();
+            if (!fromConnect) { operations.Advance(); state.TrySetAuth(ConnectionStates.AuthState.Idle, "handoff request"); }
+            int generation = operations.Generation;
+            operations.ServiceBusy = true; RefreshOperationPermissions();
             ServiceJournal journal = null;
             int? code = null;
             try
@@ -357,8 +357,8 @@ internal static partial class Program
             }
             finally
             {
-                serviceBusy = serviceProcess.Pending;
-                if (!serviceBusy && !IsDisposed && !Disposing && !exitRequested && generation != taskGeneration)
+                operations.ServiceBusy = serviceProcess.Pending;
+                if (!operations.ServiceBusy && !IsDisposed && !Disposing && !operations.ExitRequested && generation != operations.Generation)
                     SetHandoff(ConnectionStates.HandoffState.Blocked, "系统状态已变化，服务操作后续步骤已取消；请重新检查。", DesktopTheme.ToneWarn);
                 RefreshOperationPermissions();
             }
@@ -385,7 +385,7 @@ internal static partial class Program
             {
                 if (!serviceProcess.Pending && !IsDisposed && !Disposing)
                 {
-                    serviceBusy = false;
+                    operations.ServiceBusy = false;
                     RefreshOperationPermissions();
                 }
             }

@@ -25,6 +25,8 @@
         'desktop/ThroughputGraph.cs',
         'desktop/Controls.cs',
         'desktop/OperationView.cs',
+        'desktop/OperationCoordinator.cs',
+        'desktop/SessionDiagnostics.cs',
         'desktop/WindowLifetime.cs',
         'desktop/WindowPreferences.cs',
         'desktop/WindowThemePalette.cs',

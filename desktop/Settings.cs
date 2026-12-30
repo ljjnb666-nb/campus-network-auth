@@ -78,7 +78,7 @@ internal static partial class Program
             preferences = saved;
             RefreshTheme();
             if (!saved.Reconnect && (state.Auth == ConnectionStates.AuthState.RetryScheduled ||
-                (connectCheckPending && recovery.Checking))) BeginStop();
+                (operations.Checking && recovery.Checking))) BeginStop();
             ResetLinkMetrics();
         }
 
@@ -176,32 +176,28 @@ internal static partial class Program
                     return false;
                 }
 #endif
-                bool loginChanged=false, committed=false;
                 try
                 {
                     var requested = view.Selection();
-                    if (view.Login.Checked != startup)
-                    {
-                        if (!PreferenceStore.ChangeLogin(view.Login.Checked, Application.ExecutablePath))
-                        {
-                            startup = view.Login.Checked = PreferenceStore.LoginEnabled(Application.ExecutablePath);
-                            DialogUI.Show(this,"同名启动项已由其他命令使用，已保留原设置。请核对后再保存。",
-                                "设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-                            return false;
-                        }
-                        loginChanged=true;
-                    }
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                     bool updatesChanged=view.Updates.Checked!=initialUpdates &&
                         view.Updates.Checked!=PublicUpdatesEnabled;
 #endif
-                    PreferenceStore.Save(requested, delegate {
+                    bool saved = PreferenceStore.Commit(startup, view.Login.Checked,
+                        enabled => PreferenceStore.ChangeLogin(enabled, Application.ExecutablePath),
+                        () => PreferenceStore.Save(requested, delegate {
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                        if (updatesChanged && !SetPublicUpdatesEnabled(view.Updates.Checked))
-                            throw new IOException("无法保存更新设置。");
+                            if (updatesChanged && !SetPublicUpdatesEnabled(view.Updates.Checked))
+                                throw new IOException("无法保存更新设置。");
 #endif
-                    });
-                    committed=true;
+                        }));
+                    if (!saved)
+                    {
+                        startup = view.Login.Checked = PreferenceStore.LoginEnabled(Application.ExecutablePath);
+                        DialogUI.Show(this,"同名启动项已由其他命令使用，已保留原设置。请核对后再保存。",
+                            "设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                        return false;
+                    }
                     startup=view.Login.Checked;
                     previewTheme=null;
                     ApplyPreferences(requested);
@@ -214,8 +210,6 @@ internal static partial class Program
                 }
                 catch (Exception)
                 {
-                    if(loginChanged && !committed)
-                        try { PreferenceStore.ChangeLogin(startup, Application.ExecutablePath); } catch { }
                     endPreview();
                     bool reloaded = false;
                     try
@@ -353,8 +347,9 @@ internal static partial class Program
             updateTraffic();
             dialog.Disposed+=delegate { if(refreshTraffic==updateTraffic) refreshTraffic=null; };
             var timeline = new PageGroup(body,"最近一次连接");
-            timeline.Add("各阶段累计耗时",connectionStages.Count==0 ? "本次启动尚无连接记录。" :
-                String.Join("  ·  ",connectionStages.ToArray()));
+            timeline.Add("各阶段累计耗时",diagnostics.Timeline);
+            timeline.Add("网络接口",networkChanges.LinkDown ? "Windows 报告网络不可用，请检查网线或 Wi-Fi。" :
+                "未收到网络不可用通知，实际连通性以检测结果为准。");
             timeline.Add("恢复情况","本轮已安排重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit +
                 (String.IsNullOrEmpty(lastRecovery) ? "" : "  ·  " + lastRecovery));
             var checks=new PageGroup(body,"检测结果");
@@ -449,7 +444,7 @@ internal static partial class Program
 #endif
             support.Add("使用指南与许可","了解首次连接、服务恢复和第三方组件许可。",PageControls.PageButton("阅读说明",ShowAbout));
             var app=new PageGroup(body,"");
-            app.Add("退出澈知","退出会停止认证。关闭窗口时的行为可在设置中调整。",PageControls.PageButton("退出程序",delegate { exitRequested=true; Close(); }));
+            app.Add("退出澈知","退出会停止认证。关闭窗口时的行为可在设置中调整。",PageControls.PageButton("退出程序",delegate { operations.ExitRequested=true; Close(); }));
             ShowDetail(page,6);
         }
 

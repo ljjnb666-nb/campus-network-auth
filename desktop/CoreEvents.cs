@@ -25,22 +25,9 @@ internal static partial class Program
     {
 
         // 归档核心结构化事件（含畸形行防御：截断到 512 字符、环形上限 200 条）
-        private string heartbeat, firstHeartbeat;
-        private long heartbeatCount;
         private void ArchiveCoreEvent(string line)
         {
-            if (String.IsNullOrEmpty(line)) return;
-            if (line.Length > 512) line = line.Substring(0, 512);
-            string stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-            if (line == heartbeat && coreEvents.Count != 0)
-            {
-                coreEvents[coreEvents.Count-1] = firstHeartbeat + " ~ " + stamp + " " + line + " ×" + (++heartbeatCount);
-                return;
-            }
-            heartbeat = line == "network_online" || line == "network_unknown" || line == "network_required" ? line : null;
-            firstHeartbeat = stamp; heartbeatCount = 1;
-            coreEvents.Add(stamp + " " + line);
-            if (coreEvents.Count > 200) coreEvents.RemoveRange(0, coreEvents.Count - 200);
+            diagnostics.Record(line, DateTime.Now);
         }
 
         private const string SessionOnlineMessage = "正在沿用已有校园网会话，本次未重新验证账号密码。";
@@ -64,15 +51,15 @@ internal static partial class Program
                     if (isSelfTest && offlineLifecycleProbe) offlineProbeReady = true;
                     return;
                 }
-                if (isSelfTest && offlineLifecycleProbe && stopping && token == "stop_accepted") offlineProbeStopAccepted = true;
+                if (isSelfTest && offlineLifecycleProbe && operations.Stopping && token == "stop_accepted") offlineProbeStopAccepted = true;
                 bool stopEvent = token == "stop_accepted" || token == "stop_channel_failed";
-                if (stopEvent && !stopping) return;
-                if ((stopping || userStopped || recovery.Terminal) && !stopEvent) return;
+                if (stopEvent && !operations.Stopping) return;
+                if ((operations.Stopping || operations.Cancelled || recovery.Terminal) && !stopEvent) return;
                 // A previous adapter's queued probe must not demote the new session either.
                 if ((token == "network_required" || token == "network_unknown" || token == "wait_network") &&
-                    !networkEvidence.AcceptsProbe(observedEpoch, receivedAt, evidenceClock.ElapsedMilliseconds, powerSuspended)) return;
+                    !networkEvidence.AcceptsProbe(observedEpoch, receivedAt, evidenceClock.ElapsedMilliseconds, operations.Suspended)) return;
                 if ((token == "network_online" || token == "online") &&
-                    !networkEvidence.TryRecord(observedEpoch, receivedAt, evidenceClock.ElapsedMilliseconds, powerSuspended)) return;
+                    !networkEvidence.TryRecord(observedEpoch, receivedAt, evidenceClock.ElapsedMilliseconds, operations.Suspended)) return;
                 if (token == "core_failed")
                 {
                     recovery.Fail(ConnectionStates.FailureKind.Runtime);
@@ -185,13 +172,13 @@ internal static partial class Program
             if (!Object.ReferenceEquals(running, started) || Object.ReferenceEquals(completedProcess, started)) return;
             hideAfterStartup=false;
             completedProcess = started; EndCounting();
-            timer.Stop(); stopping = false; connect.Text = "立即连接";
+            timer.Stop(); operations.Stopping = false; connect.Text = "立即连接";
             int code = -1;
             try { code = started.ExitCode; } catch { }
-            bool crashed = code != 0 && !recovery.AuthenticationFailed && !userStopped;
+            bool crashed = code != 0 && !recovery.AuthenticationFailed && !operations.Cancelled;
             state.TrySetCore(crashed ? ConnectionStates.CoreState.Crashed : ConnectionStates.CoreState.Exited);
             state.SetNetwork(ConnectionStates.NetworkState.Unknown);
-            if (userStopped)
+            if (operations.Cancelled)
             {
                 state.SetHandoff(ConnectionStates.HandoffState.None);
                 SetAuthState(ConnectionStates.AuthState.Idle, "认证已停止。服务器会话状态待确认。", DesktopTheme.ToneInfo);
@@ -215,7 +202,7 @@ internal static partial class Program
 
         private void BeginStop()
         {
-            if (serviceBusy) { SetStatus("正在进行系统服务切换，完成后才能停止或退出。", DesktopTheme.ToneWarn); return; }
+            if (operations.ServiceBusy) { SetStatus("正在进行系统服务切换，完成后才能停止或退出。", DesktopTheme.ToneWarn); return; }
             // Cancellation intent is independent of process existence and invalidates outstanding checks.
 #if CHEZHI_LICENSED
             licenseGate.Invalidate();
@@ -229,8 +216,8 @@ internal static partial class Program
                 SetAuthState(ConnectionStates.AuthState.Idle, "已取消连接或重试。", DesktopTheme.ToneInfo);
                 return;
             }
-            if (stopping) return;
-            stopping = true; grace = Stopwatch.StartNew(); RefreshOperationPermissions();
+            if (operations.Stopping) return;
+            operations.Stopping = true; grace = Stopwatch.StartNew(); RefreshOperationPermissions();
             state.TrySetCore(ConnectionStates.CoreState.Stopping);
             SetAuthState(ConnectionStates.AuthState.LoggingOut, "正在停止认证……", DesktopTheme.ToneWarn, true);
             timer.Start();
@@ -242,7 +229,7 @@ internal static partial class Program
             bool sent;
             try { sent = await Task.Run(() => RequestStop(target)); }
             catch { sent = false; }
-            if (resourcesDisposed || IsDisposed || Disposing || !stopping ||
+            if (resourcesDisposed || IsDisposed || Disposing || !operations.Stopping ||
                 !Object.ReferenceEquals(target, running) || !timer.Enabled) return;
             SetStatus(sent ? "正在停止认证，等待程序清理退出……" : "停止指令未收到确认，继续等待退出……", DesktopTheme.ToneWarn, true);
         }
@@ -254,7 +241,7 @@ internal static partial class Program
             if (intent != ConnectionStates.StopIntent.ForceCore) { try { BeginStop(); } catch { SetStatus("停止请求发送失败，窗口将保持开启。", DesktopTheme.ToneFail); } return; }
             Process target = running;
             if (DialogUI.Show(this, "强制结束可能让服务器会话多保留一会儿，确定立即结束认证进程？", "强制结束", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, confirm:"强制结束") != DialogResult.Yes) return;
-            try { if (stopping && target != null && Object.ReferenceEquals(running, target) && !target.HasExited) target.Kill(); }
+            try { if (operations.Stopping && target != null && Object.ReferenceEquals(running, target) && !target.HasExited) target.Kill(); }
             catch { SetStatus("结束失败，请保持窗口开启稍后再试。", DesktopTheme.ToneFail); }
         }
     }

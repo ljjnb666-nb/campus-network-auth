@@ -18,6 +18,20 @@ internal static class PreferenceStore
             return key == null ? DesktopPreferences.Defaults : DesktopPreferences.Read(key.GetValue);
     }
 
+    // The login entry has its own owner check. Never write preferences if
+    // another command owns the entry, and compensate only our own change.
+    internal static bool Commit(bool original, bool requested, Func<bool,bool> changeLogin, Action save)
+    {
+        bool changed = original != requested;
+        if (changed && !changeLogin(requested)) return false;
+        try { save(); return true; }
+        catch
+        {
+            if (changed) try { changeLogin(original); } catch { }
+            throw;
+        }
+    }
+
     internal static void Save(DesktopPreferences settings, Action finish)
     {
         using (var key = Registry.CurrentUser.CreateSubKey(Path))

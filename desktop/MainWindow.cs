@@ -57,7 +57,7 @@ internal static partial class Program
             try
             {
                 SavedCredential saved = isSelfTest ? credentials.Load() : await Task.Run(() => credentials.Load());
-                if (resourcesDisposed || exitRequested || snapshot != credentialChanges || saved == null) return;
+                if (resourcesDisposed || operations.ExitRequested || snapshot != credentialChanges || saved == null) return;
                 account.Text = saved.Username; password.Text = saved.Password;
                 channel.SelectedIndex = saved.Channel - 1; loadedCredential = true;
                 remember.Checked = true;
@@ -85,13 +85,13 @@ internal static partial class Program
         private bool resourcesDisposed;
         // 核心结构化事件归档（EPHEMERAL_EVENT v1，协议见 docs/EphemeralExperimental.md）：
         // 环形上限 200 条，供诊断导出；畸形/超长行截断后原样保留，永不影响 UI 流程。
-        private readonly List<string> coreEvents = new List<string>();
+        private readonly SessionDiagnostics diagnostics = new SessionDiagnostics();
         private string credentialLoadError;
         private bool loadedCredential;
         private Process running;
-        private bool stopping, closingAfterStop, serviceBusy, exitRequested;
+        private readonly OperationCoordinator operations = new OperationCoordinator();
+        private bool closingAfterStop;
         // —— 有界自动恢复（A06，不变量：用户主动停止/退出后绝不自动重启）——
-        private bool userStopped;      // 用户主动停止或退出：取消一切待执行重试
         private readonly ConnectionRecovery recovery = new ConnectionRecovery();
         private readonly Timer retryTimer = new Timer();
         private sealed class AuthTask
@@ -103,15 +103,13 @@ internal static partial class Program
             { Username = username; Password = password; Channel = channel; Remember = remember; }
         }
         private AuthTask activeTask;
-        private bool connectCheckPending, rememberRevoked;
+        private bool rememberRevoked;
         private Func<HandoffObservation> observeHandoff = ObserveHandoff;
         private bool offlineLifecycleProbe;
-        private bool powerSuspended;
         private readonly NetworkChangeMonitor networkChanges;
         private readonly NetworkEvidence networkEvidence = new NetworkEvidence();
         private bool offlineProbeReady, offlineProbeStopAccepted, lastCoreReadersDrained;
         private readonly Stopwatch evidenceClock = Stopwatch.StartNew();
-        private int taskGeneration;
         private Process completedProcess;
         private Stopwatch grace;
         private readonly ToolTip tips = new ToolTip();
@@ -625,7 +623,7 @@ internal static partial class Program
             });
 #endif
 #endif
-            trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); exitRequested = true; Close(); });
+            trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); operations.ExitRequested = true; Close(); });
             tray.ContextMenuStrip = trayMenu;
             tray.BalloonTipClicked += delegate {
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -694,7 +692,7 @@ internal static partial class Program
                 catch { if (!resourcesDisposed) SetStatus("打不开热点设置，请手动前往：Windows 设置 → 网络和 Internet → 移动热点。", DesktopTheme.ToneWarn); }
             };
             about.LinkClicked += delegate { ShowAbout(); };
-            exit.LinkClicked += delegate { exitRequested = true; Close(); };
+            exit.LinkClicked += delegate { operations.ExitRequested = true; Close(); };
             BindWindowEvents();
             BuildWorkspace(dashboard);
             ApplyWindowTheme(this);

@@ -171,14 +171,13 @@ internal static partial class Program
         // never approve exit until the exact owned process has stopped.
         private bool CanPrepareInstall(Process owner, int generation)
         {
-            if (generation != taskGeneration || exitRequested || resourcesDisposed || IsDisposed || Disposing ||
-                serviceBusy || serviceProcess.Pending || connectCheckPending || stopping || powerSuspended ||
-                retryTimer.Enabled || !Object.ReferenceEquals(owner, running)) return false;
+            if (resourcesDisposed || IsDisposed || Disposing || !Object.ReferenceEquals(owner, running) ||
+                !operations.CanPrepareUpdate(generation, serviceProcess.Pending, retryTimer.Enabled)) return false;
 #if CHEZHI_LICENSED
             if (licenseManagementPending) return false;
 #endif
             if (IsIdleForUpdate()) return owner == null || Object.ReferenceEquals(owner, completedProcess);
-            return owner != null && activeTask != null && !userStopped && !recovery.Terminal &&
+            return owner != null && activeTask != null && !operations.Cancelled && !recovery.Terminal &&
                 !Object.ReferenceEquals(owner, completedProcess) && !owner.HasExited &&
                 state.Core == ConnectionStates.CoreState.Running &&
                 (state.Auth == ConnectionStates.AuthState.Authenticated ||
@@ -197,20 +196,19 @@ internal static partial class Program
             {
                 // Worker approval expires in 30s. Reserve 5s for the exit signal.
                 if (clock.ElapsedMilliseconds >= 25000 || !stillReady() || resourcesDisposed ||
-                    exitRequested || powerSuspended || !Object.ReferenceEquals(running, owner) ||
-                    taskGeneration != generation + 1) return false;
+                    operations.ExitRequested || operations.Suspended || !Object.ReferenceEquals(running, owner) ||
+                    operations.Generation != generation + 1) return false;
                 await Task.Delay(80);
             }
-            return stillReady() && !exitRequested && taskGeneration == generation + 1 &&
-                Object.ReferenceEquals(running, owner) && userStopped && lastCoreReadersDrained &&
+            return stillReady() && !operations.ExitRequested && operations.Generation == generation + 1 &&
+                Object.ReferenceEquals(running, owner) && operations.Cancelled && lastCoreReadersDrained &&
                 owner.ExitCode == 0 && IsIdleForUpdate();
         }
 
         private bool IsIdleForUpdate()
         {
-            if (resourcesDisposed || IsDisposed || Disposing || serviceBusy || connectCheckPending || activeTask != null ||
-                retryTimer.Enabled || stopping || powerSuspended || serviceProcess.Pending ||
-                (state.Auth != ConnectionStates.AuthState.Idle && state.Auth != ConnectionStates.AuthState.Failed)) return false;
+            if (resourcesDisposed || IsDisposed || Disposing ||
+                !operations.CanFinishUpdate(serviceProcess.Pending, retryTimer.Enabled, activeTask != null, state.Auth)) return false;
             try { return running == null || running.HasExited; }
             catch (InvalidOperationException) { return false; }
             catch (System.ComponentModel.Win32Exception) { return false; }
@@ -228,9 +226,9 @@ internal static partial class Program
             activeTask = new AuthTask("fixture-user", "fixture-only", 1, false);
             try { if (IsIdleForUpdate()) return false; }
             finally { activeTask = null; }
-            serviceBusy = true;
+            operations.ServiceBusy = true;
             try { if (IsIdleForUpdate()) return false; }
-            finally { serviceBusy = false; }
+            finally { operations.ServiceBusy = false; }
             state.TrySetAuth(ConnectionStates.AuthState.Authenticating, "update fixture");
             state.TrySetAuth(ConnectionStates.AuthState.Authenticated, "update fixture");
             bool refused = state.Auth == ConnectionStates.AuthState.Authenticated && !IsIdleForUpdate();
@@ -283,10 +281,10 @@ internal static partial class Program
             try
             {
                 var owner = running;
-                int generation = taskGeneration;
-                if (serviceBusy || serviceProcess.Pending)
+                int generation = operations.Generation;
+                if (operations.ServiceBusy || serviceProcess.Pending)
                     installFailure = "服务切换尚未确认，请等待操作结束或核对服务状态。";
-                else if (stopping || connectCheckPending || retryTimer.Enabled)
+                else if (operations.Stopping || operations.Checking || retryTimer.Enabled)
                     installFailure = "正在连接、重试或停止认证，请等待操作结束。";
                 if (!CanPrepareInstall(owner, generation) || (allowed != null && !allowed()) ||
                     !MayLeavePreferences() || !CanPrepareInstall(owner, generation) ||
@@ -318,7 +316,7 @@ internal static partial class Program
         private void CloseForUpdate()
         {
             if (updateHandoff == null) return;
-            exitRequested = true;
+            operations.ExitRequested = true;
             Close();
         }
 #endif

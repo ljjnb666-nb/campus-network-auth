@@ -17,6 +17,27 @@ internal sealed class ServiceProcessMonitor : IDisposable
     private Action<int, string> complete;
     private bool observing, disposed;
     private Task<string> stateRead;
+    private Task<Outcome> journalWrite;
+    private readonly int ioTimeoutMs;
+
+    internal ServiceProcessMonitor(int ioTimeoutMs = 5000)
+    {
+        if (ioTimeoutMs < 1) throw new ArgumentOutOfRangeException("ioTimeoutMs");
+        this.ioTimeoutMs = ioTimeoutMs;
+    }
+
+    private async Task<Outcome> FinishWriteAsync()
+    {
+        var pending = journalWrite;
+        try
+        {
+            var result = await pending;
+            if (disposed) return null;
+            Release();
+            return result;
+        }
+        finally { journalWrite = null; }
+    }
 
     private static string ReadSafely(Func<string> read)
     {
@@ -40,6 +61,11 @@ internal sealed class ServiceProcessMonitor : IDisposable
         var process = child;
         try
         {
+            if (journalWrite != null)
+            {
+                if (!journalWrite.IsCompleted) return null;
+                return await FinishWriteAsync();
+            }
             if (wait)
             {
                 if (!await Task.Run(() => process.WaitForExit(60000)) || disposed) return null;
@@ -51,7 +77,7 @@ internal sealed class ServiceProcessMonitor : IDisposable
             if (stateRead != null && !stateRead.IsCompleted) return null;
             // Discard a result from an earlier timed-out poll and read again.
             stateRead = Task.Run(() => ReadSafely(readState));
-            if (await Task.WhenAny(stateRead, Task.Delay(5000)) != stateRead) return null;
+            if (await Task.WhenAny(stateRead, Task.Delay(ioTimeoutMs)) != stateRead) return null;
             string actual = await stateRead;
             stateRead = null;
             if (disposed) return null;
@@ -59,10 +85,14 @@ internal sealed class ServiceProcessMonitor : IDisposable
             if (state == ConnectionStates.ServiceState.Unknown || state == ConnectionStates.ServiceState.Transitioning)
                 return new Outcome(code, null);
             var commit = complete;
-            await Task.Run(() => commit(code, actual));
-            if (disposed) return null;
-            Release();
-            return new Outcome(code, actual);
+            // A timeout ends the foreground wait only. Polling owns this
+            // exact write until it settles and must never issue a second one.
+            journalWrite = Task.Run(() => {
+                commit(code, actual);
+                return new Outcome(code, actual);
+            });
+            if (await Task.WhenAny(journalWrite, Task.Delay(ioTimeoutMs)) != journalWrite) return null;
+            return await FinishWriteAsync();
         }
         finally
         {
@@ -74,6 +104,12 @@ internal sealed class ServiceProcessMonitor : IDisposable
     private void Release()
     {
         var process = child;
+        if (journalWrite != null && disposed)
+        {
+            journalWrite.ContinueWith(t => { var ignored = t.Exception; },
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            journalWrite = null;
+        }
         child = null;
         stateRead = null;
         complete = null;

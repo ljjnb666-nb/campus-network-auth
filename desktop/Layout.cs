@@ -365,7 +365,10 @@ internal static partial class Program
             bool retry=retryTimer.Enabled && state.Auth==ConnectionStates.AuthState.RetryScheduled;
             if(feedback==null && !retry) presentationTimer.Stop();
             else if(!presentationTimer.Enabled) presentationTimer.Start();
-            string message=retry ? "网络中断，"+Math.Max(0,(recovery.Deadline-now+999)/1000)+" 秒后重试（"+
+            string message=retry && recovery.WaitingForLink ?
+                "网络暂不可用，正在等待网线或 Wi-Fi 恢复（最多再等 " +
+                Math.Max(0,(recovery.Deadline+60000-now+999)/1000)+" 秒）。" :
+                retry ? "网络中断，"+Math.Max(0,(recovery.Deadline-now+999)/1000)+" 秒后重试（"+
                 recovery.Attempts+"/"+ConnectionRecovery.Limit+"）。" : status.Text;
             if(activeTask!=null) message+="\r\n任务账号 "+MaskAccount(activeTask.Username);
             if(lastRecovery!=null && counters.InSession) message+=" · "+lastRecovery;
@@ -504,7 +507,7 @@ internal static partial class Program
         private Button LicenseAction(string caption, Func<Task> execute)
         {
             return PageControls.PageButton(caption, async delegate {
-                if (resourcesDisposed || IsDisposed || Disposing || exitRequested || powerSuspended) return;
+                if (resourcesDisposed || IsDisposed || Disposing || operations.ExitRequested || operations.Suspended) return;
                 if (!licenseManagementPending && LicenseManagementContextValid())
                 {
                     await execute();
@@ -512,7 +515,7 @@ internal static partial class Program
                 }
 
                 var intent = CurrentPermissions().Stop;
-                if (!licenseManagementPending && !licenseGate.Busy && !stopping &&
+                if (!licenseManagementPending && !licenseGate.Busy && !operations.Stopping &&
                     (intent == ConnectionStates.StopIntent.StopCore ||
                      intent == ConnectionStates.StopIntent.CancelConnection ||
                      intent == ConnectionStates.StopIntent.CancelRetry))
@@ -521,19 +524,19 @@ internal static partial class Program
                     // Simulate declining the stop prompt without interrupting a real session.
                     if (isSelfTest && licenseClickProbe != null) { licenseClickProbe("confirm:" + caption); return; }
 #endif
-                    int generation = taskGeneration;
+                    int generation = operations.Generation;
                     string prompt = "“" + caption + "”需要先停止校园网认证，网络和热点可能中断。\n" +
                         "停止后，请在此页再次点击“" + caption + "”。\n\n现在停止认证吗？";
                     if (DialogUI.Show(this, prompt, "软件授权", MessageBoxButtons.YesNo,
                         MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2,"停止认证") == DialogResult.Yes &&
-                        !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended &&
-                        !licenseManagementPending && !licenseGate.Busy && generation == taskGeneration &&
+                        !resourcesDisposed && !IsDisposed && !Disposing && !operations.ExitRequested && !operations.Suspended &&
+                        !licenseManagementPending && !licenseGate.Busy && generation == operations.Generation &&
                         CurrentPermissions().Stop == intent)
                         StopClicked(stop, EventArgs.Empty);
                     return;
                 }
-                DialogUI.Show(this, stopping ? "正在停止认证，请在停止后重试。" :
-                    serviceBusy ? "正在切换系统服务，请稍后重试。" :
+                DialogUI.Show(this, operations.Stopping ? "正在停止认证，请在停止后重试。" :
+                    operations.ServiceBusy ? "正在切换系统服务，请稍后重试。" :
                     licenseManagementPending || licenseGate.Busy ? "正在处理授权，请稍后重试。" :
                     "连接状态正在变化，请稍后重试。", "软件授权", MessageBoxButtons.OK, MessageBoxIcon.Information);
             });
@@ -743,7 +746,7 @@ internal static partial class Program
         {
             if (IsDisposed || Disposing || restoringWindow) return;
 #if CHEZHI_LICENSED
-            if (exitRequested) return;
+            if (operations.ExitRequested) return;
 #endif
             if(Visible)
             {

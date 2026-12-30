@@ -12,9 +12,9 @@ internal static partial class Program
         // before showing it and recheck the context afterwards.
         private bool LicenseManagementContextValid()
         {
-            return !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested &&
-                !powerSuspended && !serviceBusy && !connectCheckPending &&
-                !retryTimer.Enabled && !stopping && activeTask == null &&
+            return !resourcesDisposed && !IsDisposed && !Disposing && !operations.ExitRequested &&
+                !operations.Suspended && !operations.ServiceBusy && !operations.Checking &&
+                !retryTimer.Enabled && !operations.Stopping && activeTask == null &&
                 (running == null || Object.ReferenceEquals(running, completedProcess)) &&
                 !licenseGate.Busy;
         }
@@ -23,16 +23,16 @@ internal static partial class Program
 
         private async Task RecheckLicenseEvidenceAsync()
         {
-            int epoch = taskGeneration;
+            int epoch = operations.Generation;
             Process process = running;
             bool activeSession = activeTask != null && process != null &&
                 !Object.ReferenceEquals(process, completedProcess);
             bool locked = authorizationLocked;
             Func<bool> current = () => !IsDisposed && !Disposing && !resourcesDisposed &&
-                epoch == taskGeneration && Object.ReferenceEquals(running, process) &&
-                locked == authorizationLocked && !licenseManagementPending && !stopping &&
-                !(activeSession && userStopped) && !exitRequested && !powerSuspended &&
-                !serviceBusy && !connectCheckPending;
+                epoch == operations.Generation && Object.ReferenceEquals(running, process) &&
+                locked == authorizationLocked && !licenseManagementPending && !operations.Stopping &&
+                !(activeSession && operations.Cancelled) && !operations.ExitRequested && !operations.Suspended &&
+                !operations.ServiceBusy && !operations.Checking;
             var action = await licenseReview.CheckAsync(activeSession, locked,
                 licenseGate.RenewIfDueAsync, current, () => licenseGate.Access);
             if (!current()) return;
@@ -60,8 +60,8 @@ internal static partial class Program
         // verifier completes. No parallel activation or fresh network start.
         private async Task HandleAuthorizationRejectionAsync()
         {
-            if (!licenseGate.RequiresReactivation || authorizationLocked || stopping ||
-                serviceBusy || connectCheckPending || exitRequested || powerSuspended) return;
+            if (!licenseGate.RequiresReactivation || authorizationLocked || operations.Stopping ||
+                operations.ServiceBusy || operations.Checking || operations.ExitRequested || operations.Suspended) return;
             if ((running != null && !Object.ReferenceEquals(running, completedProcess)) ||
                 activeTask != null || retryTimer.Enabled)
             {
@@ -77,8 +77,8 @@ internal static partial class Program
 
         private async Task<bool> RunAuthorizationEntryAsync(bool checkSaved)
         {
-            if (resourcesDisposed || IsDisposed || Disposing || exitRequested || powerSuspended || loadingCredentials ||
-                serviceBusy || connectCheckPending || stopping || licenseManagementPending || licenseGate.Busy) return false;
+            if (resourcesDisposed || IsDisposed || Disposing || operations.ExitRequested || operations.Suspended || loadingCredentials ||
+                operations.ServiceBusy || operations.Checking || operations.Stopping || licenseManagementPending || licenseGate.Busy) return false;
             licenseManagement.Begin(entry: true);
             bool authorized = false;
             try
@@ -91,7 +91,7 @@ internal static partial class Program
                 SetStatus(checkSaved ? "正在核验已保存的卡密，请稍候。" : "请完成软件授权，或返回主窗口恢复天翼。", DesktopTheme.ToneBusy, true);
                 RefreshOperationPermissions();
                 authorized = await licenseManagement.VerifyAsync(checkSaved, licenseGate,
-                    () => !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended,
+                    () => !resourcesDisposed && !IsDisposed && !Disposing && !operations.ExitRequested && !operations.Suspended,
                     mode => {
                         if (mode == LicenseManagement.Verification.RetryWithoutLease)
                             SetStatus("正在重新核验当前卡密，暂缓申请离线授权。", DesktopTheme.ToneBusy, true);
@@ -106,10 +106,10 @@ internal static partial class Program
                 licenseManagement.End();
                 if (!resourcesDisposed && !IsDisposed && !Disposing)
                 {
-                    licenseManagement.Reviewed(authorized && licenseGate.Allowed && !powerSuspended);
+                    licenseManagement.Reviewed(authorized && licenseGate.Allowed && !operations.Suspended);
                     tray.Visible = true;
                     RefreshOperationPermissions();
-                    if (!exitRequested)
+                    if (!operations.ExitRequested)
                     {
                         Text = authorizationLocked ? "澈知科技 - 授权恢复" : "澈知科技 - 校园网连接";
                         SetStatus(authorizationLocked ? licenseGate.Message + (licenseGate.CanRecheckExistingCard || licenseGate.CanRetrySavedVerification ?
@@ -149,17 +149,17 @@ internal static partial class Program
             licenseManagement.Begin();
             try
             {
-                int generation = ++taskGeneration;
+                int generation = operations.Advance();
                 RefreshOperationPermissions();
                 string prompt = forget ? "仅清除本地卡密，不解绑服务器或删除设备密钥。确定？" :
                     licenseGate.Message + "\n\n是否输入或更换授权卡密？";
                 if (DialogUI.Show(this, prompt, "软件授权", MessageBoxButtons.YesNo,
                     forget ? MessageBoxIcon.Warning : MessageBoxIcon.Information, confirm:forget ? "清除卡密" : "更换卡密") != DialogResult.Yes) return;
-                if (generation != taskGeneration || !LicenseManagementContextValid()) return;
+                if (generation != operations.Generation || !LicenseManagementContextValid()) return;
                 SetStatus(forget ? "正在清除本机卡密…" : "正在核验新卡密…", DesktopTheme.ToneBusy,true);
                 bool ok = forget ? await licenseGate.ForgetAsync() : await licenseGate.VerifyAsync(this, true, true);
-                if (!resourcesDisposed && !IsDisposed && !Disposing && !exitRequested &&
-                    !powerSuspended && generation == taskGeneration)
+                if (!resourcesDisposed && !IsDisposed && !Disposing && !operations.ExitRequested &&
+                    !operations.Suspended && generation == operations.Generation)
                 {
                     licenseManagement.Changed(forget, ok, licenseGate.Allowed);
                     Text = authorizationLocked ? "澈知科技 - 授权恢复" : "澈知科技 - 校园网连接";

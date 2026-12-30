@@ -45,7 +45,7 @@ internal static partial class Program
             }
             timer.Interval = 1000;
             timer.Tick += delegate {
-                if (stopping && running != null && !running.HasExited && grace.Elapsed.TotalSeconds >= WindowLifetime.StopGraceSeconds)
+                if (operations.Stopping && running != null && !running.HasExited && grace.Elapsed.TotalSeconds >= WindowLifetime.StopGraceSeconds)
                 {
                     timer.Stop(); RefreshOperationPermissions();
                     SetStatus("等待停止已超过 " + WindowLifetime.StopGraceSeconds + " 秒。可点“强制结束”，服务器上的会话可能稍后才释放。", DesktopTheme.ToneFail);
@@ -71,7 +71,7 @@ internal static partial class Program
 #endif
                 SetStatus("正在读取本机账号…", DesktopTheme.ToneInfo);
                 await LoadAccountAsync();
-                if (resourcesDisposed || exitRequested) return;
+                if (resourcesDisposed || operations.ExitRequested) return;
                 loadingCredentials = false;
                 RefreshOperationPermissions();
             }
@@ -83,7 +83,7 @@ internal static partial class Program
             {
 #if CHEZHI_LICENSED
                 await RunAuthorizationEntryAsync(true);
-                if (IsDisposed || Disposing || resourcesDisposed || exitRequested) return;
+                if (IsDisposed || Disposing || resourcesDisposed || operations.ExitRequested) return;
 #endif
                 networkChanges.Start(); RunStartupChecksAsync();
             }
@@ -112,7 +112,7 @@ internal static partial class Program
             }
             // Expiry must not wait behind a slow WMI/SCM observation.
             ExpireNetworkEvidence(evidenceClock.ElapsedMilliseconds);
-            recovery.ObserveConnectivity(!powerSuspended && !stopping && counters.InSession &&
+            recovery.ObserveConnectivity(!operations.Suspended && !operations.Stopping && counters.InSession &&
                 state.Network==ConnectionStates.NetworkState.InternetAvailable &&
                 networkEvidence.Current(evidenceClock.ElapsedMilliseconds), evidenceClock.ElapsedMilliseconds);
 #if CHEZHI_LICENSED
@@ -121,7 +121,7 @@ internal static partial class Program
             if (ForegroundMetrics && refreshLicensePage != null) refreshLicensePage();
 #endif
             if (serviceProcess.Pending) await PollTimedOutServiceAsync();
-            else if (!isSelfTest && !serviceBusy && !connectCheckPending && !retryTimer.Enabled && activeTask == null)
+            else if (!isSelfTest && !operations.ServiceBusy && !operations.Checking && !retryTimer.Enabled && activeTask == null)
             {
                 if (WindowLifetime.ShouldObserveIdle(ForegroundMetrics, evidenceClock.ElapsedMilliseconds-lastIdleSample))
                 {
@@ -130,20 +130,18 @@ internal static partial class Program
                 }
             }
             // Service and idle reads can finish after the form has closed.
-            if (resourcesDisposed || IsDisposed || Disposing || exitRequested) return;
-            if (!isSelfTest && !ForegroundMetrics && !powerSuspended && !samplingLink &&
+            if (resourcesDisposed || IsDisposed || Disposing || operations.ExitRequested) return;
+            if (!isSelfTest && !ForegroundMetrics && !operations.Suspended && !samplingLink &&
                 evidenceClock.ElapsedMilliseconds-lastTrafficPoll >= 15000)
                 await ReadBackgroundTraffic();
         }
 
         private void CancelConnectionWork()
         {
-            userStopped = true;
             recovery.Cancel();
-            taskGeneration++;
             retryTimer.Stop();
             activeTask = null;
-            if (cancelObservation != null) cancelObservation.TrySetResult(true);
+            operations.Cancel();
         }
 
         private void OnClosing(object sender, FormClosingEventArgs e)
@@ -155,7 +153,7 @@ internal static partial class Program
                 updateHandoff = null;
                 using (handoff)
                 {
-                    if (e.CloseReason == CloseReason.UserClosing && exitRequested && IsIdleForUpdate()
+                    if (e.CloseReason == CloseReason.UserClosing && operations.ExitRequested && IsIdleForUpdate()
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                         && PublicChoiceValid(publicHandoffConsent)
 #endif
@@ -167,8 +165,7 @@ internal static partial class Program
 #if CHEZHI_UPDATE_PREVIEW
                             RecordUpdate(UpdateActivity.Handoff);
 #endif
-                            userStopped = true;
-                            taskGeneration++;
+                            operations.Cancel();
                             return;
                         }
                         catch (IOException) { }
@@ -178,7 +175,7 @@ internal static partial class Program
                 if (e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
-                    exitRequested = false;
+                    operations.ExitRequested = false;
 #if CHEZHI_UPDATE_PREVIEW
                     RecordUpdate(UpdateActivity.HandoffCancelled);
 #endif
@@ -189,12 +186,12 @@ internal static partial class Program
 #endif
             bool systemExit = e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.TaskManagerClosing;
             bool userClose = e.CloseReason == CloseReason.UserClosing;
-            if (userClose && !preferences.CloseToTray && !isSelfTest) exitRequested=true;
-            if(userClose && exitRequested && !MayLeavePreferences())
+            if (userClose && !preferences.CloseToTray && !isSelfTest) operations.ExitRequested=true;
+            if(userClose && operations.ExitRequested && !MayLeavePreferences())
             {
-                e.Cancel=true; exitRequested=false; RefreshOperationPermissions(); return;
+                e.Cancel=true; operations.ExitRequested=false; RefreshOperationPermissions(); return;
             }
-            if (userClose && exitRequested && state.Core == ConnectionStates.CoreState.Starting)
+            if (userClose && operations.ExitRequested && state.Core == ConnectionStates.CoreState.Starting)
             {
                 e.Cancel = true;
                 CancelConnectionWork();
@@ -203,9 +200,9 @@ internal static partial class Program
                 return;
             }
             var target = running;
-            bool inspectCore = !systemExit && (!userClose || exitRequested) && !serviceBusy;
-            var action = WindowLifetime.Decide(systemExit, userClose, exitRequested, serviceBusy,
-                inspectCore && target != null && !target.HasExited, stopping);
+            bool inspectCore = !systemExit && (!userClose || operations.ExitRequested) && !operations.ServiceBusy;
+            var action = WindowLifetime.Decide(systemExit, userClose, operations.ExitRequested, operations.ServiceBusy,
+                inspectCore && target != null && !target.HasExited, operations.Stopping);
             switch (action)
             {
                 case WindowLifetime.CloseAction.Hide:
@@ -218,7 +215,7 @@ internal static partial class Program
                     return;
                 case WindowLifetime.CloseAction.WaitForService:
                     e.Cancel = true;
-                    exitRequested = false;
+                    operations.ExitRequested = false;
                     RefreshOperationPermissions();
                     SetStatus("正在处理服务操作，请稍候……", DesktopTheme.ToneWarn, true);
                     return;
@@ -232,15 +229,15 @@ internal static partial class Program
                 DialogUI.Show(this, "退出将断开校园网认证，共享的热点也会断网。确定退出？", "退出澈知科技",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, confirm:"退出") != DialogResult.Yes)
             {
-                exitRequested = false;
+                operations.ExitRequested = false;
                 RefreshOperationPermissions();
                 return;
             }
             // The modal message loop may have completed or replaced the operation.
             if (resourcesDisposed || IsDisposed || Disposing) return;
-            if (serviceBusy || !Object.ReferenceEquals(target, running))
+            if (operations.ServiceBusy || !Object.ReferenceEquals(target, running))
             {
-                exitRequested = false;
+                operations.ExitRequested = false;
                 RefreshOperationPermissions();
                 SetStatus("操作状态已变化，请重新确认退出。", DesktopTheme.ToneWarn);
                 return;
@@ -248,18 +245,18 @@ internal static partial class Program
             if (target.HasExited)
             {
                 CancelConnectionWork();
-                stopping = false;
+                operations.Stopping = false;
                 e.Cancel = false;
                 return;
             }
-            userStopped = true;
+            operations.Cancelled = true;
             retryTimer.Stop();
             closingAfterStop = true;
             ShowFromTray();
             try { BeginStop(); }
             catch
             {
-                exitRequested = false;
+                operations.ExitRequested = false;
                 closingAfterStop = false;
                 RefreshOperationPermissions();
                 SetStatus("停止请求发送失败，窗口将保持开启。", DesktopTheme.ToneFail);

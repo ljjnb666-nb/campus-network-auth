@@ -10,9 +10,19 @@ internal sealed class ConnectionRecovery
     internal bool Checking { get { return phase == RetryPhase.Checking; } }
     internal bool Waiting { get { return phase == RetryPhase.Waiting; } }
 
+    // Preserve the retry budget across short link outages. Windows events
+    // never start authentication, shorten the backoff or prove reachability.
+    internal bool WaitingForLink { get; private set; }
+    internal bool HoldForLink(bool down, long now, bool manual)
+    {
+        WaitingForLink = Waiting && !manual && down && now >= Deadline && now - Deadline < 60000;
+        return WaitingForLink;
+    }
+
     internal void Pause()
     {
         if (!Waiting) return;
+        WaitingForLink = false;
         phase = RetryPhase.Paused;
         Deadline = 0;
     }
@@ -28,6 +38,7 @@ internal sealed class ConnectionRecovery
     internal bool TryConsume(long now, bool immediate)
     {
         if (!Waiting || (!immediate && now < Deadline)) return false;
+        WaitingForLink = false;
         phase = RetryPhase.Checking;
         Deadline = 0;
         return true;
@@ -35,6 +46,7 @@ internal sealed class ConnectionRecovery
 
     internal void Cancel()
     {
+        WaitingForLink = false;
         phase = RetryPhase.Cancelled;
         Deadline = 0;
     }
@@ -65,6 +77,7 @@ internal sealed class ConnectionRecovery
     internal void BeginRun()
     {
         stableSince = lastStable = -1;
+        WaitingForLink = false;
         phase = RetryPhase.None;
         Deadline = 0;
         failure = null;

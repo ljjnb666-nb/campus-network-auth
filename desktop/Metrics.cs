@@ -61,7 +61,7 @@ internal static partial class Program
                 AutoSizeMode=AutoSizeMode.GrowAndShrink,FlowDirection=FlowDirection.TopDown,
                 WrapContents=false,BackColor=DesktopTheme.FormBgColor,Padding=new Padding(0,10,0,0)};
         }
-        private bool ForegroundMetrics { get { return Visible && WindowState != FormWindowState.Minimized && !powerSuspended; } }
+        private bool ForegroundMetrics { get { return Visible && WindowState != FormWindowState.Minimized && !operations.Suspended; } }
         private void SyncSampling()
         {
             if (resourcesDisposed || isSelfTest) return;
@@ -258,9 +258,9 @@ internal static partial class Program
                         state.PillText != "已联网" || status.Text != expectedSession) return false;
                     SetStatus("保存失败", DesktopTheme.ToneFail); send("network_online");
                     if (status.Text != "保存失败") return false;
-                    long before = heartbeatCount; int count = coreEvents.Count;
+                    long before = diagnostics.HeartbeatCount; int count = diagnostics.Count;
                     for (int i=0; i<220; i++) ArchiveCoreEvent("network_online");
-                    if (coreEvents.Count != count || heartbeatCount != before + 220 || !coreEvents[coreEvents.Count-1].Contains("×")) return false;
+                    if (diagnostics.Count != count || diagnostics.HeartbeatCount != before + 220 || !diagnostics.Events.Last().Contains("×")) return false;
                     Console.WriteLine("RECOVERY_PROJECTION_PASS");
                     return true;
                 }
@@ -317,7 +317,7 @@ internal static partial class Program
             try
             {
                 var current=await Task.Run(()=>ReadDefaultLink(null,false,false));
-                if (resourcesDisposed || powerSuspended || generation!=metricsGeneration) return;
+                if (resourcesDisposed || operations.Suspended || generation!=metricsGeneration) return;
                 if (current==null) { counters.ResetBaseline(); return; }
                 RecordTraffic(current);
             }
@@ -354,7 +354,7 @@ internal static partial class Program
             try
             {
                 LinkSample current = await Task.Run(() => ReadDefaultLink(previous, probe, remote));
-                if (resourcesDisposed || generation != metricsGeneration || powerSuspended) return;
+                if (resourcesDisposed || generation != metricsGeneration || operations.Suspended) return;
                 if (current == null) { ResetLinkMetrics(); counters.ResetBaseline(); return; }
                 if (previous != null && previous.Route != current.Route && !current.ProbedGateway)
                 {
