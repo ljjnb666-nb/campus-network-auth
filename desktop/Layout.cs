@@ -167,7 +167,7 @@ internal static partial class Program
                 connectionDetail.SetBounds(left,start+titleHeight,textWidth,detailHeight);
                 mainAction.SetBounds(narrow ? pad : w-pad-action,narrow ? top+gap : start+(top-start-px(44))/2,narrow ? inner : action,px(44));
                 if(narrow) top+=gap+px(44);
-                if (nextStep!=null && nextStep.Visible)
+                if (nextStep!=null && nextStep.Text.Length!=0)
                 {
                     nextStep.SetBounds(left,top+gap,Math.Min(inner,px(172)),px(40));
                     top+=gap+px(40);
@@ -402,7 +402,12 @@ internal static partial class Program
             bool overview=page==Workspace.Home;
             // Keep a destination visible before retiring the previous surface.
             if(overview) { home.Show(); scrollRoot.Hide(); }
-            else { scrollRoot.Show(); home.Hide(); }
+            else
+            {
+                scrollRoot.AutoScrollPosition=Point.Empty;
+                scrollRoot.Show();
+                home.Hide();
+            }
             detail.Hide();
             DisposeDetailContent(detail.Controls.Cast<Control>().ToArray());
             if(overview)
@@ -573,7 +578,6 @@ internal static partial class Program
 
         private void FitInitialWindow()
         {
-            RefreshAdaptiveLayout();
             Rectangle work = Screen.FromControl(this).WorkingArea;
             int height = Math.Min(work.Height, Height);
             int width = Math.Min(work.Width, Width);
@@ -590,14 +594,33 @@ internal static partial class Program
         {
             base.OnLoad(e);
             if (initialFramePrepared) return;
-            FitInitialWindow();
-            RestoreWindowBounds();
-            ArrangeRestoredPage();
-            initialFramePrepared = true;
+            restoringWindow = true;
+            try
+            {
+                FitInitialWindow();
+                RestoreWindowBounds();
+                PerformLayout();
+                ArrangeRestoredPage();
+                initialFramePrepared = true;
+            }
+            finally { restoringWindow = false; }
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            // Resolve docking with the final DPI and visible child handles before
+            // VisibleChanged subscribers start sampling or the first paint runs.
+            if (Visible && initialFramePrepared && !iconic && !resourcesDisposed)
+            {
+                PerformLayout();
+                ArrangeRestoredPage();
+            }
+            base.OnVisibleChanged(e);
         }
 
         protected override void OnShown(EventArgs e)
         {
+            ArrangeRestoredPage();
             PresentRestoredPage();
             base.OnShown(e);
         }

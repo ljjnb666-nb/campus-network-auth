@@ -23,6 +23,49 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
+        internal bool CheckInitialFrameForTest()
+        {
+            return initialFramePrepared && home.Visible && !scrollRoot.Visible && !detail.Visible &&
+                !home.Bounds.IntersectsWith(rail.Bounds) && home.Right == ClientSize.Width &&
+                home.Bottom == ClientSize.Height && pageTitle.Bottom <= connectionCard.Top &&
+                connectionCard.Height > 0 && connectionCard.Bottom < speedCard.Top &&
+                speedCard.Width == connectionCard.Width && graph.Parent == speedCard &&
+                home.AutoScrollPosition == Point.Empty;
+        }
+
+        internal bool CheckPageScrollForTest()
+        {
+            var original = ClientSize;
+            int count = 0;
+            try
+            {
+                foreach (var size in new[] { new Size(1050,714), new Size(560,440), new Size(1050,714) })
+                {
+                    ClientSize = size;
+                    foreach (var page in new[] { Workspace.All, Workspace.Account, Workspace.Hotspot })
+                    {
+                        Navigate(page);
+                        Application.DoEvents();
+                        if (scrollRoot.AutoScrollPosition != Point.Empty) return false;
+                        scrollRoot.AutoScrollPosition = new Point(0, 100000);
+                        Application.DoEvents();
+                        int bottom = scrollRoot.Controls.Cast<Control>().Where(c => c.Visible).Max(c => c.Bottom);
+                        int gap = scrollRoot.ClientSize.Height - bottom;
+                        if (gap < 0 || (scrollRoot.AutoScrollPosition.Y < 0 &&
+                            Math.Abs(gap - scrollRoot.Padding.Bottom) > 1))
+                        {
+                            Console.WriteLine("SCROLL_FAIL page=" + page + " gap=" + gap + " size=" + size);
+                            return false;
+                        }
+                        count++;
+                    }
+                }
+                Console.WriteLine("PAGE_SCROLL_PASS cases=" + count);
+                return true;
+            }
+            finally { ClientSize = original; Navigate(Workspace.Home); }
+        }
+
         internal bool CheckAdaptiveLayoutForTest()
         {
             if(FormBorderStyle!=FormBorderStyle.Sizable || !ControlBox || !MinimizeBox || !MaximizeBox ||

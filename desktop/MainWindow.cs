@@ -174,7 +174,7 @@ internal static partial class Program
             Font = new Font("Microsoft YaHei UI", 9F);
             DoubleBuffered = true;
 
-            var root = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(20, 16, 20, 14), BackColor = DesktopTheme.FormBgColor };
+            var root = new WorkspaceSurface { Dock = DockStyle.Fill, Visible = false, AutoScroll = true, Padding = new Padding(20, 16, 20, 14), BackColor = DesktopTheme.FormBgColor };
             scrollRoot = root;
             var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 11, Margin = Padding.Empty, Padding = Padding.Empty, BackColor = DesktopTheme.FormBgColor, Height = 642 };
             mainLayout = layout;
@@ -397,7 +397,7 @@ internal static partial class Program
             // Measure the real text and native inputs after the handle exists. Row
             // heights include margins/padding, instead of assuming a fixed font.
             reflowLayout = delegate {
-                if (layoutBusy || IsDisposed || !IsHandleCreated) return;
+                if (layoutBusy || workspace == Workspace.Home || IsDisposed || !IsHandleCreated) return;
                 layoutBusy = true;
                 root.SuspendLayout(); layout.SuspendLayout(); authLayout.SuspendLayout(); toolLayout.SuspendLayout();
                 try
@@ -503,14 +503,30 @@ internal static partial class Program
                         int total = 0;
                         foreach (RowStyle style in layout.RowStyles) total += (int)Math.Ceiling(style.Height);
                         layout.Height = total;
-                        root.AutoScrollMinSize = new Size(0, total + root.Padding.Vertical);
                     }
                 }
                 finally
                 {
-                    toolLayout.ResumeLayout(true); authLayout.ResumeLayout(true); layout.ResumeLayout(true); root.ResumeLayout(true); layoutBusy = false;
+                    try
+                    {
+                        toolLayout.ResumeLayout(true); authLayout.ResumeLayout(true); layout.ResumeLayout(true); root.ResumeLayout(true);
+                        // AutoScroll measures before docking. The previous page's top offset
+                        // is stale until the visible help panel has wrapped at its new width.
+                        var help = workspace == Workspace.Account ? accountHelp :
+                            workspace == Workspace.Hotspot ? hotspotHelp : null;
+                        for (int pass = 0; pass < 3; pass++)
+                        {
+                            int height = layout.Height + (help == null ? 0 : help.Height) + root.Padding.Vertical;
+                            root.AutoScrollMinSize = new Size(0, height);
+                            root.PerformLayout();
+                            if (help == null || height == layout.Height + help.Height + root.Padding.Vertical) break;
+                        }
+                    }
+                    finally { layoutBusy = false; }
                 }
             };
+            accountHelp.SizeChanged += delegate { if (!layoutBusy && accountHelp.Visible) QueueAdaptiveLayout(); };
+            hotspotHelp.SizeChanged += delegate { if (!layoutBusy && hotspotHelp.Visible) QueueAdaptiveLayout(); };
             root.SizeChanged += delegate { if(!restoringWindow) RefreshAdaptiveLayout(); };
             status.TextChanged += delegate { RefreshAdaptiveLayout(); };
             foreach (Control control in Descendants(layout))
@@ -682,6 +698,7 @@ internal static partial class Program
             BindWindowEvents();
             BuildWorkspace(dashboard);
             ApplyWindowTheme(this);
+            if (loadingCredentials) SetStatus("正在读取已保存的账号…", DesktopTheme.ToneInfo);
             revealTimer.Tick+=delegate { MaskPassword(); };
             Deactivate+=delegate { MaskPassword(); };
             FormClosing += OnClosing;
