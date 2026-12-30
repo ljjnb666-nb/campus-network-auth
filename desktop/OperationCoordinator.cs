@@ -10,7 +10,17 @@ internal sealed class OperationCoordinator
     internal bool Cancelled { get; private set; }
     internal bool Stopping { get; private set; }
     internal bool ExitRequested { get; private set; }
-    internal bool ServiceBusy { get; private set; }
+    internal enum ServicePhase { Idle, Inspecting, Executing, Pending }
+    internal ServicePhase Service { get; private set; }
+    internal bool ServiceBusy { get { return Service != ServicePhase.Idle; } }
+    internal bool CanCancelInspection { get { return Checking && Service == ServicePhase.Inspecting; } }
+    internal bool CanReviewPending { get { return Service == ServicePhase.Pending && !ExitRequested && !Checking && !Suspended; } }
+    internal bool BeginMutation(int generation)
+    {
+        if (Service != ServicePhase.Inspecting || !IsCurrent(generation, Checking, true)) return false;
+        Service = ServicePhase.Executing;
+        return true;
+    }
     internal bool Quiescent { get { return !ExitRequested && !Suspended && !ServiceBusy && !Checking && !Stopping; } }
 
     internal void RequestExit() { ExitRequested = true; }
@@ -25,13 +35,13 @@ internal sealed class OperationCoordinator
         if (ServiceBusy || Stopping || Suspended || ExitRequested ||
             Checking != fromConnection || (fromConnection && Cancelled)) return false;
         if (!fromConnection) Advance();
-        ServiceBusy = true;
+        Service = ServicePhase.Inspecting;
         return true;
     }
 
     internal void FinishService(bool pending)
     {
-        if (!pending) ServiceBusy = false;
+        Service = pending ? ServicePhase.Pending : ServicePhase.Idle;
     }
     internal bool Checking { get { return observation != null; } }
     internal Task ObservationCancelled { get { return observation == null ? null : observation.Task; } }
@@ -57,6 +67,7 @@ internal sealed class OperationCoordinator
         Suspended = suspended;
         if (Checking) Cancelled = true;
         Advance();
+        SignalCancellation();
     }
 
     internal void SignalCancellation()
@@ -81,7 +92,7 @@ internal sealed class OperationCoordinator
 
     internal ConnectionStates.OperationPermissions Permissions(bool retry, bool owned, bool force)
     {
-        return ConnectionStates.DecideOperations(ServiceBusy, Checking, retry, owned,
+        return ConnectionStates.DecideOperations(ServiceBusy && !CanCancelInspection, Checking, retry, owned,
             Stopping, force, ExitRequested || Suspended, Cancelled);
     }
 

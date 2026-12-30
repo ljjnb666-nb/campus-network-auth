@@ -196,8 +196,12 @@ internal static partial class Program
                 return;
             }
             var target = running;
-            bool inspectCore = !systemExit && (!userClose || operations.ExitRequested) && !operations.ServiceBusy;
-            var action = WindowLifetime.Decide(systemExit, userClose, operations.ExitRequested, operations.ServiceBusy,
+            // A confirmed child exit with only a read outstanding may leave the durable
+            // pending journal for recovery. Never detach a live helper or write.
+            bool blockExit = operations.ServiceBusy && !(operations.Service == OperationCoordinator.ServicePhase.Pending &&
+                serviceProcess.CanLeavePending && activeTask == null && !operations.Checking);
+            bool inspectCore = !systemExit && (!userClose || operations.ExitRequested) && !blockExit;
+            var action = WindowLifetime.Decide(systemExit, userClose, operations.ExitRequested, blockExit,
                 inspectCore && target != null && !target.HasExited, operations.Stopping);
             switch (action)
             {
@@ -213,7 +217,7 @@ internal static partial class Program
                     e.Cancel = true;
                     operations.WithdrawExit();
                     RefreshOperationPermissions();
-                    SetStatus("正在处理服务操作，请稍候……", DesktopTheme.ToneWarn, true);
+                    SetStatus(serviceProcess.Pending ? serviceProcess.PendingMessage : "正在处理服务操作，请稍候……", DesktopTheme.ToneWarn, true);
                     return;
                 case WindowLifetime.CloseAction.Exit:
                     CancelConnectionWork();

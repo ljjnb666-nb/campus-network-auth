@@ -173,7 +173,15 @@ internal static partial class Program
 
         private async Task RecoverInterruptedJournalAsync()
         {
-            if (isSelfTest || !CurrentPermissions().CanRecover || activeTask != null) return;
+            if (isSelfTest || activeTask != null) return;
+            if (operations.CanReviewPending)
+            {
+                await PollTimedOutServiceAsync();
+                if (!IsDisposed && operations.CanReviewPending)
+                    SetStatus(serviceProcess.PendingMessage, DesktopTheme.ToneWarn);
+                return;
+            }
+            if (!CurrentPermissions().CanRecover) return;
             if (!operations.TryBeginService(false)) return;
             int generation = operations.Generation;
             RefreshOperationPermissions();
@@ -186,8 +194,8 @@ internal static partial class Program
                     SetStatus(journal.Invalid ? "事务记录损坏，不能自动修复；请导出诊断。" : "没有未完成的服务事务。", DesktopTheme.ToneInfo);
                     return;
                 }
-                BootEvidence boot = await Task.Run((Func<BootEvidence>)ReadBootEvidence);
-                string actual = await Task.Run(readServiceState);
+                BootEvidence boot = await bootReads.ReadAsync(ReadBootEvidence);
+                string actual = await serviceReads.ReadAsync(readServiceState);
                 if (HandoffCancelled(generation, false)) return;
                 if (boot == null || !journal.CanResolveAfterRestart(boot.Ticks, boot.Sequence, actual))
                 {
@@ -199,28 +207,47 @@ internal static partial class Program
                 if (DialogUI.Show(this, "已检测到新的 Windows 启动代次，当前天翼服务状态为 " + actual +
                     "。是否将上次事务记录为结果未知的中断？不会启动/停止服务或自动连接；若服务原本运行，将保留恢复责任。",
                     "核对遗留事务", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-                BootEvidence latestBoot = await Task.Run((Func<BootEvidence>)ReadBootEvidence);
-                string latestState = await Task.Run(readServiceState);
+                BootEvidence latestBoot = await bootReads.ReadAsync(ReadBootEvidence);
+                string latestState = await serviceReads.ReadAsync(readServiceState);
                 if (HandoffCancelled(generation, false)) return;
                 if (latestBoot == null || latestBoot.Ticks != boot.Ticks || latestBoot.Sequence != boot.Sequence || latestState != actual)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, "核对期间状态变化，未修改记录。", DesktopTheme.ToneWarn); return; }
-                await Task.Run(() => journal.ResolveAfterRestart(latestBoot.Ticks, latestBoot.Sequence, latestState));
+                if (!operations.BeginMutation(generation)) return;
+                if (!await serviceProcess.WriteAsync(() => journal.ResolveAfterRestart(latestBoot.Ticks, latestBoot.Sequence, latestState)))
+                {
+                    if (!IsDisposed) SetStatus(serviceProcess.PendingMessage, DesktopTheme.ToneWarn);
+                    return;
+                }
                 if (HandoffCancelled(generation, false)) return;
                 state.SetService(ServiceProcessMonitor.MapServiceState(latestState));
                 SetHandoff(ConnectionStates.HandoffState.None, "遗留事务已记录为中断；请重新选择连接或恢复，未自动执行任何网络操作。", DesktopTheme.ToneInfo);
             }
+            catch (System.TimeoutException) { ReportServiceReadTimeout(generation); }
             catch { if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked, "遗留事务核对失败，记录保持原状，请导出诊断。", DesktopTheme.ToneWarn); }
             finally
             {
-                operations.FinishService(false);
+                operations.FinishService(serviceProcess.Pending);
                 RefreshOperationPermissions();
             }
         }
 
-        private Task<ServiceJournal> ReadJournalAsync()
+        private readonly ServiceReadSlot<ServiceJournal> journalReads = new ServiceReadSlot<ServiceJournal>();
+        private readonly ServiceReadSlot<BootEvidence> bootReads = new ServiceReadSlot<BootEvidence>();
+        private readonly ServiceReadSlot<string> serviceReads = new ServiceReadSlot<string>();
+        private readonly ServiceReadSlot<string> identityReads = new ServiceReadSlot<string>();
+
+        private Task<ServiceJournal> ReadJournalAsync(bool forConnection = false)
         {
             return isSelfTest ? Task.FromResult<ServiceJournal>(null) :
-                Task.Run(() => ServiceJournal.Load(ServiceJournal.DefaultPath()));
+                journalReads.ReadAsync(() => ServiceJournal.Load(ServiceJournal.DefaultPath()),
+                    forConnection ? operations.ObservationCancelled : null);
+        }
+
+        private void ReportServiceReadTimeout(int generation)
+        {
+            if (!HandoffCancelled(generation, false))
+                SetHandoff(ConnectionStates.HandoffState.Blocked,
+                    "系统查询超过 5 秒或上次查询尚未结束，本次操作已停止。请稍后核对服务状态。", DesktopTheme.ToneWarn);
         }
 
         private bool JournalAllowsNewAction(ServiceJournal journal)
@@ -250,10 +277,12 @@ internal static partial class Program
                 RefreshOperationPermissions();
                 state.TrySetAuth(ConnectionStates.AuthState.Idle, "new preflight");
                 SetHandoff(ConnectionStates.HandoffState.Checking, "正在检查天翼服务和残留进程……", DesktopTheme.ToneInfo, true);
-                var journal = await ReadJournalAsync();
+                var journal = await ReadJournalAsync(true);
                 if (HandoffCancelled(generation, true) || !JournalAllowsNewAction(journal)) return;
                 ready = await ConnectionPreflight.RunAsync(this, generation, automaticRetry);
             }
+            catch (OperationCanceledException) { if (!HandoffCancelled(generation, true)) SetStatus("连接检查已取消。", DesktopTheme.ToneWarn); }
+            catch (System.TimeoutException) { ReportServiceReadTimeout(generation); }
             catch
             {
                 if (isSelfTest) throw;
@@ -281,7 +310,10 @@ internal static partial class Program
         async Task<bool> IConnectionSteps.CheckUpdateAsync(int generation)
         {
             if (isSelfTest) return true;
-            await updateChecks.RefreshAsync();
+            var refresh = updateChecks.RefreshAsync();
+            var cancelled = operations.ObservationCancelled;
+            if (cancelled != null && await Task.WhenAny(refresh, cancelled) != refresh) return false;
+            await refresh;
             if (HandoffCancelled(generation, true)) return false;
             string required = updateChecks.RequiredVersion;
             if (required == null) return true;

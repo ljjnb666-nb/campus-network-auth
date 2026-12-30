@@ -207,7 +207,7 @@ internal static partial class Program
 
         private void BeginStop()
         {
-            if (operations.ServiceBusy) { SetStatus("正在进行系统服务切换，完成后才能停止或退出。", DesktopTheme.ToneWarn); return; }
+            if (operations.ServiceBusy && !operations.CanCancelInspection) { SetStatus("正在进行系统服务切换，完成后才能停止或退出。", DesktopTheme.ToneWarn); return; }
             // Cancellation intent is independent of process existence and invalidates outstanding checks.
 #if CHEZHI_LICENSED
             licenseGate.Invalidate();

@@ -19,6 +19,25 @@ internal static class DesktopEnduranceSmoke
 
     private static void Main()
     {
+        var nested = new OperationCoordinator();
+        nested.BeginConnection();
+        int epoch = nested.Generation;
+        Check(nested.TryBeginCheck(epoch) && nested.TryBeginService(true) &&
+            nested.Permissions(false,false,false).Stop == Stop.CancelConnection, "cancel nested inspection");
+        var cancelled = nested.ObservationCancelled;
+        nested.Cancel();
+        Check(cancelled.IsCompleted && !nested.BeginMutation(epoch), "mutation after cancel");
+        nested.FinishService(false);
+        nested.EndCheck();
+        nested.BeginConnection();
+        Check(nested.TryBeginCheck(nested.Generation) && nested.TryBeginService(true) &&
+            nested.BeginMutation(nested.Generation) && nested.Permissions(false,false,false).Stop == Stop.None,
+            "protect mutation");
+        nested.FinishService(true);
+        nested.EndCheck();
+        Check(nested.CanReviewPending && !nested.TryBeginService(false) && !nested.Quiescent, "review only");
+        nested.FinishService(false);
+        Check(!nested.CanReviewPending && nested.Quiescent, "review settled");
         var flow = new OperationCoordinator();
         var state = new ConnectionState();
         var retry = new ConnectionRecovery();

@@ -97,6 +97,56 @@ internal static class DesktopWorkflowSmoke
 
     private static async Task ServiceRecovery()
     {
+        var reads = new ServiceReadSlot<string>();
+        using (var release = new System.Threading.ManualResetEventSlim())
+        {
+            var cancel = new TaskCompletionSource<bool>();
+            int starts = 0;
+            Func<string> slow = () => {
+                System.Threading.Interlocked.Increment(ref starts);
+                release.Wait(5000);
+                return "late";
+            };
+            try
+            {
+                var pending = reads.ReadAsync(slow, cancel.Task);
+                cancel.SetResult(true);
+                Check(await Task.WhenAny(pending, Task.Delay(1000)) == pending && pending.IsCanceled, "cancel read");
+                try { await reads.ReadAsync(slow); throw new Exception("duplicate worker"); }
+                catch (TimeoutException) { }
+            }
+            finally { release.Set(); }
+            string value = null;
+            for (int i=0;i<100 && value==null;i++)
+            {
+                await Task.Delay(10);
+                try { value = await reads.ReadAsync(() => "fresh"); }
+                catch (TimeoutException) { }
+            }
+            Check(starts == 1 && value == "fresh", "late result reused");
+            release.Reset();
+            try { await reads.ReadAsync(slow, null, 50); throw new Exception("missing deadline"); }
+            catch (TimeoutException) { }
+            finally { release.Set(); }
+        }
+        using (var monitor = new ServiceProcessMonitor(50))
+        using (var gate = new System.Threading.ManualResetEventSlim())
+        {
+            int cancelled = 0;
+            try
+            {
+                Check(!await monitor.WriteAsync(() => gate.Wait(5000), () => cancelled++), "late begin");
+                Check(monitor.Pending && !monitor.CanLeavePending, "lost journal ownership");
+                Check(await monitor.ObserveAsync(() => "Running",false)==null && monitor.Pending, "premature release");
+            }
+            finally { gate.Set(); }
+            for (int i=0; i<200 && monitor.Pending; i++)
+            {
+                await Task.Delay(10);
+                await monitor.ObserveAsync(() => "Running",false);
+            }
+            Check(!monitor.Pending && cancelled==1, "late begin cleanup");
+        }
         using (var monitor = new ServiceProcessMonitor(150))
         using (var release = new System.Threading.ManualResetEventSlim())
         {
@@ -110,7 +160,7 @@ internal static class DesktopWorkflowSmoke
             try
             {
                 var pending = await monitor.ObserveAsync(() => "Stopped", true);
-                Check(pending == null && monitor.Pending, "slow commit released service");
+                Check(pending == null && monitor.Pending && !monitor.CanLeavePending, "slow commit released service");
                 Check(await monitor.ObserveAsync(() => "Running",false) == null, "overlap during commit");
             }
             finally { release.Set(); }
@@ -121,6 +171,19 @@ internal static class DesktopWorkflowSmoke
                 if (result != null) Check(result.State == "Stopped", "stale service outcome");
             }
             Check(!monitor.Pending && writes == 1, "late commit was lost or repeated");
+            release.Reset();
+            try
+            {
+                Check(!await monitor.WriteAsync(() => release.Wait(5000)) && !monitor.CanLeavePending,
+                    "prior child exit leaked into new write");
+            }
+            finally { release.Set(); }
+            for (int i=0; i<200 && monitor.Pending; i++)
+            {
+                await Task.Delay(10);
+                await monitor.ObserveAsync(() => "Running",false);
+            }
+            Check(!monitor.Pending, "write did not settle");
         }
         // Only launch this fixture's no-op child. No SCM, production journal or elevation.
         using (var monitor = new ServiceProcessMonitor())
@@ -133,7 +196,7 @@ internal static class DesktopWorkflowSmoke
                 if (++writes == 1) throw new IOException("busy journal");
             });
             var transition = await monitor.ObserveAsync(() => "StopPending", true);
-            Check(transition.State == null && writes == 0 && monitor.Pending, "premature recovery");
+            Check(transition.State == null && writes == 0 && monitor.Pending && monitor.CanLeavePending, "premature recovery");
             try { await monitor.ObserveAsync(() => "Stopped", false); throw new Exception("lost journal error"); }
             catch (IOException) { Check(monitor.Pending, "journal retry lost"); }
             var done = await monitor.ObserveAsync(() => "Stopped", false);

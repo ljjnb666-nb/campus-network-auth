@@ -97,8 +97,9 @@ internal static partial class Program
             RefreshAccount(); RefreshHomeMessage();
             if (trayConnect != null) { trayConnect.Enabled = connect.Enabled && !stop.Enabled; trayConnect.Text = connect.Text; }
             if (trayStop != null) { trayStop.Enabled = stop.Enabled; trayStop.Text = stop.Text; }
-            if (trayRecover != null) trayRecover.Enabled = rights.CanRecover;
-            if (recoverEntry != null) recoverEntry.Enabled=rights.CanRecover;
+            bool review = rights.CanRecover || operations.CanReviewPending;
+            if (trayRecover != null) trayRecover.Enabled = review;
+            if (recoverEntry != null) recoverEntry.Enabled = review;
 #if CHEZHI_LICENSED
             if (refreshLicensePage != null && !resourcesDisposed && !IsDisposed && !Disposing)
                 refreshLicensePage();
