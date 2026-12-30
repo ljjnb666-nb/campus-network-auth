@@ -140,6 +140,14 @@ internal static class PreferenceStore
             return key != null && OwnsLogin(LoginValue(key), executable);
     }
 
+    internal static void RemoveLogin(string executable)
+    {
+        using (var key = Registry.CurrentUser.OpenSubKey(LoginPath, true))
+        {
+            if (key != null) ChangeLogin(key, false, executable);
+        }
+    }
+
     internal static bool ChangeLogin(RegistryKey key, bool enable, string executable)
     {
         var registered = LoginValue(key);
