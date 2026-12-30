@@ -168,6 +168,7 @@ internal static partial class Program
             if (!Object.ReferenceEquals(running, started) || Object.ReferenceEquals(completedProcess, started)) return;
             hideAfterStartup=false;
             completedProcess = started; EndCounting();
+            if (operations.Stopping && grace!=null) grace.Stop();
             timer.Stop(); operations.FinishStop(); connect.Text = "立即连接";
             int code = -1;
             try { code = started.ExitCode; } catch { }

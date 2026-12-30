@@ -13,9 +13,19 @@ internal sealed class ConnectionRecovery
     // Preserve the retry budget across short link outages. Windows events
     // never start authentication, shorten the backoff or prove reachability.
     internal bool WaitingForLink { get; private set; }
+    internal bool ExtendedWait { get; set; }
+    internal int LinkWaitMs { get { return ExtendedWait ? 300000 : 60000; } }
+    internal bool LinkWaitExpired(bool down, long now)
+    {
+        return Waiting && down && now >= Deadline && now - Deadline >= LinkWaitMs;
+    }
+    internal long RemainingSeconds(long now)
+    {
+        return Waiting ? System.Math.Max(0,(Deadline+(WaitingForLink ? LinkWaitMs : 0)-now+999)/1000) : 0;
+    }
     internal bool HoldForLink(bool down, long now, bool manual)
     {
-        WaitingForLink = Waiting && !manual && down && now >= Deadline && now - Deadline < 60000;
+        WaitingForLink = Waiting && !manual && down && now >= Deadline && !LinkWaitExpired(down,now);
         return WaitingForLink;
     }
 

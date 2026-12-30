@@ -71,6 +71,22 @@ internal static class DesktopEnduranceSmoke
         var session = new ConnectionController();
         var first = new AuthTask("fixture","fixture",1,false);
         var other = new AuthTask("other","fixture",1,false);
+        foreach(bool extended in new[] {false,true})
+        {
+            var reconnect=new ConnectionController();
+            reconnect.Recovery.ExtendedWait=extended;
+            Check(reconnect.TryBegin(first),"begin link outage");
+            reconnect.Recovery.Fail(Failure.Network);
+            Check(reconnect.Schedule(true)==ConnectionRecovery.Plan.StartTimer && reconnect.Recovery.Arm(0),"arm link outage");
+            int remaining;
+            int end=10000+(extended ? 300000 : 60000);
+            Check(!reconnect.TryRetry(Auth.RetryScheduled,true,end-1,false,out remaining) &&
+                reconnect.Recovery.RemainingSeconds(end-1)==1 && reconnect.Active!=null, "early outage expiry");
+            Check(!reconnect.TryRetry(Auth.RetryScheduled,true,end,false,out remaining) &&
+                !reconnect.Recovery.Waiting && reconnect.Active==null &&
+                !reconnect.TryRetry(Auth.RetryScheduled,false,end+1,false,out remaining),"revived after outage expiry");
+        }
+        Console.WriteLine("LINK_WAIT_POLICY_PASS");
         var start = new DateTime(2025,1,1);
         for (int i=0;i<10000;i++)
         {

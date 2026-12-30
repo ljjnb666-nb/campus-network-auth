@@ -60,6 +60,7 @@ internal static partial class Program
             if (isSelfTest) return;
             try { preferences = PreferenceStore.Load(); }
             catch (Exception) { ArchiveCoreEvent("preferences_read_failed"); }
+            recovery.ExtendedWait = preferences.ExtendedWait;
             try
             {
                 long down, up;
@@ -76,6 +77,7 @@ internal static partial class Program
         private void ApplyPreferences(DesktopPreferences saved)
         {
             preferences = saved;
+            recovery.ExtendedWait = saved.ExtendedWait;
             RefreshTheme();
             if (!saved.Reconnect && (state.Auth == ConnectionStates.AuthState.RetryScheduled ||
                 (operations.Checking && recovery.Checking))) BeginStop();
@@ -295,37 +297,102 @@ internal static partial class Program
         }
         private Task<NetworkReport> diagnosticWork;
         private string lastDiagnostic;
-        private static NetworkReport CheckNetworkNow()
+        private int diagnosticEpoch;
+        private int diagnosticGeneration;
+        private ConnectionStates.AuthState diagnosticAuth;
+        private ConnectionStates.NetworkState diagnosticNetwork;
+        private bool DiagnosticOnline()
         {
+            return state.Network==ConnectionStates.NetworkState.InternetAvailable &&
+                networkEvidence.Current(evidenceClock.ElapsedMilliseconds);
+        }
+        private bool diagnosticInternet;
+        private long diagnosticTime;
+        private readonly NetworkSampler<bool?> dnsSampler = new NetworkSampler<bool?>();
+        private readonly NetworkSampler<string> monitorSampler = new NetworkSampler<string>();
+        private bool DiagnosticFresh()
+        {
+            return lastDiagnostic != null && diagnosticEpoch==networkEvidence.Epoch &&
+                diagnosticGeneration==operations.Generation && diagnosticAuth==state.Auth &&
+                diagnosticNetwork==state.Network && diagnosticInternet==DiagnosticOnline() &&
+                !operations.Suspended && evidenceClock.ElapsedMilliseconds-diagnosticTime < 60000;
+        }
+
+        private async Task<NetworkReport> CheckNetworkNowAsync(int epoch)
+        {
+            if (isSelfTest || operations.Suspended) return null;
             var report=new NetworkReport { Adapter="未读到默认 IPv4 路由" };
-            var link=ReadDefaultLink(null,true,false);
+            var route=linkSampler.ReadAsync(()=>ReadDefaultLink(null,true,false),epoch);
+            var hotspot=hotspotSampler.ReadAsync(ReadHotspot,epoch);
+            var monitor=monitorSampler.ReadAsync(MonitorSummary,epoch);
+            var dns=dnsSampler.ReadAsync(()=>System.Net.Dns.GetHostAddresses("www.apple.com.cn").Length>0,epoch,3000);
+            var link=await route;
+            report.RouteUnknown=link==null && (linkSampler.TimedOut || linkSampler.Busy);
+            if (report.RouteUnknown) report.Adapter="网卡查询尚未完成，无法确认路由";
             if(link!=null)
             {
                 var type=link.Adapter.NetworkInterfaceType;
                 report.HasRoute=true;
                 report.Virtual=type==NetworkInterfaceType.Tunnel || (int)type==53;
                 report.Adapter="默认 IPv4 路由 · "+(report.Virtual ? "虚拟接口 " : "接口 ")+link.Index+
-                    " · 网关延迟 "+Latency(link.LatencyMs);
+                    (link.ProbedGateway ? " · 网关延迟 "+Latency(link.LatencyMs) : " · 本次未测网关延迟");
             }
-            try
-            {
-                var query=System.Net.Dns.GetHostAddressesAsync("www.apple.com.cn");
-                if(query.Wait(3000))
-                {
-                    report.Resolved=query.Result.Length>0;
-                    report.Dns=report.Resolved ? "测试域名解析成功" : "未返回地址";
-                }
-                else { ObserveDnsAsync(query); report.Dns="响应超时"; }
-            }
-            catch(Exception) { report.Dns="解析失败"; }
-            report.Hotspot=ReadHotspot();
-            report.Monitor=MonitorSummary();
+            bool? resolved=await dns;
+            report.Resolved=resolved==true;
+            report.Dns=report.Resolved ? "测试域名解析成功" : resolved==false ? "未返回地址" :
+                dnsSampler.TimedOut ? "响应超时" : "解析失败";
+            report.Hotspot=await hotspot ?? "热点查询超时或尚未完成";
+            report.Monitor=await monitor ?? "热点监控查询超时或尚未完成";
             return report;
         }
-        private static async void ObserveDnsAsync(Task query)
+        private string RetrySummary()
         {
-            try { await query.ConfigureAwait(false); } catch (Exception) { }
+            if (operations.Cancelled) return "连接已取消，不会自动重试。";
+            if (!preferences.Reconnect) return "偏好设置已关闭断线重试。";
+            if (recovery.AuthenticationFailed) return "认证被拒绝，请核对账号，已停止重试。";
+            if (operations.Suspended) return "系统休眠期间暂停重试。";
+            if (recovery.Waiting)
+            {
+                long remaining=recovery.RemainingSeconds(evidenceClock.ElapsedMilliseconds);
+                return recovery.WaitingForLink ? "等待网线或 Wi-Fi 恢复，最多再等 "+remaining+" 秒。" :
+                    "距离下次重试约 "+remaining+" 秒。";
+            }
+            if (recovery.Checking) return "正在复核重试条件。";
+            if (state.Auth==ConnectionStates.AuthState.Failed) return "未安排重试，请检查网络和授权后手动连接。";
+            return "当前没有等待中的重试。";
         }
+
+        private string WorkSummary()
+        {
+            if (operations.Stopping) return "正在停止认证。";
+            if (operations.ServiceBusy) return services.Summary(operations.Service);
+#if CHEZHI_LICENSED
+            if (licenseGate.Busy) return operations.Cancelled ? "已取消连接，等待授权核验收尾。" : "授权核验中。";
+#endif
+            if (operations.Checking) return "正在检查连接条件。";
+            if (operations.ExitRequested) return "正在退出。";
+            return state.PillText;
+        }
+
+        private static string SampleStatus<T>(NetworkSampler<T> slot)
+        {
+            string status=slot.Busy && slot.WaitingSeconds>0 ? (slot.TimedOut ? "超时，等待系统返回 " : "采样中 ")+slot.WaitingSeconds+" 秒" :
+                slot.TimedOut ? "超时，等待重新采样" : "空闲";
+            return status+"（累计超时 "+slot.Timeouts+" 次）";
+        }
+
+        private string SamplingSummary()
+        {
+            return "网卡 "+SampleStatus(linkSampler)+" · 热点 "+SampleStatus(hotspotSampler)+
+                "\r\nDNS "+SampleStatus(dnsSampler)+" · 热点监控 "+SampleStatus(monitorSampler);
+        }
+
+        private string StopSummary()
+        {
+            if (grace==null) return "本次启动尚无停止记录。";
+            return (grace.IsRunning ? "正在等待核心退出 " : "最近停止耗时 ")+grace.ElapsedMilliseconds+" ms";
+        }
+
         private string RecentUpdateFailure()
         {
 #if CHEZHI_UPDATE_PREVIEW
@@ -357,6 +424,9 @@ internal static partial class Program
             };
             updateTraffic();
             var timeline = new PageGroup(body,"连接与中断记录");
+            var activity = timeline.Add("当前操作","");
+            var samples = timeline.Add("后台查询（本次启动）","");
+            var stopDuration = timeline.Add("停止认证","");
             var stages = timeline.Add("最近一次连接的累计耗时","");
             var duration = timeline.Add("各阶段耗时（含复核）","");
             var incidents = timeline.Add("最近中断（本次启动，最多 5 条）","");
@@ -371,6 +441,9 @@ internal static partial class Program
             var updateIssue = timeline.Add("最近更新异常","");
             Action refreshSession = delegate {
                 if(dialog.IsDisposed) return;
+                activity.Text=WorkSummary();
+                samples.Text=SamplingSummary();
+                stopDuration.Text=StopSummary();
                 stages.Text=diagnostics.Timeline;
                 duration.Text=diagnostics.Durations;
                 service.Text=services.Summary(operations.Service);
@@ -380,20 +453,31 @@ internal static partial class Program
                 guidance.Text=diagnostics.Advice ?? "暂无需要处理的中断。";
                 linkStatus.Text=networkChanges.LinkDown ? "Windows 报告网络不可用，请检查网线或 Wi-Fi。" :
                     "未收到网络不可用通知，实际连通性以检测结果为准。";
-                retries.Text="本轮已安排重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit +
+                retries.Text=RetrySummary()+"\r\n本轮已安排重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit +
                     "  ·  本次启动自动重试后恢复联网 " + diagnostics.Recoveries + " 次" +
                     (diagnostics.LastRecovery == null ? "" : "  ·  最近自动恢复 " + diagnostics.LastRecovery) +
                     (String.IsNullOrEmpty(notices.LastRecovery) ? "" : "  ·  " + notices.LastRecovery);
             };
             refreshSession();
-            var combined=refreshTraffic=updateTraffic+refreshSession;
-            dialog.Disposed+=delegate { if(refreshTraffic==combined) refreshTraffic=null; };
             var checks=new PageGroup(body,"检测结果");
             var adapter=checks.Add("网卡与网关","等待检测");
             var dns=checks.Add("电脑 DNS","等待检测");
             var sharing=checks.Add("移动热点","等待检测");
             checks.Add("诊断报告","导出前可预览脱敏内容。",PageControls.PageButton("预览报告",delegate { ExportDiagnostics(); }));
             var advice=overview.Add("检测建议","等待检测");
+            bool displayed=false;
+            Action refreshReport=delegate {
+                if(dialog.IsDisposed) return;
+                if (displayed && !DiagnosticFresh())
+                {
+                    displayed=false;
+                    adapter.Text=dns.Text=sharing.Text="请重新检测";
+                    advice.Text="检测已过期或网络环境已变化，请重新检测。";
+                }
+                if (!displayed) statusLine.Text=state.PillText;
+            };
+            var combined=refreshTraffic=updateTraffic+refreshSession+refreshReport;
+            dialog.Disposed+=delegate { if(refreshTraffic==combined) refreshTraffic=null; };
             checks.Add("检测范围","仅检测本机与测试域名，不代表手机或平板已联网。共享来源需在 Windows 中确认。");
             var lifetime=new System.Threading.CancellationTokenSource();
             dialog.Disposed+=delegate { lifetime.Cancel(); lifetime.Dispose(); };
@@ -407,27 +491,35 @@ internal static partial class Program
                 advice.Text="正在核对当前网络…";
                 try
                 {
-                    var work=diagnosticWork=Task.Run(() => {
-                        try { return CheckNetworkNow(); } catch(Exception) { return null; }
-                    });
+                    lastDiagnostic=null;
+                    displayed=false;
+                    int generation=operations.Generation;
+                    var work=diagnosticWork=CheckNetworkNowAsync(epoch);
                     var ready=await Task.WhenAny(work,Task.Delay(10000,lifetime.Token));
                     if(dialog.IsDisposed || resourcesDisposed) return;
                     var report=ready==work ? await work : null;
-                    if(epoch!=networkEvidence.Epoch || report==null)
+                    bool changed=epoch!=networkEvidence.Epoch || generation!=operations.Generation || operations.Suspended;
+                    if(changed || report==null)
                     {
                         adapter.Text=dns.Text=sharing.Text="暂无有效结果";
-                        advice.Text=epoch!=networkEvidence.Epoch ? "检测期间网络已变化，请重测。" :
+                        advice.Text=changed ? "检测期间网络或连接任务已变化，请重测。" :
                             ready==work ? "检测失败，请重试。" : "检测超时，系统查询结束后可重试。";
                         return;
                     }
-                    bool internet=state.Network==ConnectionStates.NetworkState.InternetAvailable &&
-                        networkEvidence.Current(evidenceClock.ElapsedMilliseconds);
+                    bool internet=DiagnosticOnline();
                     string stamp=DateTime.Now.ToString("MM-dd HH:mm:ss");
                     statusLine.Text=stamp+" · "+state.PillText+" · "+(internet ? "互联网可用" : "互联网待确认");
                     adapter.Text=report.Adapter;
                     dns.Text=report.Dns;
                     sharing.Text=report.Hotspot+"\r\n"+report.Monitor;
                     advice.Text=report.Advice(internet);
+                    diagnosticEpoch=epoch;
+                    diagnosticGeneration=generation;
+                    diagnosticAuth=state.Auth;
+                    diagnosticNetwork=state.Network;
+                    diagnosticInternet=internet;
+                    diagnosticTime=evidenceClock.ElapsedMilliseconds;
+                    displayed=true;
                     lastDiagnostic=statusLine.Text+"\r\n"+adapter.Text+"\r\n"+dns.Text+"\r\n"+sharing.Text+"\r\n"+advice.Text;
                 }
                 finally { if(!resourcesDisposed && !test.IsDisposed) test.Enabled=true; }

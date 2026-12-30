@@ -103,15 +103,12 @@ internal static partial class Program
         private async void EvidenceTick(object sender, EventArgs args)
         {
             if (resourcesDisposed || IsDisposed || Disposing) return;
+            ExpireSamples(evidenceClock.ElapsedMilliseconds);
             RefreshTray();
-            if (counters.RollDay(DateTime.Today))
-            {
-                if(refreshTraffic!=null) refreshTraffic();
-                daily.Text = "今日设备估算 ↓ 0 B    上传 0 B";
-                totals.Text = "今日下载  0 B   上传 0 B";
-            }
+            if (counters.RollDay(DateTime.Today)) RefreshSessionMetrics();
             // Expiry must not wait behind a slow WMI/SCM observation.
             ExpireNetworkEvidence(evidenceClock.ElapsedMilliseconds);
+            if (refreshTraffic!=null) refreshTraffic();
             recovery.ObserveConnectivity(!operations.Suspended && !operations.Stopping && counters.InSession &&
                 state.Network==ConnectionStates.NetworkState.InternetAvailable &&
                 networkEvidence.Current(evidenceClock.ElapsedMilliseconds), evidenceClock.ElapsedMilliseconds);

@@ -43,6 +43,7 @@
         'desktop/Authorization.cs',
         'desktop/LicenseReview.cs',
         'desktop/ConnectionRecovery.cs',
+        'desktop/NetworkSampler.cs',
         'desktop/NetworkEvidence.cs',
         'desktop/NetworkChangeMonitor.cs',
         'desktop/NetworkReport.cs',

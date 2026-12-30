@@ -54,6 +54,12 @@ internal sealed class ConnectionController
         wait = 0;
         if (!Operations.Quiescent || Operations.Cancelled || Active==null ||
             auth != ConnectionStates.AuthState.RetryScheduled || !Recovery.Waiting) return false;
+        if (!manual && Recovery.LinkWaitExpired(linkDown,now))
+        {
+            Recovery.Cancel();
+            Release();
+            return false;
+        }
         if (Recovery.HoldForLink(linkDown,now,manual)) { wait=1000; return false; }
         if (Recovery.TryConsume(now,manual)) return true;
         wait=(int)Math.Max(1,Recovery.Deadline-now);

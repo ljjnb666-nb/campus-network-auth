@@ -40,7 +40,12 @@ internal sealed class DesktopInstallHandoff : IDisposable
         return readyClock.IsRunning && (!stopSession || HasStopMargin(readyClock.Elapsed.TotalSeconds, graceSeconds));
     }
     private readonly Stopwatch readyClock = new Stopwatch();
-    internal bool WithinStopBudget { get { return readyClock.IsRunning && readyClock.Elapsed.TotalSeconds < (stopSession ? StopBudgetSeconds : IdleBudgetSeconds); } }
+    internal static int RemainingSeconds(bool stopping, double elapsed)
+    {
+        return Math.Max(0, (int)Math.Ceiling((stopping ? StopBudgetSeconds : IdleBudgetSeconds) - elapsed));
+    }
+    internal int RemainingStopSeconds { get { return readyClock.IsRunning ? RemainingSeconds(stopSession,readyClock.Elapsed.TotalSeconds) : 0; } }
+    internal bool WithinStopBudget { get { return RemainingStopSeconds > 0; } }
 
     private DesktopInstallHandoff(Process worker) { this.worker = worker; }
 

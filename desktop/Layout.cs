@@ -432,7 +432,7 @@ internal static partial class Program
             if(feedback==null && !retry) presentationTimer.Stop();
             else if(!presentationTimer.Enabled) presentationTimer.Start();
             bool linkWait=retry && recovery.WaitingForLink;
-            long seconds=retry ? Math.Max(0,(recovery.Deadline+(linkWait ? 60000 : 0)-now+999)/1000) : -1;
+            long seconds=retry ? recovery.RemainingSeconds(now) : -1;
             if(timerTick && !expired && (workspace!=Workspace.Home || !home.Visible || iconic ||
                 (shownRetrySeconds==seconds && shownLinkWait==linkWait))) return;
             shownRetrySeconds=seconds;

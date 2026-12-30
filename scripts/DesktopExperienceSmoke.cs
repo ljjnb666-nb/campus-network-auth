@@ -114,6 +114,10 @@ internal static class DesktopExperienceSmoke
             using (page.Window)
             {
                 if (page.Changed(saved, false, true)) return 6;
+                page.ExtendedWait.Checked=true;
+                if (!page.Changed(saved,false,true) || !page.Selection().ExtendedWait) return 28;
+                page.Reload(saved);
+                if (page.ExtendedWait.Checked) return 29;
                 page.Theme.SelectedIndex = (int)ThemeMode.Dark;
                 if (!page.Changed(saved,false,true) || page.Selection().Theme != ThemeMode.Dark) return 21;
                 page.Reload(saved);

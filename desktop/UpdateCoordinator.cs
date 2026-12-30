@@ -15,7 +15,7 @@ internal interface IUpdateSession
     bool Connecting { get; }
     bool CanPrepare(Process owner, int generation);
     bool LeaveSettings();
-    Task<bool> StopAsync(Process owner, int generation, Func<bool> ready);
+    Task<bool> StopAsync(Process owner, int generation, Func<bool> ready, Func<int> remaining);
     bool Idle { get; }
 }
 
@@ -85,7 +85,8 @@ internal sealed class UpdateCoordinator : IDisposable
             if (!handoff.CanStartStop(WindowLifetime.StopGraceSeconds) || (!stopSession && !session.Idle)) return false;
             InstallError(UpdateActivity.StopFailed, "未能在安全时限内确认认证正常退出，已取消安装。请联网后重试。");
             if (!await session.StopAsync(owner,generation,
-                () => handoff.WithinStopBudget && handoff.IsWaiting && (allowed == null || allowed()))) return false;
+                () => handoff.WithinStopBudget && handoff.IsWaiting && (allowed == null || allowed()),
+                () => handoff.RemainingStopSeconds)) return false;
             int stoppedGeneration = session.Generation;
             InstallError(UpdateActivity.ServicePending, review);
             if (!await session.ReviewServiceAsync() || session.ServicePending) return false;

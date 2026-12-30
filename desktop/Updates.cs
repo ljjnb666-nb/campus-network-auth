@@ -209,12 +209,12 @@ internal static partial class Program
                  state.Auth == ConnectionStates.AuthState.AuthenticatedBySession);
         }
 
-        private async Task<bool> StopAfterInstallReadyAsync(Process owner, int generation, Func<bool> stillReady)
+        private async Task<bool> StopAfterInstallReadyAsync(Process owner, int generation, Func<bool> stillReady, Func<int> remaining=null)
         {
             if (!stillReady() || !CanPrepareInstall(owner, generation)) return false;
             if (IsIdleForUpdate()) return true;
 #if CHEZHI_DESKTOP_HANDOFF
-            if (installPanel != null) installPanel.ShowStopping();
+            int shown=-1;
 #endif
             BeginStop();
             // BeginStop revokes the previous connection generation. Do not force
@@ -224,6 +224,13 @@ internal static partial class Program
                 if (!stillReady() || resourcesDisposed ||
                     operations.ExitRequested || operations.Suspended || !Object.ReferenceEquals(running, owner) ||
                     operations.Generation != generation + 1) return false;
+#if CHEZHI_DESKTOP_HANDOFF
+                if (installPanel!=null && remaining!=null)
+                {
+                    int seconds=remaining();
+                    if (shown!=seconds) installPanel.ShowStopping(shown=seconds);
+                }
+#endif
                 await Task.Delay(80);
             }
             return stillReady() && !operations.ExitRequested && operations.Generation == generation + 1 &&
@@ -318,9 +325,9 @@ internal static partial class Program
         bool IUpdateSession.CanPrepare(Process owner, int generation) { return CanPrepareInstall(owner,generation); }
         bool IUpdateSession.LeaveSettings() { return MayLeavePreferences(); }
         bool IUpdateSession.Idle { get { return IsIdleForUpdate(); } }
-        Task<bool> IUpdateSession.StopAsync(Process owner, int generation, Func<bool> ready)
+        Task<bool> IUpdateSession.StopAsync(Process owner, int generation, Func<bool> ready, Func<int> remaining)
         {
-            return StopAfterInstallReadyAsync(owner,generation,ready);
+            return StopAfterInstallReadyAsync(owner,generation,ready,remaining);
         }
 
         private Task<bool> PrepareUpdateHandoffAsync(UpdateOffer offer, Func<bool> allowed = null)

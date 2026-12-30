@@ -81,10 +81,10 @@ internal sealed class UpdatePanel : Form
     internal Action<UpdateOffer> SaveDownload { get; set; }
     private UpdateOffer downloadHint;
 
-    internal void ShowStopping()
+    internal void ShowStopping(int seconds)
     {
         if (preparingInstall && !IsDisposed)
-            state.Text = "更新已核验，正在停止认证。正常退出后将自动安装，最多等待 50 秒。";
+            state.Text = "更新已核验，正在停止认证。正常退出后将自动安装，交接剩余约 " + seconds + " 秒。";
     }
 
     internal void RestoreDownload(UpdateOffer hint)

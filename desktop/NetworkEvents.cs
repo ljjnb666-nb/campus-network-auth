@@ -32,6 +32,18 @@ internal static partial class Program
             int wait;
             if (!connection.TryRetry(state.Auth,networkChanges.LinkDown,evidenceClock.ElapsedMilliseconds,immediate,out wait))
             {
+                if (!recovery.Waiting || activeTask==null)
+                {
+                    retryTimer.Stop();
+                    if (!operations.Cancelled && state.Auth==ConnectionStates.AuthState.RetryScheduled)
+                    {
+                        const string expired="网络仍不可用，已停止自动重试。请恢复网线或 Wi-Fi 后手动连接。";
+                        SetAuthState(ConnectionStates.AuthState.Failed,expired,DesktopTheme.ToneWarn);
+                        if (preferences.NotifyFailed) Notice(expired,true);
+                    }
+                    RefreshOperationPermissions();
+                    return;
+                }
                 retryTimer.Interval=wait>0 ? wait : 1000;
                 if (recovery.WaitingForLink) RefreshHomeMessage();
                 return;
@@ -63,11 +75,7 @@ internal static partial class Program
             if (IsDisposed || Disposing || resourcesDisposed) return;
             recovery.ObserveConnectivity(false,0);
             idleMonitor.Invalidate();
-            ResetLinkMetrics(); counters.ResetBaseline(); lastHotspotSample = -15000;
-            lastHotspotCheck = null;
-            hotspotSummary = "热点待检查";
-            RefreshTray();
-            hotspotReading.Text = hotspotSummary;
+            InvalidateSamples();
             if(ForegroundMetrics) RefreshHotspotAsync();
 #if CHEZHI_LICENSED
             licenseGate.Invalidate(recheckWhenIdle: true, networkChange: true);
@@ -108,9 +116,11 @@ internal static partial class Program
             if (IsDisposed || Disposing || resourcesDisposed || operations.Suspended == suspended) return;
             bool checkIdleEnvironment = false;
             operations.ChangePower(suspended);
+            networkEvidence.Invalidate();
+            InvalidateSamples();
             networkChanges.ResetAvailability();
             recovery.ObserveConnectivity(false,0);
-            counters.ResetBaseline(); SyncSampling();
+            SyncSampling();
 #if CHEZHI_LICENSED
             licenseGate.Invalidate(recheckWhenIdle: !suspended);
 #endif
@@ -196,6 +206,11 @@ internal static partial class Program
                 sb.AppendLine(diagnostics.Durations);
                 sb.AppendLine("自动重试后恢复联网 " + diagnostics.Recoveries + " 次，最近一次 " + (diagnostics.LastRecovery ?? "—"));
                 sb.AppendLine("最近更新失败 " + RecentUpdateFailure());
+                sb.AppendLine("当前操作 " + WorkSummary());
+                sb.AppendLine(SamplingSummary());
+                sb.AppendLine("网卡来源 " + trafficSource);
+                sb.AppendLine(StopSummary());
+                sb.AppendLine(RetrySummary());
                 sb.AppendLine("服务操作 " + operations.Service);
                 sb.AppendLine("== 最近中断（本次启动） ==");
                 sb.AppendLine(diagnostics.IncidentHistory);
@@ -212,7 +227,7 @@ internal static partial class Program
                 catch { sb.AppendLine("== 服务事务记录：读取失败 =="); }
                 sb.AppendLine();
                 if (resourcesDisposed || IsDisposed || Disposing) return;
-                if(lastDiagnostic!=null) { sb.AppendLine("== 最近一次本机检测 =="); sb.AppendLine(lastDiagnostic); }
+                if(DiagnosticFresh()) { sb.AppendLine("== 最近一次本机检测 =="); sb.AppendLine(lastDiagnostic); }
                 sb.AppendLine("== 环境 ==");
                 sb.AppendLine("OS: " + Environment.OSVersion.VersionString);
                 using (var g = CreateGraphics()) { sb.AppendLine("DPI: " + g.DpiX); }

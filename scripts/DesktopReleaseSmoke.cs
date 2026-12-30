@@ -128,7 +128,7 @@ internal static class DesktopReleaseSmoke
         public bool CanPrepare(System.Diagnostics.Process owner,int generation) { return generation==2; }
         public bool Left;
         public bool LeaveSettings() { Left=true; return true; }
-        public Task<bool> StopAsync(System.Diagnostics.Process owner,int generation,Func<bool> ready)
+        public Task<bool> StopAsync(System.Diagnostics.Process owner,int generation,Func<bool> ready,Func<int> remaining)
         { throw new Exception("unexpected session stop"); }
     }
 
@@ -191,6 +191,9 @@ internal static class DesktopReleaseSmoke
         CheckReply(stalled, typeof(InstallPreparationException));
         Check(DesktopInstallHandoff.IdleBudgetSeconds == 50 && DesktopInstallHandoff.StopBudgetSeconds == 125 &&
             DesktopInstallHandoff.StopBudgetSeconds >= WindowLifetime.StopGraceSeconds + 20, "shutdown budget");
+        Check(DesktopInstallHandoff.RemainingSeconds(true,0)==125 && DesktopInstallHandoff.RemainingSeconds(false,0)==50 &&
+            DesktopInstallHandoff.RemainingSeconds(true,124.9)==1 && DesktopInstallHandoff.RemainingSeconds(true,125)==0 &&
+            DesktopInstallHandoff.RemainingSeconds(false,51)==0, "handoff countdown");
         Check(DesktopInstallHandoff.HasStopMargin(5,WindowLifetime.StopGraceSeconds) &&
             !DesktopInstallHandoff.HasStopMargin(15,WindowLifetime.StopGraceSeconds), "slow pre-stop review");
         stalled.Pending.SetException(new IOException("late pipe failure"));

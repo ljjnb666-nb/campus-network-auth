@@ -43,7 +43,7 @@
 | 核心进程和事件 | desktop/CoreProcess.cs、CoreEvents.cs |
 | 服务和恢复 | desktop/ServiceTransactionController.cs、ServiceProcessMonitor.cs、ServiceOperations.cs、ServiceRecovery.cs |
 | 账号与授权 | desktop/Credentials.cs、Authorization.cs、LicenseReview.cs、licensing/ |
-| 采样和流量 | desktop/Metrics.cs、TrafficCounters.cs |
+| 采样和流量 | desktop/Metrics.cs、NetworkSampler.cs、TrafficCounters.cs |
 | 更新 | desktop/UpdateCoordinator.cs、InstallCoordinator.cs、Updates.cs、updater/desktop/UpdatePanel.cs、updater/ |
 | 通知和诊断 | desktop/NotificationCenter.cs、SessionDiagnostics.cs、TrayStatus.cs |
 | 自测 | desktop/CoreSelfTests.cs、WindowSelfTests.cs 及各模块的局部测试 |

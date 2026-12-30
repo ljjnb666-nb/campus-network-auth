@@ -11,6 +11,7 @@ internal sealed class PreferencesPage
     internal readonly CheckBox Login, Updates;
     private readonly CheckBox QuietStart, CloseToTray, TrayHint, NotifyConnected, NotifyOffline, NotifyFailed, NotifyRestored;
     internal readonly ComboBox Theme;
+    internal readonly CheckBox ExtendedWait;
     private readonly CheckBox rememberWindow, binaryUnits, latency, chart, retry, auto;
 
     internal PreferencesPage(DesktopPreferences preferences, bool startup,
@@ -21,6 +22,9 @@ internal sealed class PreferencesPage
         Login = PageControls.Option(connection, "登录时启动", "登录 Windows 后打开澈知。", startup);
         auto = PageControls.Option(connection, "自动连接", "启动后使用已保存的账号。切换服务仍需确认。", preferences.AutoConnect);
         retry = PageControls.Option(connection, "断线重试", "网络探测失败后最多重试两次。", preferences.Reconnect);
+        ExtendedWait = PageControls.Option(connection,"延长断网等待","重试时若网线或 Wi-Fi 未恢复，最长等待从 1 分钟延长至 5 分钟。",preferences.ExtendedWait);
+        ExtendedWait.Enabled=retry.Checked;
+        retry.CheckedChanged+=delegate { ExtendedWait.Enabled=retry.Checked; };
         connection.Add("启动检查",startupStatus,PageControls.PageButton("账号设置",openAccount));
         var display = new PageGroup(Body, "外观与网络显示");
         Theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "界面主题" };
@@ -51,7 +55,7 @@ internal sealed class PreferencesPage
         Apply = PageControls.PanelButton("保存设置", primary:true);
         Cancel = PageControls.PanelButton("取消");
         foreach (var option in new[] {Login,Updates,QuietStart,CloseToTray,TrayHint,NotifyConnected,
-            NotifyOffline,NotifyFailed,NotifyRestored,rememberWindow,binaryUnits,latency,chart,retry,auto})
+            NotifyOffline,NotifyFailed,NotifyRestored,rememberWindow,binaryUnits,latency,chart,retry,auto,ExtendedWait})
             if (option != null) option.CheckedChanged += delegate { Apply.Text="保存设置"; };
         Theme.SelectedIndexChanged += delegate { Apply.Text="保存设置"; };
         var footer = new FlowLayoutPanel {
@@ -67,7 +71,7 @@ internal sealed class PreferencesPage
     {
         var draft=Selection();
         return login!=Login.Checked || (Updates!=null && updates!=Updates.Checked) ||
-            saved.AutoConnect!=draft.AutoConnect || saved.Reconnect!=draft.Reconnect ||
+            saved.AutoConnect!=draft.AutoConnect || saved.Reconnect!=draft.Reconnect || saved.ExtendedWait!=draft.ExtendedWait ||
             saved.Chart!=draft.Chart || saved.PublicPing!=draft.PublicPing ||
             saved.QuietStart!=draft.QuietStart || saved.CloseToTray!=draft.CloseToTray ||
             saved.NotifyConnected!=draft.NotifyConnected || saved.NotifyOffline!=draft.NotifyOffline ||
@@ -82,7 +86,7 @@ internal sealed class PreferencesPage
             quietStart:QuietStart.Checked, closeToTray:CloseToTray.Checked, trayHint:TrayHint.Checked,
             notifyConnected:NotifyConnected.Checked, notifyOffline:NotifyOffline.Checked,
             notifyFailed:NotifyFailed.Checked, notifyRestored:NotifyRestored.Checked, binaryUnits:binaryUnits.Checked,
-            rememberWindow:rememberWindow.Checked, theme:(ThemeMode)Theme.SelectedIndex);
+            rememberWindow:rememberWindow.Checked, theme:(ThemeMode)Theme.SelectedIndex, extendedWait:ExtendedWait.Checked);
     }
 
     internal void Reload(DesktopPreferences preferences)
@@ -100,6 +104,7 @@ internal sealed class PreferencesPage
         latency.Checked = preferences.PublicPing;
         chart.Checked = preferences.Chart;
         retry.Checked = preferences.Reconnect;
+        ExtendedWait.Checked = preferences.ExtendedWait;
         auto.Checked = preferences.AutoConnect;
     }
 }

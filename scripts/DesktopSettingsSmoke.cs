@@ -31,6 +31,10 @@ internal static class DesktopSettingsSmoke
                 "preference round trip");
         }
         Check(values.Count == 4 && get("AutomaticUpdates") == null, "unrelated setting changed");
+        var experience = new Dictionary<string,object>();
+        new DesktopPreferences(false,true,true,false,extendedWait:true).WriteExperience((key,value)=>experience[key]=value);
+        Check(!empty.ExtendedWait && DesktopPreferences.Read(name=>experience.ContainsKey(name)?experience[name]:null).ExtendedWait,
+            "extended wait preference");
         try
         {
             DesktopPreferences.Defaults.Write((name, value) => {

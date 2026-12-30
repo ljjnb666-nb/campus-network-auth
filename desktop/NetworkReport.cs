@@ -4,10 +4,11 @@ internal sealed class NetworkReport
     internal string Dns { get; set; }
     internal string Hotspot { get; set; }
     internal string Monitor { get; set; }
-    internal bool HasRoute, Virtual, Resolved;
+    internal bool HasRoute, Virtual, Resolved, RouteUnknown;
 
     internal string Advice(bool internet)
     {
+        if(RouteUnknown) return "网卡状态待确认，请等系统查询结束后重测。";
         if(!HasRoute) return "未找到默认 IPv4 路由。先检查网线、Wi-Fi 和地址分配。";
         if(!Resolved) return "电脑 DNS 测试未通过。请检查网络接入和 DNS 配置后重测。";
         if(!internet) return "电脑 DNS 有响应，互联网可达性仍待确认。请核对校园网认证状态。";

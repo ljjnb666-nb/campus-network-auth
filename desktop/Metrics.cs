@@ -38,6 +38,9 @@ internal static partial class Program
         private static extern uint GetBestInterface(uint destination, out uint index);
 
         private long lastIdleSample = -30000, lastHotspotSample = -15000;
+        private readonly NetworkSampler<LinkSample> linkSampler = new NetworkSampler<LinkSample>();
+        private readonly NetworkSampler<string> hotspotSampler = new NetworkSampler<string>();
+        private long lastTrafficSuccess = -1, lastHotspotSuccess = -1;
         private readonly ThroughputGraph graph = new ThroughputGraph();
         private readonly Label totals = CreateMetricLabel("流量");
         private readonly Stopwatch onlineClock = new Stopwatch();
@@ -99,6 +102,7 @@ internal static partial class Program
         private Action refreshTraffic;
         private void RecordTraffic(LinkSample current)
         {
+            lastTrafficSuccess=evidenceClock.ElapsedMilliseconds;
             trafficSource="默认接口 "+current.Index+" · "+DateTime.Now.ToString("MM-dd HH:mm:ss");
             if (!counters.Record(DateTime.Today, current.Route, current.Received, current.Sent)) return;
             if (refreshTraffic!=null) refreshTraffic();
@@ -290,6 +294,14 @@ internal static partial class Program
             EndCounting();
             if (counters.DownToday!=0 || counters.UpToday!=0 || counters.DownSession!=280 || counters.UpSession!=94) return false;
             counters.ResetBaseline();
+            lastTrafficSuccess=lastHotspotSuccess=0;
+            lastHotspotCheck=DateTime.Now;
+            previousLinkSample=new LinkSample();
+            downloadRate.Text="fixture";
+            ExpireSamples(30001);
+            if (lastTrafficSuccess!=-1 || lastHotspotSuccess!=-1 || lastHotspotCheck.HasValue ||
+                previousLinkSample!=null || downloadRate.Text!="下行\r\n—" || hotspotValue.Text!="待检查") return false;
+            Console.WriteLine("SAMPLE_EXPIRY_PASS");
             Console.WriteLine("NETWORK_METRICS_PASS");
             return ok;
         }
@@ -303,12 +315,55 @@ internal static partial class Program
             downloadRate.Text = "下行\r\n—";
             uploadRate.Text = "上行\r\n—";
             gatewayLatency.Text = (preferences.PublicPing ? "公网延迟" : "网关延迟")+"\r\n—";
-            sessionTime.Text="—"; hotspotValue.Text="待检查";
+            RefreshSessionMetrics();
+        }
+
+        private void RefreshSessionMetrics()
+        {
+            TimeSpan elapsed = onlineClock.Elapsed;
+            string time = counters.InSession ? ((int)elapsed.TotalHours).ToString("00")+elapsed.ToString(@"\:mm\:ss") : "—";
+            sessionTime.Text=time;
+            hotspotValue.Text=lastHotspotCheck.HasValue ? hotspotSummary.Replace("热点","").Trim() : "待检查";
             daily.Text="今日设备估算 ↓  "+Bytes(counters.DownToday)+"    上传 "+Bytes(counters.UpToday);
-            totals.Text = "在线 —    ·    今日设备估算 ↓ " + Bytes(counters.DownToday)+"   上传 "+Bytes(counters.UpToday)+"    ·    热点待检查";
+            totals.Text = "在线 " + time + "    ·    今日设备估算 ↓ " + Bytes(counters.DownToday) + "   上传 " + Bytes(counters.UpToday) + "    ·    " + hotspotSummary;
         }
 
         private long lastTrafficPoll;
+        private void InvalidateSamples()
+        {
+            lastDiagnostic = null;
+            lastHotspotSample = -15000;
+            ClearTrafficSample("网络环境已变化，等待网卡采样。");
+            ClearHotspotSample("热点待检查");
+            if (refreshTraffic!=null) refreshTraffic();
+        }
+        private void ClearTrafficSample(string reason)
+        {
+            if (lastTrafficSuccess >= 0 || previousLinkSample != null) ResetLinkMetrics();
+            lastTrafficSuccess = -1;
+            counters.ResetBaseline();
+            trafficSource = reason;
+        }
+
+        private void ClearHotspotSample(string reason)
+        {
+            lastHotspotSuccess = -1;
+            lastHotspotCheck = null;
+            hotspotSummary = reason;
+            hotspotReading.Text = reason;
+            RefreshSessionMetrics();
+            UpdateHotspotHealth();
+            RefreshTray();
+        }
+
+        private void ExpireSamples(long now)
+        {
+            if (lastTrafficSuccess >= 0 && now-lastTrafficSuccess >= (ForegroundMetrics ? 8000 : 30000))
+                ClearTrafficSample("网卡采样已过期，正在等待新数据。");
+            if (lastHotspotSuccess >= 0 && now-lastHotspotSuccess >= 30000)
+                ClearHotspotSample("热点状态已过期，请刷新。");
+        }
+
         private async Task ReadBackgroundTraffic()
         {
             lastTrafficPoll=evidenceClock.ElapsedMilliseconds;
@@ -316,9 +371,10 @@ internal static partial class Program
             samplingLink=true;
             try
             {
-                var current=await Task.Run(()=>ReadDefaultLink(null,false,false));
-                if (resourcesDisposed || operations.Suspended || generation!=metricsGeneration) return;
-                if (current==null) { counters.ResetBaseline(); return; }
+                int epoch=networkEvidence.Epoch;
+                var current=await linkSampler.ReadAsync(()=>ReadDefaultLink(null,false,false),epoch);
+                if (resourcesDisposed || operations.Suspended || generation!=metricsGeneration || epoch!=networkEvidence.Epoch) return;
+                if (current==null) { ClearTrafficSample(linkSampler.TimedOut ? "网卡采样超时" : "暂无有效网卡采样"); return; }
                 RecordTraffic(current);
             }
             finally { samplingLink=false; }
@@ -326,17 +382,24 @@ internal static partial class Program
         private bool readingHotspot;
         private async void RefreshHotspotAsync()
         {
-            if (readingHotspot || isSelfTest) return;
+            if (readingHotspot || isSelfTest || resourcesDisposed || operations.Suspended) return;
             readingHotspot = true;
             lastHotspotSample = evidenceClock.ElapsedMilliseconds;
             int epoch = networkEvidence.Epoch;
             try {
-                string summary = await Task.Run((Func<string>)ReadHotspot);
-                if (resourcesDisposed || hotspotReading.IsDisposed ||
+                string summary = await hotspotSampler.ReadAsync(ReadHotspot,epoch);
+                if (resourcesDisposed || operations.Suspended || hotspotReading.IsDisposed ||
                     epoch != networkEvidence.Epoch) return;
+                if (summary == null || summary == "热点状态未知")
+                {
+                    ClearHotspotSample(hotspotSampler.TimedOut ? "热点查询超时，等待系统响应。" : "热点状态未知");
+                    return;
+                }
+                lastHotspotSuccess = evidenceClock.ElapsedMilliseconds;
                 hotspotSummary = summary;
                 lastHotspotCheck = DateTime.Now;
                 hotspotReading.Text = summary+" · "+lastHotspotCheck.Value.ToString("HH:mm:ss");
+                RefreshSessionMetrics();
                 RefreshTray();
                 UpdateHotspotHealth();
             }
@@ -344,18 +407,21 @@ internal static partial class Program
         }
         private async Task RefreshLinkMetricsAsync()
         {
-            if (samplingLink || resourcesDisposed || !ForegroundMetrics) return;
+            if (resourcesDisposed || !ForegroundMetrics) return;
+            RefreshSessionMetrics();
+            if (evidenceClock.ElapsedMilliseconds - lastHotspotSample >= 15000) RefreshHotspotAsync();
+            if (samplingLink || (linkSampler.TimedOut && linkSampler.Busy)) return;
             samplingLink = true;
             int generation = metricsGeneration;
             var previous = previousLinkSample;
             bool probe = previous == null || evidenceClock.ElapsedMilliseconds - lastGatewayProbe >= 5000;
             bool remote = preferences.PublicPing && state.Network == ConnectionStates.NetworkState.InternetAvailable;
-            if (evidenceClock.ElapsedMilliseconds - lastHotspotSample >= 15000) RefreshHotspotAsync();
             try
             {
-                LinkSample current = await Task.Run(() => ReadDefaultLink(previous, probe, remote));
-                if (resourcesDisposed || generation != metricsGeneration || operations.Suspended) return;
-                if (current == null) { ResetLinkMetrics(); counters.ResetBaseline(); return; }
+                int epoch=networkEvidence.Epoch;
+                LinkSample current = await linkSampler.ReadAsync(() => ReadDefaultLink(previous, probe, remote),epoch);
+                if (resourcesDisposed || generation != metricsGeneration || operations.Suspended || epoch!=networkEvidence.Epoch) return;
+                if (current == null) { ClearTrafficSample(linkSampler.TimedOut ? "网卡采样超时" : "暂无有效网卡采样"); return; }
                 if (previous != null && previous.Route != current.Route && !current.ProbedGateway)
                 {
                     gatewayLatency.Text=(preferences.PublicPing ? "公网延迟" : "网关延迟")+"\r\n—";
@@ -371,11 +437,6 @@ internal static partial class Program
                 else if (preferences.Chart && sameRoute && seconds>=2)
                     graph.Gap((int)Math.Min(60, Math.Round(seconds)));
                 else graph.ResetGraph();
-                TimeSpan elapsed = onlineClock.Elapsed;
-                string time = counters.InSession ? ((int)elapsed.TotalHours).ToString("00")+elapsed.ToString(@"\:mm\:ss") : "—";
-                sessionTime.Text=time; hotspotValue.Text=hotspotSummary.Replace("热点","").Trim();
-                daily.Text="今日设备估算 ↓  "+Bytes(counters.DownToday)+"    上传 "+Bytes(counters.UpToday);
-                totals.Text = "在线 " + time + "    ·    今日设备估算 ↓ " + Bytes(counters.DownToday) + "   上传 " + Bytes(counters.UpToday) + "    ·    " + hotspotSummary;
                 if (current.ProbedGateway)
                 {
                     lastGatewayProbe = evidenceClock.ElapsedMilliseconds;

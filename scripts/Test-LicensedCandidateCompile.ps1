@@ -96,7 +96,7 @@ internal static class CandidateTrust {
     & $layoutProbe
     if ($LASTEXITCODE) { throw 'Desktop layout regression' }
     $policyProbe=Join-Path $temp 'desktop-policy.exe'
-    $policyFiles=@('ConnectionStates.cs','desktop/ConnectionRecovery.cs','desktop/NetworkEvidence.cs',
+    $policyFiles=@('ConnectionStates.cs','desktop/ConnectionRecovery.cs','desktop/NetworkEvidence.cs','desktop/NetworkSampler.cs',
         'desktop/NetworkChangeMonitor.cs',
         'desktop/NetworkReport.cs',
         'desktop/IdleEnvironmentMonitor.cs','desktop/LicenseReview.cs','licensing/AuthorizationState.cs','licensing/LicenseRenewalSchedule.cs',

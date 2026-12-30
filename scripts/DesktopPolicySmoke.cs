@@ -204,8 +204,37 @@ internal static class DesktopPolicySmoke
         Console.WriteLine("PASS concurrent network notifications, failed dispatch and shutdown");
     }
 
+    private static async Task Sampling()
+    {
+        var slot=new NetworkSampler<string>();
+        var other=new NetworkSampler<string>();
+        int calls=0;
+        using(var gate=new System.Threading.ManualResetEventSlim())
+        {
+            try
+            {
+                var first=slot.ReadAsync(()=>{
+                    System.Threading.Interlocked.Increment(ref calls);
+                    gate.Wait(5000);
+                    throw new InvalidOperationException("late fault");
+                },1,100);
+                Check(Object.ReferenceEquals(first,slot.ReadAsync(()=>"duplicate",1)), "query not shared");
+                Check(await slot.ReadAsync(()=>"new network",2)==null,"generation overlap");
+                Check(await first==null && slot.TimedOut && slot.Busy && slot.Timeouts==1,"sampling timeout");
+                Check(await other.ReadAsync(()=>"hotspot",1)=="hotspot","unrelated sample stalled");
+                Check(await slot.ReadAsync(()=>"overlap",2)==null && slot.Timeouts==1,"read duplicated after timeout");
+            }
+            finally { gate.Set(); }
+            for(int i=0;i<200 && slot.Busy;i++) await Task.Delay(10);
+            Check(calls==1 && await slot.ReadAsync(()=>"fresh",2)=="fresh" && !slot.TimedOut,"late fault recovery");
+        }
+        Check(await slot.ReadAsync(()=>{throw new Exception();},2)==null && !slot.Busy,"sample fault");
+        Console.WriteLine("NETWORK_SAMPLER_PASS");
+    }
+
     private static void Main()
     {
+        Sampling().GetAwaiter().GetResult();
         CoreTransitions();
         RetryOwnership();
         Recovery();
@@ -221,6 +250,9 @@ internal static class DesktopPolicySmoke
         Check(stable.Attempts==0,"stable recovery allowance");
         Evidence();
         var report=new NetworkReport();
+        report.RouteUnknown=true;
+        Check(report.Advice(false).Contains("待确认"),"timeout is not missing route");
+        report.RouteUnknown=false;
         Check(report.Advice(false).Contains("路由"),"route missing");
         report.HasRoute=true;
         Check(report.Advice(true).Contains("DNS"),"dns failure");
