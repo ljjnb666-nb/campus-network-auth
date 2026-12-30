@@ -1,0 +1,62 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+
+internal static partial class Program
+{
+    internal sealed partial class MainWindow
+    {
+        private readonly Timer revealTimer=new Timer { Interval=10000 };
+        private void MaskPassword()
+        {
+            if(resourcesDisposed || password.IsDisposed) return;
+            revealTimer.Stop();
+            password.UseSystemPasswordChar=true;
+            reveal.Text="显示";
+        }
+
+        private void SaveWindowBounds()
+        {
+            if(isSelfTest || !preferences.RememberWindow || !initialFramePrepared) return;
+            try
+            {
+                var b=WindowState==FormWindowState.Normal ? Bounds : RestoreBounds;
+                if(b.Width>0 && b.Height>0) PreferenceStore.SaveBounds(String.Join("|",b.X,b.Y,b.Width,b.Height));
+            }
+            catch(Exception) { ArchiveCoreEvent("window_bounds_save_failed"); }
+        }
+
+        private void RestoreWindowBounds()
+        {
+            if(isSelfTest || !preferences.RememberWindow) return;
+            try
+            {
+                string saved=PreferenceStore.WindowBounds();
+                if(String.IsNullOrEmpty(saved)) return;
+                var parts=saved.Split('|');
+                int x,y,w,h;
+                if(parts.Length!=4 || !Int32.TryParse(parts[0],out x) || !Int32.TryParse(parts[1],out y) ||
+                    !Int32.TryParse(parts[2],out w) || !Int32.TryParse(parts[3],out h) ||
+                    w<320 || h<240 || w>32768 || h>32768 || Math.Abs((long)x)>100000 || Math.Abs((long)y)>100000) return;
+                var area=Screen.FromRectangle(new Rectangle(x,y,w,h)).WorkingArea;
+                w=Math.Min(area.Width,Math.Max(MinimumSize.Width,w));
+                h=Math.Min(area.Height,Math.Max(MinimumSize.Height,h));
+                Bounds=new Rectangle(Math.Max(area.Left,Math.Min(x,area.Right-w)),
+                    Math.Max(area.Top,Math.Min(y,area.Bottom-h)),w,h);
+            }
+            catch(Exception) { ArchiveCoreEvent("window_bounds_load_failed"); }
+        }
+
+        private static void ApplyWindowTheme(Control control)
+        {
+            if(!DesktopTheme.Dark) return;
+            if(control is ThroughputGraph) control.BackColor=DesktopTheme.CardBgColor;
+            if(control.BackColor.A!=0 && control.BackColor.GetBrightness()>0.65f)
+                control.BackColor=control.BackColor.B-control.BackColor.R>14 ? DesktopTheme.AccentSurface : DesktopTheme.CardBgColor;
+            if(control.ForeColor.GetBrightness()<0.57f) control.ForeColor=DesktopTheme.Ink;
+            var link=control as LinkLabel;
+            if(link!=null) link.LinkColor=Color.LightSkyBlue;
+            foreach(Control child in control.Controls) ApplyWindowTheme(child);
+        }
+    }
+}

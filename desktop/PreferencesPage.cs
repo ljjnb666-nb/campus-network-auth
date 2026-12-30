@@ -10,7 +10,7 @@ internal sealed class PreferencesPage
     internal readonly Button Apply, Cancel;
     internal readonly CheckBox Login, Updates;
     private readonly CheckBox QuietStart, CloseToTray, TrayHint, NotifyConnected, NotifyOffline, NotifyFailed, NotifyRestored;
-    private readonly CheckBox binaryUnits, latency, chart, retry, auto;
+    private readonly CheckBox rememberWindow, followTheme, binaryUnits, latency, chart, retry, auto;
 
     internal PreferencesPage(DesktopPreferences preferences, bool startup,
         bool? updateSelection, bool updatesConfigured, string summary)
@@ -22,6 +22,8 @@ internal sealed class PreferencesPage
         retry = PageControls.Option(connection, "断线重试", "网络探测失败后最多重试两次。", preferences.Reconnect);
         var display = new PageGroup(Body, "网络显示");
         chart = PageControls.Option(display, "实时网速", "在主页显示最近 60 秒的上传和下载曲线。", preferences.Chart);
+        rememberWindow=PageControls.Option(display,"记住窗口位置","在可用显示器上恢复上次窗口大小和位置。",preferences.RememberWindow);
+        followTheme=PageControls.Option(display,"跟随系统深色模式","下次启动时根据 Windows 应用模式设置主窗口配色。",preferences.FollowTheme);
         binaryUnits = PageControls.Option(display,"二进制流量单位","开启使用 KiB、MiB，关闭使用 KB、MB。",preferences.BinaryUnits);
         latency = PageControls.Option(display, "公网延迟", "联网时每 5 秒探测 223.5.5.5，关闭后显示网关延迟。", preferences.PublicPing);
         if (updateSelection.HasValue)
@@ -52,12 +54,26 @@ internal sealed class PreferencesPage
         Window.Controls.Add(footer);
     }
 
+    internal bool Changed(DesktopPreferences saved, bool login, bool? updates)
+    {
+        var draft=Selection();
+        return login!=Login.Checked || (Updates!=null && updates!=Updates.Checked) ||
+            saved.AutoConnect!=draft.AutoConnect || saved.Reconnect!=draft.Reconnect ||
+            saved.Chart!=draft.Chart || saved.PublicPing!=draft.PublicPing ||
+            saved.QuietStart!=draft.QuietStart || saved.CloseToTray!=draft.CloseToTray ||
+            saved.NotifyConnected!=draft.NotifyConnected || saved.NotifyOffline!=draft.NotifyOffline ||
+            saved.NotifyFailed!=draft.NotifyFailed || saved.NotifyRestored!=draft.NotifyRestored ||
+            saved.TrayHint!=draft.TrayHint || saved.BinaryUnits!=draft.BinaryUnits ||
+            saved.RememberWindow!=draft.RememberWindow || saved.FollowTheme!=draft.FollowTheme;
+    }
+
     internal DesktopPreferences Selection()
     {
         return new DesktopPreferences(latency.Checked, chart.Checked, retry.Checked, auto.Checked,
             quietStart:QuietStart.Checked, closeToTray:CloseToTray.Checked, trayHint:TrayHint.Checked,
             notifyConnected:NotifyConnected.Checked, notifyOffline:NotifyOffline.Checked,
-            notifyFailed:NotifyFailed.Checked, notifyRestored:NotifyRestored.Checked, binaryUnits:binaryUnits.Checked);
+            notifyFailed:NotifyFailed.Checked, notifyRestored:NotifyRestored.Checked, binaryUnits:binaryUnits.Checked,
+            rememberWindow:rememberWindow.Checked, followTheme:followTheme.Checked);
     }
 
     internal void Reload(DesktopPreferences preferences)
@@ -69,6 +85,8 @@ internal sealed class PreferencesPage
         NotifyOffline.Checked = preferences.NotifyOffline;
         NotifyFailed.Checked = preferences.NotifyFailed;
         NotifyRestored.Checked = preferences.NotifyRestored;
+        rememberWindow.Checked = preferences.RememberWindow;
+        followTheme.Checked = preferences.FollowTheme;
         binaryUnits.Checked = preferences.BinaryUnits;
         latency.Checked = preferences.PublicPing;
         chart.Checked = preferences.Chart;

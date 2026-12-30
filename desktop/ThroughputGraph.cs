@@ -76,7 +76,8 @@ internal sealed class ThroughputGraph : Control
             if (Height > 72)
             {
                 for(int row=1;row<=3;row++) e.Graphics.DrawLine(grid,0,Height*row/4,Width,Height*row/4);
-                e.Graphics.FillRectangle(Brushes.White,Width/2-85,Height/2-17,170,34);
+                using(var background=new SolidBrush(BackColor))
+                    e.Graphics.FillRectangle(background,Width/2-85,Height/2-17,170,34);
                 TextRenderer.DrawText(e.Graphics,"等待网速采样…",Font,ClientRectangle,DesktopTheme.ToneInfo,
                     TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
             }

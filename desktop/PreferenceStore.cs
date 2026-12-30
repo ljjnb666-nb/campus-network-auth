@@ -42,6 +42,23 @@ internal static class PreferenceStore
         return true;
     }
 
+    internal static bool SystemDark()
+    {
+        try
+        {
+            using(var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                return key!=null && Object.Equals(key.GetValue("AppsUseLightTheme"),0);
+        }
+        catch(Exception) { return false; }
+    }
+
+    internal static string WindowBounds() { return ReadValue("WindowBounds") as string; }
+    internal static void SaveBounds(string bounds)
+    {
+        using(var key=Registry.CurrentUser.CreateSubKey(Path))
+            key.SetValue("WindowBounds",bounds,RegistryValueKind.String);
+    }
+
     internal static string LoadDaily() { return ReadValue("Daily") as string; }
 
     internal static void SaveDaily(TrafficCounters counters)

@@ -153,6 +153,7 @@ internal static partial class Program
             isSelfTest = selfTest;
             this.skipStartupAutoConnect = skipStartupAutoConnect;
             ReadPreferences();
+            if(!isSelfTest) DesktopTheme.Dark=preferences.FollowTheme && PreferenceStore.SystemDark() && !SystemInformation.HighContrast;
 #if CHEZHI_LICENSED
             licenseManagement = new LicenseManagement(!selfTest);
             // Keep the recovery shell visible during saved-card verification.
@@ -538,7 +539,7 @@ internal static partial class Program
             trayMenu.Items.Add("打开主窗口", null, delegate { ShowFromTray(); });
             trayStop = trayMenu.Items.Add("停止认证", null, delegate { ShowFromTray(); StopClicked(stop, EventArgs.Empty); });
             trayConnect=trayMenu.Items.Add("立即连接",null,delegate {
-                ShowFromTray(); Navigate(Workspace.Home); mainAction.PerformClick();
+                ShowFromTray(); if(Navigate(Workspace.Home)) mainAction.PerformClick();
             });
             var retryNow=trayMenu.Items.Add("立即重试",null,delegate { if(retryTimer.Enabled) RetryTimerTick(retryTimer,EventArgs.Empty); });
             trayMenu.Opening+=delegate { retryNow.Visible=retryTimer.Enabled; };
@@ -663,6 +664,8 @@ internal static partial class Program
             reveal.Click += delegate {
                 password.UseSystemPasswordChar = !password.UseSystemPasswordChar;
                 reveal.Text = password.UseSystemPasswordChar ? "显示" : "隐藏";
+                revealTimer.Stop();
+                if(!password.UseSystemPasswordChar) revealTimer.Start();
             };
             prepare.Click += async delegate { await RunServiceAction(true); };
             restore.Click += async delegate { await RunServiceAction(false); };
@@ -678,6 +681,9 @@ internal static partial class Program
             exit.LinkClicked += delegate { exitRequested = true; Close(); };
             BindWindowEvents();
             BuildWorkspace(dashboard);
+            ApplyWindowTheme(this);
+            revealTimer.Tick+=delegate { MaskPassword(); };
+            Deactivate+=delegate { MaskPassword(); };
             FormClosing += OnClosing;
             RefreshOperationPermissions();
         }

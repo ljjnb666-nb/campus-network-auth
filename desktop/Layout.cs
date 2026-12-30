@@ -393,8 +393,9 @@ internal static partial class Program
             PlaceHome();
         }
 
-        private void Navigate(Workspace page)
+        private bool Navigate(Workspace page)
         {
+            if(!MayLeavePreferences()) return false;
             workspace=page;
             if(page==Workspace.Hotspot) { UpdateHotspotHealth(); RefreshHotspotAsync(); }
             password.UseSystemPasswordChar=true; reveal.Text="显示";
@@ -422,6 +423,7 @@ internal static partial class Program
             RefreshHomeMessage(); SyncMainAction();
             scrollRoot.AutoScrollPosition=Point.Empty; home.AutoScrollPosition=Point.Empty;
             RefreshAdaptiveLayout(); PlaceHome();
+            return true;
         }
 
         private void DisposeDetailContent(Control[] previous)
@@ -479,6 +481,7 @@ internal static partial class Program
                 Rectangle area=detail.DisplayRectangle;
                 heading.SetBounds(area.X,area.Y,area.Width,heading.Height);
                 page.SetBounds(area.X,heading.Bottom,area.Width,Math.Max(0,area.Height-heading.Height));
+                ApplyWindowTheme(detail);
                 page.Show();
                 DisposeDetailContent(previous);
             }
@@ -527,6 +530,7 @@ internal static partial class Program
 #endif
         private void ShowLicenseCenter()
         {
+            if(!MayLeavePreferences()) return;
             FlowLayoutPanel body;
             var dialog=PageControls.DetailPanel("软件授权",out body);
 #if CHEZHI_LICENSED
@@ -577,6 +581,7 @@ internal static partial class Program
             base.OnLoad(e);
             if (initialFramePrepared) return;
             FitInitialWindow();
+            RestoreWindowBounds();
             ArrangeRestoredPage();
             initialFramePrepared = true;
         }
@@ -662,7 +667,7 @@ internal static partial class Program
             {
                 int size=m.WParam.ToInt32();
                 bool restore=iconic && (size==SIZE_RESTORED || size==SIZE_MAXIMIZED);
-                if(size==SIZE_MINIMIZED) iconic=true;
+                if(size==SIZE_MINIMIZED) { iconic=true; MaskPassword(); }
                 else if(size==SIZE_RESTORED || size==SIZE_MAXIMIZED)
                 {
                     iconic=false;

@@ -58,6 +58,11 @@ internal static class DesktopSettingsSmoke
         var tray=DesktopPreferences.Read(get);
         Check(tray.QuietStart && !tray.CloseToTray && tray.NotifyConnected && !tray.NotifyOffline &&
             !tray.NotifyFailed && !tray.NotifyRestored && !tray.TrayHint, "tray persistence");
+        Check(empty.RememberWindow && !empty.FollowTheme && !empty.BinaryUnits, "appearance defaults");
+        new DesktopPreferences(false,true,true,false, binaryUnits:true, rememberWindow:false, followTheme:true)
+            .WriteExperience((key,value) => values[key]=value);
+        var display=DesktopPreferences.Read(get);
+        Check(display.BinaryUnits && !display.RememberWindow && display.FollowTheme,"appearance persistence");
         const string exe = @"C:\test path\app.exe";
         Check(PreferenceStore.OwnsLogin("\"" + exe.ToUpperInvariant() + "\"", exe)
             && !PreferenceStore.OwnsLogin("\"" + exe + "\" --other", exe)

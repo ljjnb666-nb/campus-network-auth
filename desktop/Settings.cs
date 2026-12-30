@@ -120,10 +120,17 @@ internal static partial class Program
             Console.WriteLine("SETTINGS_SAVE_VISIBLE_PASS cases="+cases);
         }
 
+        private Func<bool> leavePreferences;
+        private bool MayLeavePreferences()
+        {
+            return leavePreferences==null || leavePreferences();
+        }
+
         internal void ShowPreferences() { ShowPreferencesPage(isSelfTest); }
 
         private void ShowPreferencesPage(bool checkLayout)
         {
+            if(!MayLeavePreferences()) return;
             bool startup=false;
             try { if (!isSelfTest) startup=PreferenceStore.LoginEnabled(Application.ExecutablePath); } catch (Exception) { }
             bool? updateSelection = null;
@@ -149,9 +156,8 @@ internal static partial class Program
                     PageControls.PageButton("账号设置",delegate { Navigate(Workspace.Account); }));
             }
             if (checkLayout) { using(view.Window) CheckSettingsLayout(view.Window,view.Body,view.Apply); return; }
-            view.Cancel.Click+=delegate { Navigate(Workspace.Home); };
-            view.Apply.Click+=delegate {
-                if(resourcesDisposed || isSelfTest) return;
+            Func<bool> saveDraft=delegate {
+                if(resourcesDisposed || isSelfTest) return false;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                 if (view.Updates.Checked!=initialUpdates &&
                     settingsUpdateGeneration!=updateChecks.ConsentRevision)
@@ -161,7 +167,7 @@ internal static partial class Program
                     settingsUpdateGeneration=updateChecks.ConsentRevision;
                     DialogUI.Show(this,"更新检查设置已在其他入口更改。已显示最新值，请核对后再保存。",
                         "设置",MessageBoxButtons.OK,MessageBoxIcon.Information);
-                    return;
+                    return false;
                 }
 #endif
                 try
@@ -174,7 +180,7 @@ internal static partial class Program
                             startup = view.Login.Checked = PreferenceStore.LoginEnabled(Application.ExecutablePath);
                             DialogUI.Show(this,"同名启动项已由其他命令使用，已保留原设置。请核对后再保存。",
                                 "设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-                            return;
+                            return false;
                         }
                         startup = view.Login.Checked;
                     }
@@ -185,11 +191,9 @@ internal static partial class Program
                         view.Updates.Checked!=PublicUpdatesEnabled;
                     if (updatesChanged && !SetPublicUpdatesEnabled(view.Updates.Checked))
                         throw new IOException("无法保存更新设置。");
-#endif
-                    Navigate(Workspace.Home);
-#if CHEZHI_PUBLIC_FIRST_INSTALL
                     if (updatesChanged && PublicUpdatesEnabled) CheckStartupUpdate();
 #endif
+                    return true;
                 }
                 catch (Exception)
                 {
@@ -208,7 +212,26 @@ internal static partial class Program
                     catch (Exception) { ArchiveCoreEvent("preferences_reload_failed"); }
                     DialogUI.Show(this, reloaded ? "部分设置未能保存，已重新读取当前值，请核对。" :
                         "部分设置未能保存或读取，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    return false;
                 }
+            };
+            view.Cancel.Click+=delegate { leavePreferences=null; Navigate(Workspace.Home); };
+            view.Apply.Click+=delegate {
+                if(saveDraft()) { leavePreferences=null; Navigate(Workspace.Home); Feedback("设置已保存。"); }
+            };
+            leavePreferences=delegate {
+                bool? currentUpdates=updateSelection;
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                currentUpdates=initialUpdates;
+#endif
+                if(!isSelfTest && view.Changed(preferences,startup,currentUpdates))
+                {
+                    var answer=MessageBox.Show(this,"设置尚未保存。选择“是”保存并离开，“否”放弃修改，或取消并继续编辑。",
+                        "未保存的设置",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button3);
+                    if(answer==DialogResult.Cancel || (answer==DialogResult.Yes && !saveDraft())) return false;
+                }
+                leavePreferences=null;
+                return true;
             };
             ShowDetail(view.Window,5);
         }
@@ -278,6 +301,7 @@ internal static partial class Program
         }
         private void ShowNetworkPanel()
         {
+            if(!MayLeavePreferences()) return;
             FlowLayoutPanel body;
             var dialog=PageControls.DetailPanel("网络诊断与流量",out body);
             var test=PageControls.PanelButton("重新检测");
@@ -366,6 +390,7 @@ internal static partial class Program
 
         private void ShowAboutPage()
         {
+            if(!MayLeavePreferences()) return;
             FlowLayoutPanel body;
             var page=PageControls.DetailPanel("关于澈知",out body);
             var intro=new PageGroup(body,"澈知科技",true);

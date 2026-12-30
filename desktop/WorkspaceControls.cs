@@ -59,7 +59,7 @@ internal sealed class SpeedReading : Control
         TextRenderer.DrawText(g,caption,face,new Rectangle(x,0,label,Height),ForeColor,flags);
         x+=label;
         TextRenderer.DrawText(g,Text,face,new Rectangle(x,0,Math.Max(1,Width-x),Height),
-            Color.FromArgb(23,30,54),flags);
+            DesktopTheme.Ink,flags);
     }
 }
 internal sealed class NavigationButton : Button
@@ -86,9 +86,9 @@ internal sealed class NavigationButton : Button
         int pad=Math.Max(2,Height/3);
         if(Selected || ClientRectangle.Contains(PointToClient(Cursor.Position)) || Focused)
             using(var path=ControlDrawing.CreateRoundedPath(new Rectangle(0,0,Width-1,Height-1),Height/4))
-            using(var brush=new SolidBrush(Selected ? Color.FromArgb(60,133,255) : Color.FromArgb(241,246,255)))
+            using(var brush=new SolidBrush(Selected ? Color.FromArgb(60,133,255) : DesktopTheme.Dark ? Color.FromArgb(57,73,104) : Color.FromArgb(241,246,255)))
                 g.FillPath(brush,path);
-        var color=Selected ? Color.White : Color.FromArgb(43,57,87);
+        var color=Selected ? Color.White : DesktopTheme.Dark ? DesktopTheme.Ink : Color.FromArgb(43,57,87);
         const TextFormatFlags style=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix;
         TextRenderer.DrawText(g,Glyph,symbol,new Rectangle(0,0,Compact ? Width : pad*3,Height),color,style|TextFormatFlags.HorizontalCenter);
         if(!Compact) TextRenderer.DrawText(g,Text,Font,new Rectangle(pad*3,0,Width-pad*3,Height),color,style);

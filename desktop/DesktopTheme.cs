@@ -4,8 +4,11 @@ internal enum ButtonKind { Primary, Normal, Inline, Danger, DangerFilled }
 
 internal static class DesktopTheme
 {
-    internal static readonly Color FormBgColor = Color.FromArgb(247, 248, 255);
-    internal static readonly Color CardBgColor = Color.White;
+    internal static bool Dark;
+    internal static Color Ink { get { return Dark ? Color.FromArgb(227,234,248) : Color.FromArgb(23,30,54); } }
+    internal static Color AccentSurface { get { return Dark ? Color.FromArgb(39,54,82) : Color.FromArgb(237,244,255); } }
+    internal static Color FormBgColor { get { return Dark ? Color.FromArgb(21,26,37) : Color.FromArgb(247,248,255); } }
+    internal static Color CardBgColor { get { return Dark ? Color.FromArgb(32,39,54) : Color.White; } }
     internal static readonly Color ToneInfo = Color.FromArgb(100, 116, 139);
     internal static readonly Color ToneBusy = Color.FromArgb(30, 96, 213);
     internal static readonly Color ToneOk = Color.FromArgb(22, 163, 74);
@@ -74,11 +77,18 @@ internal static class DesktopTheme
             }
         }
 
+        if(Dark && back.GetBrightness()>0.72f)
+        {
+            back=isHovered ? Color.FromArgb(64,79,102) : Color.FromArgb(46,58,78);
+            border=Color.FromArgb(99,117,143);
+            text=!enabled ? Color.Silver : kind==ButtonKind.Danger ? Color.LightSalmon : Ink;
+        }
         return new ButtonColors(back, border, text, drawBorder);
     }
 
     internal static Color StatusBackground(Color currentTone)
     {
+        if(Dark) return AccentSurface;
         if (currentTone == ToneOk) return Color.FromArgb(240, 253, 244);
         if (currentTone == ToneBusy) return Color.FromArgb(239, 246, 255);
         if (currentTone == ToneWarn) return Color.FromArgb(255, 251, 235);

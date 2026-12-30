@@ -170,6 +170,10 @@ internal static partial class Program
             bool systemExit = e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.TaskManagerClosing;
             bool userClose = e.CloseReason == CloseReason.UserClosing;
             if (userClose && !preferences.CloseToTray && !isSelfTest) exitRequested=true;
+            if(userClose && exitRequested && !MayLeavePreferences())
+            {
+                e.Cancel=true; exitRequested=false; RefreshOperationPermissions(); return;
+            }
             var target = running;
             bool inspectCore = !systemExit && (!userClose || exitRequested) && !serviceBusy;
             var action = WindowLifetime.Decide(systemExit, userClose, exitRequested, serviceBusy,
@@ -240,7 +244,9 @@ internal static partial class Program
             {
                 if (disposing && !resourcesDisposed)
                 {
+                    SaveWindowBounds();
                     resourcesDisposed = true;
+                    revealTimer.Dispose();
 #if CHEZHI_LICENSED
                     licenseGate.Dispose();
 #endif

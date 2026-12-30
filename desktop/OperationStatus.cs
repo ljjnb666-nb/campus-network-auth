@@ -40,7 +40,7 @@ internal static partial class Program
             connectionTitle.Text=state.Auth==ConnectionStates.AuthState.Authenticated ?
                 (state.Network==ConnectionStates.NetworkState.InternetAvailable ? "已认证 · 互联网可用" : "已认证 · 网络待确认") : state.PillText;
             RefreshHomeMessage();
-            connectionTitle.ForeColor=pillColor==DesktopTheme.ToneFail || pillColor==DesktopTheme.ToneWarn ? pillColor : Color.FromArgb(23,30,54);
+            connectionTitle.ForeColor=pillColor==DesktopTheme.ToneFail || pillColor==DesktopTheme.ToneWarn ? pillColor : DesktopTheme.Ink;
         }
 
         // 连接状态迁移唯一入口：经迁移表校验，非法迁移拒绝并记录（供诊断/测试）
