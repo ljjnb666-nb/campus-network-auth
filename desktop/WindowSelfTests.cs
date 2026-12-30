@@ -1270,7 +1270,10 @@ internal static partial class Program
                 journal.Begin("prepare", "Running");
                 // Inject the same ownership transfer state as a timed-out helper.
                 if (!operations.TryBeginService(false)) return false;
+                if (!operations.BeginMutation(operations.Generation)) return false;
                 services.Track(stub,journal);
+                operations.FinishService(services.Pending);
+                if (!operations.CanReviewPending || operations.Quiescent) return false;
                 RefreshOperationPermissions();
                 readServiceState = delegate { return "StopPending"; };
                 if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000) || !operations.ServiceBusy) return false;

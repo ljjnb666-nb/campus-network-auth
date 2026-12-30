@@ -194,15 +194,16 @@ internal sealed partial class DesktopLicenseGate : IDisposable, ISavedCardRecove
 
     internal async Task<bool> VerifyServiceAuthorizationAsync()
     {
-        if(closed||!Allowed||revalidationDigest==null)return false;
+        if(closed||busy||!Allowed||revalidationDigest==null)return false;
         byte[] digest=(byte[])revalidationDigest.Clone();
         int epoch=generation;
+        busy=true;
         try
         {
             bool verified=await Task.Run(()=>HasSavedServiceAuthorization(digest));
             return verified&&!closed&&epoch==generation&&Allowed;
         }
-        finally{Array.Clear(digest,0,digest.Length);}
+        finally{busy=false;Array.Clear(digest,0,digest.Length);}
     }
     internal static void CheckStartupSdk()
     {

@@ -36,8 +36,15 @@ internal static class DesktopEnduranceSmoke
         nested.FinishService(true);
         nested.EndCheck();
         Check(nested.CanReviewPending && !nested.TryBeginService(false) && !nested.Quiescent, "review only");
+        Check(nested.TryBeginReview() && !nested.TryBeginReview() && !nested.TryBeginService(false),
+            "review must exclude another review and service launch");
         nested.FinishService(false);
         Check(!nested.CanReviewPending && nested.Quiescent, "review settled");
+        int startup = nested.Generation;
+        Check(!nested.TryBeginStartupReconciliation(startup-1) && nested.TryBeginStartupReconciliation(startup) &&
+            !nested.Quiescent && !nested.TryBeginReview(), "startup write must own service");
+        nested.FinishService(false);
+        Check(nested.Generation == startup && nested.Quiescent, "startup reservation consumed user intent");
         var flow = new OperationCoordinator();
         var state = new ConnectionState();
         var retry = new ConnectionRecovery();

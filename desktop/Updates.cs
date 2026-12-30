@@ -199,7 +199,7 @@ internal static partial class Program
             if (resourcesDisposed || IsDisposed || Disposing || !Object.ReferenceEquals(owner, running) ||
                 !operations.CanPrepareUpdate(generation, services.UpdateBlocked, retryTimer.Enabled)) return false;
 #if CHEZHI_LICENSED
-            if (licenseManagementPending) return false;
+            if (licenseManagementPending || licenseGate.Busy) return false;
 #endif
             if (IsIdleForUpdate()) return owner == null || Object.ReferenceEquals(owner, completedProcess);
             return owner != null && activeTask != null && !operations.Cancelled && !recovery.Terminal &&

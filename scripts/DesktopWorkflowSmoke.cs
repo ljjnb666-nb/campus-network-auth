@@ -18,12 +18,16 @@ internal static class DesktopWorkflowSmoke
         internal string Trace = "";
         private void Record(string step) { Trace += (Trace.Length == 0 ? "" : " ") + step; }
         internal bool Running, RejectFinal, Changed, Cancel, RejectUpdate;
-        public bool Cancelled(int generation) { return generation != 1 || (Cancel && Trace.EndsWith("reverify")); }
+        internal TaskCompletionSource<bool> Gate, Stop, Settled;
+        internal bool SlowFinal;
+        public bool Cancelled(int generation) { return generation != 1 || (Stop != null && Stop.Task.IsCompleted) || (Cancel && Trace.EndsWith("reverify")); }
         public Task<bool> CheckUpdateAsync(int generation) { Record("update"); return Task.FromResult(!RejectUpdate); }
         public Task<bool> VerifyAsync(bool final, bool interactive)
         {
             Check(!final || !interactive, "interactive final verification");
             Record(final ? "reverify" : interactive ? "interactive" : "silent");
+            if (Gate != null && SlowFinal == final)
+                return ConnectionPreflight.WaitForVerificationAsync(Gate.Task,Stop.Task,()=>Settled.SetResult(true));
             return Task.FromResult(!final || !RejectFinal);
         }
         public bool Allowed { get; set; }
@@ -317,6 +321,104 @@ internal static class DesktopWorkflowSmoke
         Console.WriteLine("SERVICE_RACES_PASS writes=1000 injected_faults=100");
     }
 
+    private static async Task CancelVerification()
+    {
+        for (int n=0;n<4;n++)
+        {
+            var steps = new Steps { Allowed=true, SlowFinal=n%2==1, Gate=new TaskCompletionSource<bool>(),
+                Stop=new TaskCompletionSource<bool>(), Settled=new TaskCompletionSource<bool>() };
+            var task=ConnectionPreflight.RunAsync(steps,1,false);
+            string trace=steps.Trace;
+            Check(!task.IsCompleted && trace.EndsWith(steps.SlowFinal ? "reverify" : "interactive"),"missing verification");
+            steps.Stop.SetResult(true);
+            Check(await Task.WhenAny(task,Task.Delay(500))==task && !await task && !steps.Gate.Task.IsCompleted,
+                "verification held foreground");
+            if (n<2) steps.Gate.SetResult(true); else steps.Gate.SetException(new IOException());
+            Check(await Task.WhenAny(steps.Settled.Task,Task.Delay(1000))==steps.Settled.Task &&
+                steps.Trace==trace,"late verification advanced connection");
+        }
+        Console.WriteLine("AUTH_CANCEL_PASS cases=4");
+    }
+
+    private static async Task LaunchRecovery()
+    {
+        string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"launch-"+Guid.NewGuid().ToString("N")+".json");
+        Func<ServiceJournal> load=()=>ServiceJournal.Load(path);
+        var journal=load();
+        using(var service=new ServiceTransactionController(()=>null,()=>"Running",load))
+        using(var release=new System.Threading.ManualResetEventSlim())
+        {
+            int starts=0;
+            Check(await service.BeginAsync(journal,true,"Running",new BootEvidence(1000,10)) &&
+                service.Pending && !service.CanLeavePending, "missing prelaunch owner");
+            service.ReviewUnlaunchedJournal();
+            Check(service.ReviewRequired && await service.ReviewAsync(load(),"Running") &&
+                !service.Pending && load().Result=="cancelled","prelaunch failure reconciliation");
+            journal=load();
+            journal.Begin("restore","Stopped");
+            try
+            {
+                Check(!await service.LaunchAsync(()=>{
+                    System.Threading.Interlocked.Increment(ref starts);
+                    if (!release.Wait(5000)) throw new TimeoutException();
+                    return Process.Start(new ProcessStartInfo(typeof(DesktopWorkflowSmoke).Assembly.Location,"child")
+                        {UseShellExecute=false,CreateNoWindow=true});
+                },journal,50) && service.Pending && !service.CanLeavePending,"lost delayed launch");
+                try { await service.LaunchAsync(()=>null,journal); throw new Exception("duplicate launch"); }
+                catch(InvalidOperationException) { }
+                Check(await service.ObserveAsync(false)==null && service.Pending,"early release");
+            }
+            finally { release.Set(); }
+            for(int i=0;i<300 && service.Pending;i++)
+            {
+                await Task.Delay(10);
+                await service.ObserveAsync(false);
+            }
+            Check(!service.Pending && starts==1 && load().HasConfirmedOutcome,"late child not adopted");
+            journal=load();
+            journal.Begin("prepare","Running");
+            using(var locked=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                try {
+                    await service.LaunchAsync(()=>{throw new System.ComponentModel.Win32Exception(1223);},journal);
+                    throw new Exception("lost compensation error");
+                } catch(IOException) { }
+            }
+            Check(service.Pending && service.ReviewRequired && service.CanLeavePending && service.UpdateBlocked &&
+                load().HasPending,"compensation failure released service");
+            Check(!await service.ReviewAsync(load(),"StartPending") && service.Pending,"unstable review");
+            Check(await service.ReviewAsync(load(),"Running") && !service.Pending && load().Result=="cancelled",
+                "cancelled launch reconciliation");
+            journal=load();
+            journal.Begin("prepare","Running");
+            try { await service.LaunchAsync(()=>null,journal); throw new Exception("missing launch result"); }
+            catch(IOException) { }
+            Check(service.ReviewRequired && !await service.ReviewAsync(load(),"Running") && load().HasPending,
+                "unknown launch was treated as cancellation");
+        }
+        using (var service=new ServiceTransactionController(()=>null,()=>"Running",load,50))
+        using (var gate=new System.Threading.ManualResetEventSlim())
+        {
+            try
+            {
+                Check(!await service.WriteAsync(()=>gate.Wait(5000),()=>{ throw new IOException("late compensation"); }),
+                    "late write should time out");
+                Check(service.Pending && !service.ReviewRequired && !service.CanLeavePending,"premature review");
+            }
+            finally { gate.Set(); }
+            bool failed=false;
+            for(int i=0;i<200 && !service.ReviewRequired;i++)
+            {
+                await Task.Delay(10);
+                try { await service.ObserveAsync(false); }
+                catch(IOException) { failed=true; }
+            }
+            Check(failed && service.ReviewRequired && service.Pending && service.UpdateBlocked &&
+                !await service.ReviewAsync(load(),"Running"),"failed compensation released pending journal");
+        }
+        Console.WriteLine("ADMIN_LAUNCH_RECOVERY_PASS");
+    }
+
     private static void Main(string[] args)
     {
         if (args.Length != 0) return;
@@ -329,6 +431,8 @@ internal static class DesktopWorkflowSmoke
         Attempt(new Steps { Allowed = true, Changed = true }, false, "update interactive wait reverify observe changed");
         Attempt(new Steps(), false, "update interactive wait reverify observe changed");
         Authorization().GetAwaiter().GetResult();
+        CancelVerification().GetAwaiter().GetResult();
+        LaunchRecovery().GetAwaiter().GetResult();
         ServiceRecovery().GetAwaiter().GetResult();
         ServiceRaces().GetAwaiter().GetResult();
         Console.WriteLine("PASS connection admission, saved card recovery, service transition and journal retry");

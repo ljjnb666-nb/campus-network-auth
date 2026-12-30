@@ -15,6 +15,13 @@ internal sealed class OperationCoordinator
     internal bool ServiceBusy { get { return Service != ServicePhase.Idle; } }
     internal bool CanCancelInspection { get { return Checking && Service == ServicePhase.Inspecting; } }
     internal bool CanReviewPending { get { return Service == ServicePhase.Pending && !ExitRequested && !Checking && !Suspended; } }
+    internal bool TryBeginReview()
+    {
+        if (!CanReviewPending || Stopping) return false;
+        Advance();
+        Service = ServicePhase.Inspecting;
+        return true;
+    }
     internal bool BeginMutation(int generation)
     {
         if (Service != ServicePhase.Inspecting || !IsCurrent(generation, Checking, true)) return false;
@@ -22,6 +29,12 @@ internal sealed class OperationCoordinator
         return true;
     }
     internal bool Quiescent { get { return !ExitRequested && !Suspended && !ServiceBusy && !Checking && !Stopping; } }
+    internal bool TryBeginStartupReconciliation(int generation)
+    {
+        if (!Quiescent || generation != Generation) return false;
+        Service = ServicePhase.Executing;
+        return true;
+    }
 
     internal void RequestExit() { ExitRequested = true; }
     internal void WithdrawExit() { ExitRequested = false; }

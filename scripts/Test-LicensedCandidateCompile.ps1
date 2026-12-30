@@ -115,9 +115,10 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Desktop endurance regression' }
     $workflowProbe=Join-Path $temp 'desktop-workflow.exe'
     $workflowFiles=@('ConnectionStates.cs','desktop/IdleEnvironmentMonitor.cs','desktop/ConnectionPreflight.cs',
-        'desktop/LicenseManagement.cs','desktop/ServiceProcessMonitor.cs','scripts/DesktopWorkflowSmoke.cs') |
+        'desktop/LicenseManagement.cs','desktop/ServiceProcessMonitor.cs','desktop/ServiceTransactionController.cs',
+        'desktop/OperationCoordinator.cs','ServiceJournal.cs','CredentialStore.cs','scripts/DesktopWorkflowSmoke.cs') |
         ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
-    & $csc /nologo /target:exe /define:CHEZHI_LICENSED,CHEZHI_UPDATE_INSTALL "/out:$workflowProbe" $workflowFiles
+    & $csc /nologo /target:exe /r:System.Security.dll /r:System.Web.Extensions.dll /define:CHEZHI_LICENSED,CHEZHI_UPDATE_INSTALL "/out:$workflowProbe" $workflowFiles
     if ($LASTEXITCODE) { throw 'Independent desktop workflows failed to compile' }
     & $workflowProbe
     if ($LASTEXITCODE) { throw 'Desktop workflow regression' }

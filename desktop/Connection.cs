@@ -172,15 +172,18 @@ internal static partial class Program
         private async Task RecoverInterruptedJournalAsync()
         {
             if (isSelfTest || activeTask != null) return;
-            if (operations.CanReviewPending)
+            if (operations.CanReviewPending && !services.ReviewRequired)
             {
                 await PollTimedOutServiceAsync();
                 if (!IsDisposed && operations.CanReviewPending)
                     SetStatus(services.PendingMessage, DesktopTheme.ToneWarn);
                 return;
             }
-            if (!CurrentPermissions().CanRecover) return;
-            if (!operations.TryBeginService(false)) return;
+            if (services.ReviewRequired)
+            {
+                if (!operations.TryBeginReview()) return;
+            }
+            else if (!CurrentPermissions().CanRecover || !operations.TryBeginService(false)) return;
             int generation = operations.Generation;
             RefreshOperationPermissions();
             try
@@ -188,6 +191,26 @@ internal static partial class Program
                 var journal = await ReadJournalAsync();
                 if (HandoffCancelled(generation, false)) return;
                 services.RememberJournal(journal);
+                if (services.ReviewRequired && !journal.Invalid)
+                {
+                    var observed = await services.ReadStateAsync();
+                    if (HandoffCancelled(generation,false)) return;
+                    journal = await ReadJournalAsync();
+                    if (HandoffCancelled(generation,false)) return;
+                    if (await services.ReviewAsync(journal,observed))
+                    {
+                        if (HandoffCancelled(generation,false)) return;
+                        state.SetService(ServiceProcessMonitor.MapServiceState(observed));
+                        SetHandoff(ConnectionStates.HandoffState.None, "已核对服务和事务记录，未自动连接或切换服务。", DesktopTheme.ToneInfo);
+                        return;
+                    }
+                    if (HandoffCancelled(generation,false)) return;
+                    if (!journal.HasPending || !services.ReviewRequired)
+                    {
+                        SetStatus(services.PendingMessage, DesktopTheme.ToneWarn);
+                        return;
+                    }
+                }
                 if (journal.Invalid || !journal.HasPending)
                 {
                     SetStatus(journal.Invalid ? "事务记录损坏，不能自动修复；请导出诊断。" : "没有未完成的服务事务。", DesktopTheme.ToneInfo);
@@ -218,6 +241,11 @@ internal static partial class Program
                     return;
                 }
                 if (HandoffCancelled(generation, false)) return;
+                if (services.ReviewRequired && !await services.ReviewAsync(journal,latestState))
+                {
+                    SetStatus(services.PendingMessage, DesktopTheme.ToneWarn);
+                    return;
+                }
                 services.RememberJournal(journal);
                 state.SetService(ServiceProcessMonitor.MapServiceState(latestState));
                 SetHandoff(ConnectionStates.HandoffState.None, "遗留事务已记录为中断；请重新选择连接或恢复，未自动执行任何网络操作。", DesktopTheme.ToneInfo);
@@ -318,11 +346,19 @@ internal static partial class Program
         }
 #endif
 #if CHEZHI_LICENSED
+        private Task<bool> WaitForLicenseAsync(Func<Task<bool>> verify, bool fromConnection)
+        {
+            var cancel = fromConnection ? operations.ObservationCancelled : null;
+            if (cancel != null && cancel.IsCompleted) return Task.FromResult(false);
+            return ConnectionPreflight.WaitForVerificationAsync(verify(), cancel, RefreshOperationPermissions);
+        }
+
         Task<bool> IConnectionSteps.VerifyAsync(bool final, bool interactive)
         {
             SetStatus(final ? "启动前正在复核授权和网络环境…" : "正在核验软件授权…", DesktopTheme.ToneBusy, true);
             diagnostics.MarkStage(final ? "启动前复核" : "授权核验");
-            return MeasureConnectionStep(SessionDiagnostics.Stage.Authorization, () => licenseGate.VerifyAsync(this, interactive));
+            return MeasureConnectionStep(SessionDiagnostics.Stage.Authorization,
+                () => WaitForLicenseAsync(() => licenseGate.VerifyAsync(this, interactive), true));
         }
 
         bool IConnectionSteps.Allowed { get { return licenseGate.Allowed; } }

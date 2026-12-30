@@ -25,6 +25,25 @@ internal interface IConnectionSteps
 // Keep ownership until the launch worker has adopted or reaped its child.
 internal static class ConnectionPreflight
 {
+    // Cancellation releases the foreground check only. The SDK owns its
+    // dispatch, denial records and cleanup until the original task settles.
+    internal static async Task<bool> WaitForVerificationAsync(Task<bool> work, Task cancelled,
+        System.Action settled)
+    {
+        if (cancelled == null) return await work;
+        if (await Task.WhenAny(work, cancelled) == work && !cancelled.IsCompleted)
+            return await work;
+        var observer = ObserveVerificationAsync(work, settled);
+        return false;
+    }
+
+    private static async Task ObserveVerificationAsync(Task<bool> work, System.Action settled)
+    {
+        try { await work; }
+        catch (System.Exception) { /* Cancelled attempts cannot authorize a launch. */ }
+        settled();
+    }
+
     internal static async Task<bool> RunAsync(IConnectionSteps steps, int generation, bool retry)
     {
         if (steps.Cancelled(generation)) return false;

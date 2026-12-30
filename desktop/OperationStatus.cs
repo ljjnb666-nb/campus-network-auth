@@ -84,9 +84,16 @@ internal static partial class Program
                 verifying: false, mayActivate: false, canRecheck: false);
 #endif
             if (view.AuthorizationCaption != null) connect.Text = view.AuthorizationCaption;
+#if CHEZHI_LICENSED
+            else if (licenseGate.Busy && operations.Cancelled && !operations.Checking && !view.Connect)
+                connect.Text = "授权核验收尾中…";
+#endif
             else if (showingAuthorizationCommand)
                 connect.Text = running != null && !Object.ReferenceEquals(running, completedProcess) ? "运行中…" : "立即连接";
             showingAuthorizationCommand = view.AuthorizationCaption != null;
+#if CHEZHI_LICENSED
+            showingAuthorizationCommand |= licenseGate.Busy && operations.Cancelled && !operations.Checking && !view.Connect;
+#endif
             connect.Enabled = view.Connect;
             prepare.Enabled = view.Prepare;
             restore.Enabled = view.Restore;
