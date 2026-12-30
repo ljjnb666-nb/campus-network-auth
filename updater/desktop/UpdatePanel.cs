@@ -460,13 +460,13 @@ internal sealed class UpdatePanel : Form
     {
         var offer = selectedOffer;
         if (checkOnly || preparingInstall || operation != null || !install.Enabled || offer == null || onInstall == null) return;
-        if (UpdatePrompt.Show(this, "安装 " + offer.version + " 需要退出澈知科技。请先结束正在使用的认证会话，并选择可以短暂关闭软件的时间。现在继续？",
+        if (UpdatePrompt.Show(this, "将先联网核验 " + offer.version + "。通过后自动停止认证，电脑和热点设备会断网。澈知将自动退出、安装并重启。是否继续？",
             "确认安装更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
         if (!canUpdate()) { RevokeConsent(); return; }
         preparingInstall = true;
         check.Enabled = download.Enabled = install.Enabled = false;
-        state.Text = "正在复核更新并准备安装…";
+        state.Text = "正在联网复核更新，通过后将自动停止认证并安装，请稍候…";
         try {
             if (await onInstall(offer) && !IsDisposed) {
                 preparingInstall = false;
@@ -475,7 +475,7 @@ internal sealed class UpdatePanel : Form
                 return;
             }
             Report(UpdateActivity.Busy,offer.version);
-            if (!IsDisposed) state.Text = "暂时无法交接安装。请结束认证或服务操作后重试。";
+            if (!IsDisposed) state.Text = "暂时无法交接安装。请检查网络或等待当前操作完成，再点“退出并安装”。";
         }
         catch (DesktopUpdateSpaceException) {
             Report(UpdateActivity.Space,offer.version);

@@ -9,6 +9,7 @@ using System.Windows.Forms;
 // No real updater, network, registry or installation. The helper is pinned by the test runner.
 internal static class DialogUI {
     internal static int Prompts;
+    internal static string LastPrompt;
     internal static DialogResult Reply;
     internal static Button ActionButton(string text,bool primary=false) { return new Button { Text=text }; }
     internal static void Frame(Form f,string title,int w,int h,Control body,params Button[] actions) {
@@ -19,7 +20,7 @@ internal static class DialogUI {
     }
     internal static DialogResult Show(Form owner,string text,string title,MessageBoxButtons buttons,MessageBoxIcon icon,
         MessageBoxDefaultButton defaultButton=MessageBoxDefaultButton.Button1,string confirm=null) {
-        Prompts++;
+        LastPrompt=text; Prompts++;
         return Reply;
     }
 }
@@ -194,6 +195,8 @@ internal static class ManualChoice {
                 Require(File.Exists("staged") && installs==0 && DialogUI.Prompts==0 && Field<Button>(p,"install").Enabled,"stage");
                 DialogUI.Reply=DialogResult.No;
                 Click(p,"install"); Require(installs==0,"declined install");
+                Require(DialogUI.LastPrompt.Contains("断网") && DialogUI.LastPrompt.Contains("自动停止认证") &&
+                    DialogUI.LastPrompt.Contains("安装并重启"), "disconnect warning");
                 DialogUI.Reply=DialogResult.Yes;
                 Click(p,"install"); Require(installs==1 && Field<Label>(p,"state").Text.Contains("暂时无法交接"),"busy gate");
                 consent=false; p.RevokeConsent();

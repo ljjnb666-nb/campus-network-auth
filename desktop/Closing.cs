@@ -181,7 +181,7 @@ internal static partial class Program
 #if CHEZHI_UPDATE_PREVIEW
                     RecordUpdate(UpdateActivity.HandoffCancelled);
 #endif
-                    SetStatus("安装交接已取消。请结束认证或服务操作后重试。", DesktopTheme.ToneWarn);
+                    SetStatus("安装交接已取消，程序仍在运行。请确认网络可用后重试。", DesktopTheme.ToneWarn);
                     return;
                 }
             }

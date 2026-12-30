@@ -86,6 +86,7 @@ internal static class DesktopExperienceSmoke
                 if (!window.CheckInitialFrameForTest()) return 16;
                 Console.WriteLine("INITIAL_FRAME_PASS");
                 if (!window.CheckPageScrollForTest()) return 17;
+                if (!window.CheckInstallStopForTest()) return 18;
                 if (!window.CheckCoreEventLifecycleForTest()) return 11;
                 var power = window.CheckPowerRetryForTestAsync();
                 var clock = Stopwatch.StartNew();

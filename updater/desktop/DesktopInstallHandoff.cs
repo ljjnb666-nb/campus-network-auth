@@ -12,6 +12,7 @@ internal sealed class DesktopInstallHandoff : IDisposable
 {
     private const string Helper = "CheZhi.Update.exe";
     private readonly Process worker;
+    internal bool IsWaiting { get { return !approved && !worker.HasExited; } }
     private bool approved;
 
     private DesktopInstallHandoff(Process worker) { this.worker = worker; }

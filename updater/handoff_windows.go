@@ -89,7 +89,11 @@ func revalidateInstallOffer(root string, approved updatefeed.Release, refresh fu
 	if err != nil {
 		return err
 	}
-	if !time.Now().Before(catalog.Expires) || catalog.Release == nil || *catalog.Release != approved {
+	return validateInstallCatalog(root, approved, catalog, time.Now())
+}
+
+func validateInstallCatalog(root string, approved updatefeed.Release, catalog updatefeed.Catalog, now time.Time) error {
+	if !now.Before(catalog.Expires) || catalog.Release == nil || *catalog.Release != approved {
 		return fmt.Errorf("staged update was withdrawn, changed or expired: %w", errOfferChanged)
 	}
 	if approved.RolloutPercent > 0 && approved.RolloutPercent < 100 {

@@ -166,8 +166,43 @@ internal static partial class Program
         }
 #endif
 
-#if CHEZHI_DESKTOP_HANDOFF
-        private DesktopInstallHandoff updateHandoff;
+        // A running session may prepare a verified installation, but it may
+        // never approve exit until the exact owned process has stopped.
+        private bool CanPrepareInstall(Process owner, int generation)
+        {
+            if (generation != taskGeneration || exitRequested || resourcesDisposed || IsDisposed || Disposing ||
+                serviceBusy || serviceProcess.Pending || connectCheckPending || stopping || powerSuspended ||
+                retryTimer.Enabled || !Object.ReferenceEquals(owner, running)) return false;
+#if CHEZHI_LICENSED
+            if (licenseManagementPending) return false;
+#endif
+            if (IsIdleForUpdate()) return owner == null || Object.ReferenceEquals(owner, completedProcess);
+            return owner != null && activeTask != null && !userStopped && !recovery.Terminal &&
+                !Object.ReferenceEquals(owner, completedProcess) && !owner.HasExited &&
+                state.Core == ConnectionStates.CoreState.Running &&
+                (state.Auth == ConnectionStates.AuthState.Authenticated ||
+                 state.Auth == ConnectionStates.AuthState.AuthenticatedBySession);
+        }
+
+        private async Task<bool> StopAfterInstallReadyAsync(Process owner, int generation, Func<bool> stillReady)
+        {
+            if (!stillReady() || !CanPrepareInstall(owner, generation)) return false;
+            if (IsIdleForUpdate()) return true;
+            var clock = Stopwatch.StartNew();
+            BeginStop();
+            // BeginStop revokes the previous connection generation. Do not force
+            // termination or transfer consent to a replacement connection.
+            while (!Object.ReferenceEquals(completedProcess, owner))
+            {
+                if (clock.ElapsedMilliseconds >= 20000 || !stillReady() || resourcesDisposed ||
+                    exitRequested || powerSuspended || !Object.ReferenceEquals(running, owner) ||
+                    taskGeneration != generation + 1) return false;
+                await Task.Delay(80);
+            }
+            return stillReady() && !exitRequested && taskGeneration == generation + 1 &&
+                Object.ReferenceEquals(running, owner) && userStopped && lastCoreReadersDrained &&
+                owner.ExitCode == 0 && IsIdleForUpdate();
+        }
 
         private bool IsIdleForUpdate()
         {
@@ -178,6 +213,10 @@ internal static partial class Program
             catch (InvalidOperationException) { return false; }
             catch (System.ComponentModel.Win32Exception) { return false; }
         }
+
+#if CHEZHI_DESKTOP_HANDOFF
+        private DesktopInstallHandoff updateHandoff;
+        private bool preparingUpdate;
 
 #if CHEZHI_LICENSED_TEST
         internal bool CheckUpdateAdmissionForTest()
@@ -234,9 +273,23 @@ internal static partial class Program
 
         private async Task<bool> PrepareUpdateHandoffAsync(UpdateOffer offer, Func<bool> allowed = null)
         {
-            if (updateHandoff != null || !IsIdleForUpdate() || exitRequested || (allowed != null && !allowed())) return false;
-            DesktopInstallHandoff handoff;
-            try { handoff = await DesktopInstallHandoff.PrepareAsync(offer.offer_sha256); }
+            if (preparingUpdate || updateHandoff != null) return false;
+            preparingUpdate = true;
+            DesktopInstallHandoff handoff = null;
+            try
+            {
+                var owner = running;
+                int generation = taskGeneration;
+                if (!CanPrepareInstall(owner, generation) || (allowed != null && !allowed()) ||
+                    !MayLeavePreferences() || !CanPrepareInstall(owner, generation) ||
+                    (allowed != null && !allowed())) return false;
+                handoff = await DesktopInstallHandoff.PrepareAsync(offer.offer_sha256);
+                if (!await StopAfterInstallReadyAsync(owner, generation,
+                    () => handoff.IsWaiting && (allowed == null || allowed()))) return false;
+                updateHandoff = handoff;
+                handoff = null;
+                return true;
+            }
             catch (DesktopUpdateSpaceException) { throw; }
             catch (DesktopUpdatePermissionsException) { throw; }
             catch (Exception e)
@@ -245,19 +298,16 @@ internal static partial class Program
                     e is System.ComponentModel.Win32Exception || e is System.Security.SecurityException) return false;
                 throw;
             }
-            if (IsIdleForUpdate() && !exitRequested && (allowed == null || allowed()))
+            finally
             {
-                updateHandoff = handoff;
-                return true;
+                preparingUpdate = false;
+                if (handoff != null) handoff.Dispose();
             }
-            handoff.Dispose();
-            return false;
         }
 
         private void CloseForUpdate()
         {
             if (updateHandoff == null) return;
-            if(!MayLeavePreferences()) { updateHandoff.Dispose(); updateHandoff=null; return; }
             exitRequested = true;
             Close();
         }

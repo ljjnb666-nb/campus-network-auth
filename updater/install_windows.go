@@ -113,6 +113,7 @@ type desktopTransaction struct {
 	lease                *os.File
 	receipt              *startup.Receipt
 	authorize            func() error
+	beforeExit           bool
 	workerPin            string
 	progress             func(string)
 	openProgress         func() (func(string), func())
@@ -156,13 +157,13 @@ func (t *desktopTransaction) Preflight() error {
 	if err := t.checkCapacity(t.payload); err != nil {
 		return err
 	}
-	if err := wintransaction.CheckReplaceable(filepath.Join(t.root, "current")); err != nil {
-		return err
-	}
 	if err := t.installation.Retain(t.previousPackage(), t.old); err != nil {
 		return err
 	}
-	return t.authorize()
+	if err := t.authorize(); err != nil {
+		return err
+	}
+	return wintransaction.CheckReplaceable(filepath.Join(t.root, "current"))
 }
 
 func (t *desktopTransaction) previousPackage() string {
@@ -453,29 +454,67 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 }
 
 func (t *desktopTransaction) applyApprovedOffer(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), handoff func() error) error {
-	t.authorize = func() error { return revalidateInstallOffer(cache, release, refresh) }
+	// The desktop still owns the installation lease during read-only backup.
+	// Never request shutdown until the retained package and live offer pass.
 	return withInstallPayload(cache, release, t.candidate, refresh, func(payload string) error {
-		if err := t.checkCapacity(payload); err != nil {
-			return err
-		}
-		if err := handoff(); err != nil {
-			return err
-		}
-		if t.openProgress != nil {
-			var closeProgress func()
-			t.progress, closeProgress = t.openProgress()
-			defer closeProgress()
-		}
-		t.report("正在等待安装权限")
-		if err := t.lock(); err != nil {
-			return err
-		}
-		defer t.unlock()
-		if pending, err := awaitingRecovery(t.state); err != nil || pending {
-			return errors.Join(errors.New("pending or invalid desktop transaction requires recovery"), err)
+		t.beforeExit = true
+		var closeProgress func()
+		defer func() {
+			t.unlock()
+			if closeProgress != nil {
+				closeProgress()
+			}
+		}()
+		t.authorize = func() error {
+			return authorizeHandoff(cache, release, refresh, handoff, func() error {
+				if t.openProgress != nil {
+					t.progress, closeProgress = t.openProgress()
+				}
+				t.report("正在等待安装权限")
+				if err := t.lock(); err != nil {
+					return err
+				}
+				if pending, err := awaitingRecovery(t.state); err != nil || pending {
+					return errors.Join(errors.New("pending or invalid desktop transaction requires recovery"), err)
+				}
+				// Recompare the retained package under our own exclusive lease.
+				if err := t.installation.VerifyRestored(t.old); err != nil {
+					return err
+				}
+				t.beforeExit = false
+				return nil
+			})
 		}
 		return t.install(payload)
 	})
+}
+
+// This approval is confined to one verified payload and one synchronous
+// desktop shutdown. Never persist it or reuse it on a later click.
+func authorizeHandoff(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), handoff, acquire func() error) error {
+	catalog, err := refresh()
+	if err != nil {
+		return err
+	}
+	return finishHandoff(cache, release, catalog, handoff, acquire, time.Now)
+}
+
+func finishHandoff(cache string, release updatefeed.Release, catalog updatefeed.Catalog, handoff, acquire func() error, now func() time.Time) error {
+	start := now()
+	if err := validateInstallCatalog(cache, release, catalog, start); err != nil {
+		return err
+	}
+	if err := handoff(); err != nil {
+		return err
+	}
+	if err := acquire(); err != nil {
+		return err
+	}
+	end := now()
+	if end.Before(start) || end.Sub(start) > time.Minute {
+		return errors.New("desktop installation approval expired")
+	}
+	return validateInstallCatalog(cache, release, catalog, end)
 }
 
 func (t *desktopTransaction) install(payload string) error {
@@ -508,7 +547,7 @@ func (t *desktopTransaction) install(payload string) error {
 		}
 	}()
 	if err := installtxn.Install(journal, t); err != nil {
-		if t.workerPin != "" {
+		if t.workerPin != "" && !t.beforeExit {
 			if errors.Is(err, installtxn.ErrRecovered) {
 				return errors.Join(err, t.restartOld("restored"))
 			}

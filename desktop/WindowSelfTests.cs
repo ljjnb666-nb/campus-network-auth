@@ -576,6 +576,47 @@ internal static partial class Program
             return task.Status == TaskStatus.RanToCompletion;
         }
 
+        internal bool CheckInstallStopForTest()
+        {
+            if (!isSelfTest || running != null) return false;
+            using (var stub = StartOfflineStub())
+            {
+                try
+                {
+                    running = stub;
+                    userStopped = false;
+                    recovery.BeginConnection();
+                    lastCoreReadersDrained = false;
+                    activeTask = new AuthTask("fixture-user", "fixture-pass", 1, false);
+                    if (!state.TrySetCore(ConnectionStates.CoreState.Starting) ||
+                        !state.TrySetCore(ConnectionStates.CoreState.Running) ||
+                        !state.TrySetAuth(ConnectionStates.AuthState.Authenticating, "fixture") ||
+                        !state.TrySetAuth(ConnectionStates.AuthState.Authenticated, "fixture")) return false;
+                    int generation = taskGeneration;
+                    serviceBusy = true;
+                    bool busy = CanPrepareInstall(stub, generation);
+                    serviceBusy = false;
+                    if (busy || !CanPrepareInstall(stub, generation) || IsIdleForUpdate() ||
+                        StopAfterInstallReadyAsync(stub, generation, () => false).Result ||
+                        StopAfterInstallReadyAsync(stub, generation-1, () => true).Result ||
+                        stub.HasExited || userStopped) return false;
+                    var stopTask = StopAfterInstallReadyAsync(stub, generation, () => true);
+                    if (stopTask.IsCompleted || !stopping || !stub.WaitForExit(5000)) return false;
+                    lastCoreReadersDrained = true;
+                    OnCoreExit(stub);
+                    if (!PumpTaskForTest(stopTask, 5000) || !stopTask.Result ||
+                        !IsIdleForUpdate() || retryTimer.Enabled) return false;
+                    Console.WriteLine("INSTALL_READY_THEN_STOP_PASS");
+                    return true;
+                }
+                finally
+                {
+                    running = completedProcess = null;
+                    if (!stub.HasExited) { RequestStop(stub); if (!stub.WaitForExit(5000)) stub.Kill(); }
+                }
+            }
+        }
+
         internal bool CheckCoreEventLifecycleForTest()
         {
             Process stub = StartOfflineStub();
