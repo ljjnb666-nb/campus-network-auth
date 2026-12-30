@@ -24,6 +24,18 @@ internal sealed partial class DesktopLicenseGate : IDisposable, ISavedCardRecove
     // Display-only metadata, published only after the current online attempt is admitted.
     private LicenseMetadata verifiedOnlineDisplay;
     private long verifiedGrantDisplayUntil;
+    private DateTime? lastOnlineCheck;
+    internal string RenewalSummary
+    {
+        get
+        {
+            string stamp=lastOnlineCheck.HasValue ? lastOnlineCheck.Value.ToString("MM-dd HH:mm:ss") : "本次运行尚未确认";
+            string status=!AutomaticLeaseEnabled ? "当前配置未启用自动续签" :
+                automaticLeaseVerificationFailed || clock.ElapsedMilliseconds<automaticRetryAt ? "自动续签暂缓，等待复核" :
+                "已启用自动续签，以实际核验结果为准";
+            return "最近在线核验  "+stamp+"\r\n"+status+"。离线期限与卡密有效期分别计算。";
+        }
+    }
     private readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
     private readonly LicenseRenewalSchedule renewal=new LicenseRenewalSchedule();
 #if CHEZHI_LICENSE_UI_TEST
@@ -201,6 +213,7 @@ internal sealed partial class DesktopLicenseGate : IDisposable, ISavedCardRecove
     private void Reset()
     {
         if(coordinator!=null){coordinator.Dispose();coordinator=null;}
+        lastOnlineCheck=null;
         activated=false;automaticLeaseVerificationFailed=false;offlineAdmission=null;verifiedOnlineDisplay=null;verifiedGrantDisplayUntil=0;automaticRetryAt=0;renewal.Reset();ClearPendingSave();ClearRevalidationContext();
     }
     private void ClearPendingSave()

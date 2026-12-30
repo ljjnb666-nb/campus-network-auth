@@ -2,6 +2,12 @@ using System;
 using System.IO;
 using System.Web.Script.Serialization;
 
+internal enum UpdateActivity
+{
+    Checked, Timeout, CheckFailed, Changed, Cancelled, TransferFailed, Downloaded,
+    Busy, Space, Permissions, Handoff, HandoffCancelled, Installed, Restored, Unchanged, Confirmed
+}
+
 internal static class UpdateProtocol
 {
     internal static T Decode<T>(string json)

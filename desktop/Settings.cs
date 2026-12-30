@@ -409,6 +409,9 @@ internal static partial class Program
             }
 #endif
 #endif
+#if CHEZHI_UPDATE_PREVIEW
+            if(!isSelfTest) historyLabel=support.Add("本机更新记录（最近 20 条）",UpdateHistory.Summary());
+#endif
             support.Add("使用指南与许可","了解首次连接、服务恢复和第三方组件许可。",PageControls.PageButton("阅读说明",ShowAbout));
             var app=new PageGroup(body,"");
             app.Add("退出澈知","退出会停止认证。只想收起窗口，请点击右上角的关闭按钮。",PageControls.PageButton("退出程序",delegate { exitRequested=true; Close(); }));

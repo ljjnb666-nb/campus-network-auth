@@ -538,10 +538,19 @@ internal static partial class Program
             var online=new PageGroup(body,"本机授权",true);
             var activate=PageControls.PageButton(trayLicenseActivate.Text,async delegate { await RunAuthorizationEntryAsync(true); });
             var summary=online.Add("授权状态","授权核验中…",activate);
+            var renewal=online.Add("离线使用与续签",licenseGate.RenewalSummary);
             var cards=new PageGroup(body,"卡密管理");
             cards.Add("更换卡密","使用新卡密重新验证这台电脑。",LicenseAction("更换卡密",() => ManageLicenseAsync(false)));
-            cards.Add("清除保存记录","移除本机保存的卡密，保留设备身份。",LicenseAction("清除卡密",() => ManageLicenseAsync(true)));
-            var offline=new PageGroup(body,"离线授权");
+            var advanced=PageControls.PageButton("展开高级管理",delegate { });
+            cards.Add("高级授权管理","清除卡密、离线申请、导入及核对。",advanced);
+            var offline=new PageGroup(body,"高级授权管理");
+            offline.Add("清除保存记录","移除本机保存的卡密，保留设备身份。",LicenseAction("清除卡密",() => ManageLicenseAsync(true)));
+            offline.Visible=false;
+            advanced.Click+=delegate {
+                offline.Visible=!offline.Visible;
+                advanced.Text=offline.Visible ? "收起高级管理" : "展开高级管理";
+                if(offline.Visible) body.ScrollControlIntoView(offline);
+            };
             offline.Add("导出设备申请","通过可联网的设备将申请文件交给客服。",LicenseAction("导出申请",() => ManageOfflineLicenseAsync(0)));
             offline.Add("导入授权文件","在发起申请的电脑上导入客服签发的文件。",LicenseAction("导入文件",() => ManageOfflineLicenseAsync(1)));
             offline.Add("检查有效期","离线授权只验证软件使用权，校园网需单独认证。",LicenseAction("检查授权",() => ManageOfflineLicenseAsync(2)));
@@ -555,6 +564,7 @@ internal static partial class Program
                 activate.Text=trayLicenseActivate.Text;
                 activate.Enabled=trayLicenseActivate.Enabled && !loadingCredentials;
                 summary.Text=licenseGate.DisplaySummary ?? licenseGate.Message;
+                renewal.Text=licenseGate.RenewalSummary;
             };
             refreshLicensePage();
 #endif

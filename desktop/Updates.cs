@@ -24,6 +24,14 @@ internal static partial class Program
     internal sealed partial class MainWindow
     {
 #if CHEZHI_UPDATE_PREVIEW
+        private Label historyLabel;
+        private void RecordUpdate(UpdateActivity activity,string version=null)
+        {
+            if(isSelfTest) return;
+            UpdateHistory.Add(activity,version);
+            if(historyLabel!=null && !historyLabel.IsDisposed) historyLabel.Text=UpdateHistory.Summary();
+        }
+
         private readonly UpdateChecks updateChecks = new UpdateChecks(token => UpdateHelper.Query(null, null, token));
 
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -110,6 +118,7 @@ internal static partial class Program
                 () => !installed || PublicChoiceValid(consent), checkOnly: !installed,
                 priorOperation: prior))
             {
+                updates.Activity+=RecordUpdate;
                 publicUpdatePanel = updates;
                 try { if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate(); }
                 finally { publicUpdatePanel = null; }
@@ -127,6 +136,9 @@ internal static partial class Program
             try
             {
                 var offer = result.Offer;
+                RecordUpdate(result.Status==UpdateChecks.Outcome.Timeout ? UpdateActivity.Timeout :
+                    result.Status==UpdateChecks.Outcome.Failed ? UpdateActivity.CheckFailed : UpdateActivity.Checked,
+                    offer==null ? null : offer.version);
                 RecordAutomaticCheck(result.Status == UpdateChecks.Outcome.Timeout ? "检查超时，可手动重试" :
                     result.Status == UpdateChecks.Outcome.Failed ? "检查失败，可手动重试" :
                     offer == null ? "暂无可用更新" : "发现版本 " + offer.version);
@@ -245,6 +257,7 @@ internal static partial class Program
         private void CloseForUpdate()
         {
             if (updateHandoff == null) return;
+            if(!MayLeavePreferences()) { updateHandoff.Dispose(); updateHandoff=null; return; }
             exitRequested = true;
             Close();
         }

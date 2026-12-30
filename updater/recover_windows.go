@@ -92,8 +92,8 @@ func readRecoveryPlan(journal string) (version, pin string, err error) {
 	return fields[0], fields[1], nil
 }
 
-func (t *desktopTransaction) restartOld() error {
-	receipt, err := t.startVerified(t.old.Version, func() (string, func() error, func(), error) {
+func (t *desktopTransaction) restartOld(display string) error {
+	receipt, err := t.startVerified(t.old.Version, display, func() (string, func() error, func(), error) {
 		return t.installation.OpenRestoredProgram(t.old)
 	})
 	if err != nil {
@@ -117,7 +117,7 @@ func (t *desktopTransaction) recover(journal string) error {
 		}
 		return errors.New("no pending transaction at the recorded recovery point")
 	}
-	return t.restartOld()
+	return t.restartOld("restored")
 }
 
 func recoverInstalled(desktopPID uint32) error {

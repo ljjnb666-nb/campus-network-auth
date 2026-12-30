@@ -298,6 +298,7 @@ internal sealed partial class DesktopLicenseGate
         if(ok&&OnlineAllowed)
         {
             verifiedOnlineDisplay=display;
+            lastOnlineCheck=DateTime.Now;
             if(offline!=null)
                 verifiedGrantDisplayUntil=offline.CommittedExpiry!=0?offline.CommittedExpiry:
                     (offline.Claims!=null&&display!=null&&offline.Claims.Revision==display.Revision?offline.Claims.ExpiresAt:0);

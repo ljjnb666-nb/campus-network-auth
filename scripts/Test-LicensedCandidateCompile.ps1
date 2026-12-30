@@ -139,10 +139,12 @@ internal static class CandidateTrust {
         ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     $releaseSmoke=Join-Path $temp 'release-smoke.exe'
     $releaseSources=@('licensing/AuthorizationState.cs','licensing/LicenseDisplay.cs',
-        'updater/desktop/ManualInstallPolicy.cs','updater/desktop/ManualTransaction.cs','scripts/DesktopReleaseSmoke.cs') |
+        'updater/desktop/ManualInstallPolicy.cs','updater/desktop/ManualTransaction.cs',
+        'desktop/UpdateHistory.cs','desktop/PreferenceStore.cs','desktop/DesktopPreferences.cs','desktop/TrafficCounters.cs',
+        'scripts/DesktopReleaseSmoke.cs') |
         ForEach-Object { Join-Path $root $_ }
     $updateCore=$updateSource | Where-Object { (Split-Path $_ -Leaf) -ne 'UpdatePanel.cs' }
-    & $csc /nologo /define:CHEZHI_LICENSED "/out:$releaseSmoke" /r:System.Web.Extensions.dll $releaseSources $updateCore $previewTrust $handoffFixture
+    & $csc /nologo /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW "/out:$releaseSmoke" /r:System.Web.Extensions.dll $releaseSources $updateCore $previewTrust $handoffFixture
     if ($LASTEXITCODE) { throw 'Independent release modules failed to compile' }
     & $releaseSmoke
     if ($LASTEXITCODE) { throw 'Release module regression' }

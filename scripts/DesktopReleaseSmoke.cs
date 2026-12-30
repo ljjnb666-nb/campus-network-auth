@@ -110,6 +110,12 @@ internal static class DesktopReleaseSmoke
 
     private static void Main()
     {
+        var stamp=new DateTime(2026,12,30,1,2,3);
+        var entry=UpdateHistory.Encode(UpdateActivity.Restored,"1.0.4",stamp);
+        Check(UpdateHistory.Decode(entry).Contains("1.0.4") && UpdateHistory.Decode(entry+"x")==null &&
+            UpdateHistory.Decode("20261230010203|Unknown|1.0.4")==null &&
+            !UpdateHistory.Encode(UpdateActivity.CheckFailed,"private-output",stamp).Contains("private-output"),
+            "display history validation");
         TransactionRecords();
         CheckUpdates().GetAwaiter().GetResult();
         CheckReply(new StringReader("READY\n"), null);

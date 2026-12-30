@@ -85,6 +85,12 @@ internal sealed class UpdatePanel : Form
     private const int CheckTimeoutSeconds = 30;
 #endif
 
+    internal event Action<UpdateActivity,string> Activity;
+    private void Report(UpdateActivity activity, string version=null)
+    {
+        if(Activity!=null) Activity(activity,version);
+    }
+
     internal UpdatePanel(UpdateOffer initial, Action<UpdateOffer> onOffer = null
 #if CHEZHI_DESKTOP_HANDOFF
         , Func<UpdateOffer, Task<bool>> onInstall = null
@@ -250,13 +256,17 @@ internal sealed class UpdatePanel : Form
                     notes.Text = Description(UpdateBuildInfo.Version, result.notes, "版本 " + UpdateBuildInfo.Version + " 的更新内容");
 #endif
                 }
+                Report(UpdateActivity.Checked,offer==null ? null : offer.version);
                 if (onOffer != null) onOffer(offer);
             } catch (HelperBusyException) {
                 if (!IsDisposed) state.Text = "上一次更新操作仍在结束，请稍后重试。";
             } catch (OperationCanceledException) {
-                if (!IsDisposed) state.Text = "检查超时，请重试。";
+                if (!IsDisposed) {
+                    if (Visible && canUpdate()) Report(UpdateActivity.Timeout);
+                    state.Text = "检查超时，请重试。";
+                }
             } catch {
-                if (!IsDisposed) state.Text = "暂时无法检查更新，请重试。";
+                if (!IsDisposed) { Report(UpdateActivity.CheckFailed); state.Text = "暂时无法检查更新，请重试。"; }
             } finally {
                 operation = null;
                 if (!IsDisposed) {
@@ -287,15 +297,18 @@ internal sealed class UpdatePanel : Form
             if (IsDisposed) return;
             if (!canUpdate()) { RevokeConsent(); return; }
             if (dialog.OfferChanged) {
+                Report(UpdateActivity.Changed);
                 SetOffer(null);
                 state.Text = "更新发布已变更，请重新检查。";
                 return;
             }
             var verified = dialog.Verified;
             if (verified == null) {
+                Report(dialog.Cancelled ? UpdateActivity.Cancelled : UpdateActivity.TransferFailed,approved.version);
                 if (dialog.Cancelled) state.Text = "下载已取消。可再次下载并继续传输。";
                 return;
             }
+            Report(UpdateActivity.Downloaded,verified.version);
             SetOffer(verified);
             if (onOffer != null) onOffer(verified);
             state.Text = "已下载并核验版本 " + verified.version;
@@ -461,12 +474,15 @@ internal sealed class UpdatePanel : Form
                 Close();
                 return;
             }
+            Report(UpdateActivity.Busy,offer.version);
             if (!IsDisposed) state.Text = "暂时无法交接安装。请结束认证或服务操作后重试。";
         }
         catch (DesktopUpdateSpaceException) {
+            Report(UpdateActivity.Space,offer.version);
             if (!IsDisposed) state.Text = "可用磁盘空间不足，无法保留回滚所需空间。请释放空间后重试。";
         }
         catch (DesktopUpdatePermissionsException) {
+            Report(UpdateActivity.Permissions,offer.version);
             if (!IsDisposed) state.Text = "安装位置的权限不安全。请联系支持核对目录权限。";
         }
         finally {

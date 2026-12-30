@@ -185,19 +185,21 @@ func (t *desktopTransaction) VerifyNew() error {
 	}
 	var err error
 	t.report("正在启动并检查新版本")
-	t.receipt, err = t.startVerified(t.candidate.Version, func() (string, func() error, func(), error) {
+	t.receipt, err = t.startVerified(t.candidate.Version, "installed", func() (string, func() error, func(), error) {
 		return t.installation.OpenVerifiedProgram(t.payload, t.candidate)
 	})
 	return err
 }
 
-func (t *desktopTransaction) startVerified(version string, open func() (string, func() error, func(), error)) (*startup.Receipt, error) {
+func (t *desktopTransaction) startVerified(version, display string, open func() (string, func() error, func(), error)) (*startup.Receipt, error) {
 	program, guard, release, err := open()
 	if err != nil {
 		return nil, err
 	}
 	t.unlock()
-	return startup.StartWithLease(program, filepath.Dir(program), version, nil, 30*time.Second, guard, release)
+	// Display hint only. The nonce receipt and commit decision remain authoritative.
+	env := append(os.Environ(), "CHEZHI_UPDATE_DISPLAY="+display)
+	return startup.StartWithLease(program, filepath.Dir(program), version, env, 30*time.Second, guard, release)
 }
 
 func (t *desktopTransaction) Restore() error {
@@ -508,14 +510,14 @@ func (t *desktopTransaction) install(payload string) error {
 	if err := installtxn.Install(journal, t); err != nil {
 		if t.workerPin != "" {
 			if errors.Is(err, installtxn.ErrRecovered) {
-				return errors.Join(err, t.restartOld())
+				return errors.Join(err, t.restartOld("restored"))
 			}
 			// A post-backup catalog failure may leave the installation entirely
 			// unchanged. Reopen it only after verifying the retained package and
 			// confirming that no incomplete mutation is recorded.
 			if pending, stateErr := installtxn.NeedsRecovery(journal); stateErr == nil && !pending &&
 				t.installation.VerifyRestored(t.old) == nil {
-				return errors.Join(err, t.restartOld())
+				return errors.Join(err, t.restartOld("unchanged"))
 			}
 		}
 		return err
@@ -524,7 +526,7 @@ func (t *desktopTransaction) install(payload string) error {
 		if errors.Is(err, startup.ErrChangedBeforeCommit) {
 			result := installtxn.RollbackUnstarted(journal, t, err)
 			if t.workerPin != "" && errors.Is(result, installtxn.ErrRecovered) {
-				return errors.Join(result, t.restartOld())
+				return errors.Join(result, t.restartOld("restored"))
 			}
 			return result
 		}

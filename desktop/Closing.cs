@@ -57,6 +57,18 @@ internal static partial class Program
         {
             if (!isSelfTest)
             {
+#if CHEZHI_VELOPACK && CHEZHI_UPDATE_PREVIEW
+                var startupDisplay=DesktopUpdateHealth.StartupDisplay;
+                if(startupDisplay!=null)
+                {
+                    RecordUpdate(startupDisplay=="installed" ? UpdateActivity.Installed :
+                        startupDisplay=="restored" ? UpdateActivity.Restored :
+                        startupDisplay=="unchanged" ? UpdateActivity.Unchanged : UpdateActivity.Confirmed,UpdateBuildInfo.Version);
+                    if(startupDisplay=="restored" || startupDisplay=="unchanged")
+                        DialogUI.Show(this,"上次更新未完成，已验证并启动原版本 "+UpdateBuildInfo.Version+"。请核对授权和网络状态。",
+                            "更新恢复",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                }
+#endif
                 SetStatus("正在读取本机账号…", DesktopTheme.ToneInfo);
                 await LoadAccountAsync();
                 if (resourcesDisposed || exitRequested) return;
@@ -150,6 +162,9 @@ internal static partial class Program
                         try
                         {
                             handoff.ApproveExit();
+#if CHEZHI_UPDATE_PREVIEW
+                            RecordUpdate(UpdateActivity.Handoff);
+#endif
                             userStopped = true;
                             taskGeneration++;
                             return;
@@ -162,6 +177,9 @@ internal static partial class Program
                 {
                     e.Cancel = true;
                     exitRequested = false;
+#if CHEZHI_UPDATE_PREVIEW
+                    RecordUpdate(UpdateActivity.HandoffCancelled);
+#endif
                     SetStatus("安装交接已取消。请结束认证或服务操作后重试。", DesktopTheme.ToneWarn);
                     return;
                 }

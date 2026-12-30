@@ -14,6 +14,8 @@ internal static class DesktopUpdateHealth
         return Console.IsInputRedirected && Console.IsOutputRedirected ? args[1] : null;
     }
 
+    internal static string StartupDisplay { get; private set; }
+
     internal static bool WaitForCommit(string version, string nonce)
     {
         try
@@ -29,7 +31,9 @@ internal static class DesktopUpdateHealth
                     if (input.ReadByte() != expected) return false;
                 return true;
             });
-            return response.Wait(TimeSpan.FromSeconds(35)) && response.Result;
+            if (!response.Wait(TimeSpan.FromSeconds(35)) || !response.Result) return false;
+            StartupDisplay = Environment.GetEnvironmentVariable("CHEZHI_UPDATE_DISPLAY") ?? "confirmed";
+            return true;
         }
         catch (IOException) { return false; }
         catch (AggregateException) { return false; }

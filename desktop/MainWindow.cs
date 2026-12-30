@@ -602,9 +602,9 @@ internal static partial class Program
 #if CHEZHI_DESKTOP_HANDOFF
                 using (var updates = new UpdatePanel(null, updateChecks.ObserveManual,
                     DesktopInstallHandoff.IsInstalled() ? (Func<UpdateOffer, Task<bool>>)(offer => PrepareUpdateHandoffAsync(offer)) : null))
-                    if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate();
+                    { updates.Activity+=RecordUpdate; if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate(); }
 #else
-                using (var updates = new UpdatePanel(null, updateChecks.ObserveManual)) updates.ShowDialog(this);
+                using (var updates = new UpdatePanel(null, updateChecks.ObserveManual)) { updates.Activity+=RecordUpdate; updates.ShowDialog(this); }
 #endif
             });
 #endif

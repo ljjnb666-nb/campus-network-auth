@@ -41,6 +41,7 @@
         'desktop/Connection.cs',
         'desktop/NetworkEvents.cs',
         'desktop/CoreEvents.cs',
+        'desktop/UpdateHistory.cs',
         'desktop/Updates.cs',
         'desktop/Closing.cs',
         'desktop/ServiceProcessMonitor.cs',

@@ -971,6 +971,9 @@ internal static partial class Program
             licenseClickProbe = delegate(string action) { observed = action; };
             try
             {
+                var advanced=Descendants(detail).OfType<Button>().Single(b=>b.Text=="展开高级管理");
+                advanced.PerformClick();
+                if(advanced.Text!="收起高级管理") return false;
                 string[] captions = { "更换卡密", "清除卡密", "导出申请", "导入文件", "检查授权", "核对卡密" };
                 string[] expected = { "replace", "forget", "offline0", "offline1", "offline2", "offline3" };
                 if (trayLicenseReplace.Enabled || trayLicenseForget.Enabled) return false;
