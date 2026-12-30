@@ -351,7 +351,7 @@ internal static partial class Program
             {
                 graph.Dock=DockStyle.Fill; graphHost.Controls.Add(graph,0,1);
             }
-            AcceptButton=page==Workspace.All ? connect : null;
+            AcceptButton=page==Workspace.All ? connect : page==Workspace.Account ? accountAction : null;
             for(int i=0;i<navigation.Length;i++)
             {
                 navigation[i].Selected=i==(int)page && page!=Workspace.All;

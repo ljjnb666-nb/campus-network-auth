@@ -142,6 +142,12 @@ internal static partial class Program
             if (isSelfTest)
                 summary="在线核验已通过。卡密实际有效期：永久有效。\r\n离线授权至 2026-12-19 12:18（剩余约 163 小时 36 分钟）";
             var view = new PreferencesPage(preferences, startup, updateSelection, updatesConfigured, summary);
+            if (!checkLayout)
+            {
+                var note = new PageGroup(view.Body,"自动连接状态");
+                note.Add("启动检查", (startupNote ?? (loadedCredential ? "已保存账号，启动时将核验授权及网络环境。" : "尚未保存账号。")),
+                    PageControls.PageButton("账号设置",delegate { Navigate(Workspace.Account); }));
+            }
             if (checkLayout) { using(view.Window) CheckSettingsLayout(view.Window,view.Body,view.Apply); return; }
             view.Cancel.Click+=delegate { Navigate(Workspace.Home); };
             view.Apply.Click+=delegate {
@@ -290,7 +296,8 @@ internal static partial class Program
                 string result;
                 try { result=await Task.Run((Func<string>)CheckNetworkNow); }
                 catch (Exception) { result="未完成检测，请重试。"; }
-                if (dialog.IsDisposed || !dialog.Visible || resourcesDisposed) return;
+                finally { if (!resourcesDisposed && !test.IsDisposed) test.Enabled=true; }
+                if (dialog.IsDisposed || resourcesDisposed) return;
                 statusLine.Text="当前状态    "+state.PillText+"    ·    "+
                     (state.Network==ConnectionStates.NetworkState.InternetAvailable ? "核心已确认互联网可达" :
                      state.Network==ConnectionStates.NetworkState.AuthenticationRequired ? "网络要求认证" : "暂无有效互联网探测结果");
@@ -298,7 +305,6 @@ internal static partial class Program
                 adapter.Text=parts[0];
                 dns.Text=parts.Length>1 ? parts[1] : "暂无结果";
                 sharing.Text=parts.Length>2 ? parts[2] : "暂无结果";
-                test.Enabled=true;
             };
             dialog.Shown+=delegate { if (!isSelfTest) test.PerformClick(); };
             ShowDetail(dialog,3);

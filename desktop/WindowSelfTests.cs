@@ -52,7 +52,7 @@ internal static partial class Program
                 if(page==Workspace.Home && (!mainAction.Visible || graph.Parent!=speedCard ||
                     connectionCard.Bottom>speedCard.Top || mainAction.Enabled!=(stop.Enabled || connect.Enabled))) return false;
                 if(page==Workspace.Account && (!account.Visible || !password.Visible || prepare.Visible ||
-                    connect.Visible || stop.Visible || save.Visible)) return false;
+                    connect.Visible || stop.Visible || save.Visible || !accountAction.Visible || AcceptButton!=accountAction)) return false;
                 if(page==Workspace.Hotspot && (!hotspot.Visible || !restore.Visible || account.Visible)) return false;
             }
             Size original = Size;

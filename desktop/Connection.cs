@@ -32,14 +32,23 @@ internal static partial class Program
             await RunPreConnectCheckAsync(false);
             if (!HandoffCancelled(generation, false) && !connectCheckPending && !serviceBusy && activeTask == null)
                 await PromptPendingServiceRecovery();
-            if (resourcesDisposed || HandoffCancelled(generation, false)) return;
+            if (resourcesDisposed || !preferences.AutoConnect || isSelfTest) return;
+            startupNote = skipStartupAutoConnect ? "本次启动已跳过自动连接。" :
+                HandoffCancelled(generation, false) || userStopped ? "启动期间操作已变化，未自动连接。" :
 #if CHEZHI_LICENSED
-            if (authorizationLocked || licenseManagementPending || !licenseGate.Allowed) return;
+                authorizationLocked || licenseManagementPending || !licenseGate.Allowed ? "授权尚未就绪，请核验后手动连接。" :
 #endif
-            if (ShouldAutoConnectAtStartup(preferences.AutoConnect, skipStartupAutoConnect) && loadedCredential && loadedAtChange == credentialChanges && remember.Checked && !isSelfTest &&
-                !HandoffCancelled(generation,false) && !connectCheckPending && !serviceBusy && activeTask==null &&
-                !userStopped && connect.Enabled && Visible)
+                !loadedCredential ? credentialLoadError ?? "未保存账号，请前往校园网账号页。" :
+                loadedAtChange != credentialChanges || !remember.Checked ? "启动时账号已编辑，请手动连接。" :
+                connectCheckPending || serviceBusy || activeTask!=null || !connect.Enabled ? "已有操作进行中。" :
+                !Visible ? "窗口已收起，请打开后手动连接。" : null;
+            if (startupNote == null)
+            {
+                startupNote = "已发起自动连接。";
                 await ConnectCommandAsync();
+            }
+            else if (activeTask == null && !serviceBusy && !exitRequested && !powerSuspended)
+                SetStatus("未自动连接 · " + startupNote, DesktopTheme.ToneWarn);
         }
         private bool CanShowIdleEnvironmentStatus()
         {

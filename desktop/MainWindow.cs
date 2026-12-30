@@ -62,6 +62,7 @@ internal static partial class Program
                 channel.SelectedIndex = saved.Channel - 1; loadedCredential = true;
                 remember.Checked = true;
                 loadedAtChange = credentialChanges;
+                RecordSaved(saved.Username, loadedAtChange);
             }
             catch (CredentialStoreBusyException) { credentialLoadError = "保存的账号正在被另一个操作使用，请稍后重新打开程序。"; }
             catch { credentialLoadError = "读取已保存的账号失败，原记录未改动。请确认 Windows 用户。"; }
@@ -369,7 +370,9 @@ internal static partial class Program
             var accountHelp=SupportArea();
             var hotspotHelp=SupportArea();
             var security=new PageGroup(accountHelp,"");
-            var storeAccount=PageControls.PageButton("保存账号",SaveAccountClicked,true);
+            accountAction=PageControls.PageButton("立即连接",AccountActionClicked,true);
+            accountSummary=security.Add("连接账号","",accountAction);
+            var storeAccount=PageControls.PageButton("保存账号",SaveAccountClicked);
             save.EnabledChanged+=delegate { storeAccount.Enabled=save.Enabled; };
             security.Add("保存登录信息","使用当前 Windows 用户加密保存。仅本次使用可跳过。",storeAccount);
             security.Add("清除本机记录","取消勾选不会清除记录。清除后不影响当前连接。",
@@ -522,9 +525,9 @@ internal static partial class Program
             catch { credentialLoadError = "无法访问账号存储目录。"; }
             if (isSelfTest) LoadAccountAsync().GetAwaiter().GetResult();
             else loadingCredentials = true;
-            account.TextChanged += delegate { credentialChanges++; };
-            password.TextChanged += delegate { credentialChanges++; };
-            channel.SelectedIndexChanged += delegate { credentialChanges++; };
+            account.TextChanged += delegate { credentialChanges++; RefreshAccount(); };
+            password.TextChanged += delegate { credentialChanges++; RefreshAccount(); };
+            channel.SelectedIndexChanged += delegate { credentialChanges++; RefreshAccount(); };
 
             tray.Icon = appIcon != null ? appIcon : SystemIcons.Application; // 复用同一个 Icon, 关闭时统一释放
             tray.Text = "澈知科技 - 校园网";
@@ -622,7 +625,7 @@ internal static partial class Program
             stop.Click += StopClicked;
             retryTimer.Tick += RetryTimerTick;
             remember.CheckedChanged += delegate {
-                credentialChanges++;
+                credentialChanges++; RefreshAccount();
                 if (!remember.Checked)
                 {
                     System.Threading.Interlocked.Increment(ref autoSaveGeneration);

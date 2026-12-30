@@ -90,6 +90,7 @@ internal static partial class Program
             stop.Text = view.StopCaption;
             StyleStopArmed(view.Force);
             SyncMainAction();
+            RefreshAccount();
             if (trayStop != null) { trayStop.Enabled = stop.Enabled; trayStop.Text = stop.Text; }
             if (trayRecover != null) trayRecover.Enabled = rights.CanRecover;
             if (recoverEntry != null) recoverEntry.Enabled=rights.CanRecover;

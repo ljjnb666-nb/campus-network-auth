@@ -23,6 +23,64 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
+        private ModernButton accountAction;
+        private Label accountSummary;
+        private string storedAccount, startupNote;
+        private int savedRevision = -1;
+
+        private static string MaskAccount(string value)
+        {
+            if (String.IsNullOrEmpty(value)) return "无";
+            return value.Length < 7 ? "****" : value.Substring(0, 2) + "****" + value.Substring(value.Length - 3);
+        }
+
+        private void RecordSaved(string username, int revision)
+        {
+            storedAccount = MaskAccount(username);
+            savedRevision = revision;
+            loadedCredential = true;
+            credentialLoadError = null;
+            RefreshAccount();
+        }
+
+        private void RefreshAccount()
+        {
+            if (accountSummary == null || resourcesDisposed) return;
+            bool switching = activeTask != null && (activeTask.Username != account.Text ||
+                activeTask.Password != password.Text || activeTask.Channel != channel.SelectedIndex + 1);
+            accountAction.Text = switching ? "停止后切换" : connect.Text;
+            accountAction.Enabled = switching ? CurrentPermissions().Stop == ConnectionStates.StopIntent.StopCore : connect.Enabled;
+            accountSummary.Text = "当前任务  " + (activeTask == null ? "无" : MaskAccount(activeTask.Username)) +
+                "    已保存  " + (storedAccount ?? "无") + "\r\n" +
+                (switching ? "编辑或保存不会切换当前任务。停止后请确认新账号并连接。" :
+                credentialLoadError ?? (loadedCredential && savedRevision == credentialChanges ? "已加密保存。" :
+                remember.Checked ? "明确认证成功后保存。沿用已有会话时请手动保存。" : "当前输入未确认保存。"));
+        }
+
+        private async void AccountActionClicked()
+        {
+            if (!accountAction.Enabled) return;
+            if (activeTask != null)
+            {
+                var task = activeTask;
+                if (CurrentPermissions().Stop == ConnectionStates.StopIntent.StopCore &&
+                    DialogUI.Show(this, "切换账号会中断当前认证和热点联网。停止后请再次点击连接。", "切换账号",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, confirm:"停止认证") == DialogResult.Yes &&
+                    !resourcesDisposed && activeTask == task && CurrentPermissions().Stop == ConnectionStates.StopIntent.StopCore)
+                    StopClicked(stop, EventArgs.Empty);
+                return;
+            }
+            string invalid = ValidateAuthInput(account.Text, password.Text, channel.SelectedIndex + 1);
+            if (invalid != null)
+            {
+                SetStatus(invalid, DesktopTheme.ToneWarn);
+                if (String.IsNullOrWhiteSpace(account.Text)) account.Focus(); else password.Focus();
+                return;
+            }
+            Navigate(Workspace.Home);
+            await ConnectCommandAsync();
+        }
+
         private async Task<bool> SaveCredentialsAsync(bool announce)
         {
             if (account.Text.Length == 0 || password.Text.Length == 0)
@@ -40,12 +98,12 @@ internal static partial class Program
             try
             {
                 var value = new SavedCredential { Username = account.Text, Password = password.Text, Channel = channel.SelectedIndex + 1 };
-                credentialChanges++;
+                int revision = ++credentialChanges;
                 System.Threading.Interlocked.Increment(ref autoSaveGeneration);
                 if (activeTask != null) rememberRevoked = true;
                 await RunCredentialWriteAsync(() => credentials.Save(value));
                 if (resourcesDisposed) return true;
-                credentialLoadError = null; loadedCredential = true;
+                RecordSaved(value.Username, revision);
                 if (announce) SetStatus("已加密保存，仅当前 Windows 用户可读取。", DesktopTheme.ToneOk);
                 return true;
             }
@@ -78,7 +136,7 @@ internal static partial class Program
                 int version = ++credentialChanges;
                 await RunCredentialWriteAsync(() => credentials.Forget());
                 if (resourcesDisposed) return;
-                loadedCredential = false;
+                loadedCredential = false; storedAccount = null; savedRevision = -1; RefreshAccount();
                 if (credentialChanges != version) { SetStatus("已删除保存记录，保留当前输入。", DesktopTheme.ToneOk); return; }
                 remember.Checked = false; account.Clear(); password.Clear();
                 password.UseSystemPasswordChar = true; reveal.Text = "显示";
@@ -113,11 +171,12 @@ internal static partial class Program
             try
             {
                 var value = new SavedCredential { Username = activeTask.Username, Password = activeTask.Password, Channel = activeTask.Channel };
+                int revision = credentialChanges;
                 int version = System.Threading.Interlocked.Increment(ref autoSaveGeneration);
                 await RunCredentialWriteAsync(() => credentials.Save(value,
                     () => System.Threading.Volatile.Read(ref autoSaveGeneration) == version));
                 if (resourcesDisposed || version != autoSaveGeneration) return;
-                credentialLoadError = null; loadedCredential = true;
+                RecordSaved(value.Username, revision);
             }
             catch (CredentialStoreBusyException)
             {
