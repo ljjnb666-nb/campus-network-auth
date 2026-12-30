@@ -156,6 +156,12 @@ internal static partial class Program
                 startupNote ?? (loadedCredential ? "已保存账号，启动时将核验授权及网络环境。" : "尚未保存账号。"),
                 delegate { Navigate(Workspace.Account); });
             if (checkLayout) { using(view.Window) CheckSettingsLayout(view.Window,view.Body,view.Apply); return; }
+            Action endPreview = delegate { previewTheme=null; RefreshTheme(); };
+            view.Theme.SelectedIndexChanged += delegate {
+                if (view.Theme.SelectedIndex < 0 || view.Window.Disposing) return;
+                previewTheme=(ThemeMode)view.Theme.SelectedIndex;
+                RefreshTheme();
+            };
             Func<bool> saveDraft=delegate {
                 if(resourcesDisposed || isSelfTest) return false;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -170,6 +176,7 @@ internal static partial class Program
                     return false;
                 }
 #endif
+                bool loginChanged=false, committed=false;
                 try
                 {
                     var requested = view.Selection();
@@ -182,26 +189,40 @@ internal static partial class Program
                                 "设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                             return false;
                         }
-                        startup = view.Login.Checked;
+                        loginChanged=true;
                     }
-                    PreferenceStore.Save(requested);
-                    ApplyPreferences(requested);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                     bool updatesChanged=view.Updates.Checked!=initialUpdates &&
                         view.Updates.Checked!=PublicUpdatesEnabled;
-                    if (updatesChanged && !SetPublicUpdatesEnabled(view.Updates.Checked))
-                        throw new IOException("无法保存更新设置。");
-                    if (updatesChanged && PublicUpdatesEnabled) CheckStartupUpdate();
+#endif
+                    PreferenceStore.Save(requested, delegate {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                        if (updatesChanged && !SetPublicUpdatesEnabled(view.Updates.Checked))
+                            throw new IOException("无法保存更新设置。");
+#endif
+                    });
+                    committed=true;
+                    startup=view.Login.Checked;
+                    previewTheme=null;
+                    ApplyPreferences(requested);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    initialUpdates=view.Updates.Checked=PublicUpdatesEnabled;
+                    settingsUpdateGeneration=updateChecks.ConsentRevision;
+                    if (updatesChanged && initialUpdates) CheckStartupUpdate();
 #endif
                     return true;
                 }
                 catch (Exception)
                 {
+                    if(loginChanged && !committed)
+                        try { PreferenceStore.ChangeLogin(startup, Application.ExecutablePath); } catch { }
+                    endPreview();
                     bool reloaded = false;
                     try
                     {
                         ApplyPreferences(PreferenceStore.Load());
                         view.Reload(preferences);
+                        endPreview();
                         startup = view.Login.Checked = PreferenceStore.LoginEnabled(Application.ExecutablePath);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                         initialUpdates = view.Updates.Checked = UpdateBuildInfo.PublicUpdatesConfigured && PreferenceStore.AutomaticUpdates();
@@ -215,9 +236,9 @@ internal static partial class Program
                     return false;
                 }
             };
-            view.Cancel.Click+=delegate { leavePreferences=null; Navigate(Workspace.Home); };
+            view.Cancel.Click+=delegate { endPreview(); leavePreferences=null; Navigate(Workspace.Home); };
             view.Apply.Click+=delegate {
-                if(saveDraft()) { leavePreferences=null; Navigate(Workspace.Home); Feedback("设置已保存。"); }
+                if(saveDraft()) view.Apply.Text="已保存";
             };
             Func<bool> confirmDraft=delegate {
                 bool? currentUpdates=updateSelection;
@@ -229,7 +250,15 @@ internal static partial class Program
                     var answer=MessageBox.Show(this,"设置尚未保存。选择“是”保存并离开，“否”放弃修改，或取消并继续编辑。",
                         "未保存的设置",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button3);
                     if(answer==DialogResult.Cancel || (answer==DialogResult.Yes && !saveDraft())) return false;
+                    if(answer==DialogResult.No)
+                    {
+                        view.Reload(preferences);
+                        view.Login.Checked=startup;
+                        if (view.Updates!=null && currentUpdates.HasValue) view.Updates.Checked=currentUpdates.Value;
+                    }
+
                 }
+                endPreview();
                 return true;
             };
             leavePreferences=confirmDraft;
@@ -323,6 +352,11 @@ internal static partial class Program
             refreshTraffic=updateTraffic;
             updateTraffic();
             dialog.Disposed+=delegate { if(refreshTraffic==updateTraffic) refreshTraffic=null; };
+            var timeline = new PageGroup(body,"最近一次连接");
+            timeline.Add("各阶段累计耗时",connectionStages.Count==0 ? "本次启动尚无连接记录。" :
+                String.Join("  ·  ",connectionStages.ToArray()));
+            timeline.Add("恢复情况","本轮已安排重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit +
+                (String.IsNullOrEmpty(lastRecovery) ? "" : "  ·  " + lastRecovery));
             var checks=new PageGroup(body,"检测结果");
             var adapter=checks.Add("网卡与网关","等待检测");
             var dns=checks.Add("电脑 DNS","等待检测");

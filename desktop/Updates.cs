@@ -119,6 +119,7 @@ internal static partial class Program
                 priorOperation: prior))
             {
                 updates.Activity+=RecordUpdate;
+                updates.InstallFailure = () => installFailure;
                 publicUpdatePanel = updates;
                 try { if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate(); }
                 finally { publicUpdatePanel = null; }
@@ -194,7 +195,8 @@ internal static partial class Program
             // termination or transfer consent to a replacement connection.
             while (!Object.ReferenceEquals(completedProcess, owner))
             {
-                if (clock.ElapsedMilliseconds >= 20000 || !stillReady() || resourcesDisposed ||
+                // Worker approval expires in 30s. Reserve 5s for the exit signal.
+                if (clock.ElapsedMilliseconds >= 25000 || !stillReady() || resourcesDisposed ||
                     exitRequested || powerSuspended || !Object.ReferenceEquals(running, owner) ||
                     taskGeneration != generation + 1) return false;
                 await Task.Delay(80);
@@ -208,7 +210,7 @@ internal static partial class Program
         {
             if (resourcesDisposed || IsDisposed || Disposing || serviceBusy || connectCheckPending || activeTask != null ||
                 retryTimer.Enabled || stopping || powerSuspended || serviceProcess.Pending ||
-                state.Auth != ConnectionStates.AuthState.Idle) return false;
+                (state.Auth != ConnectionStates.AuthState.Idle && state.Auth != ConnectionStates.AuthState.Failed)) return false;
             try { return running == null || running.HasExited; }
             catch (InvalidOperationException) { return false; }
             catch (System.ComponentModel.Win32Exception) { return false; }
@@ -217,6 +219,7 @@ internal static partial class Program
 #if CHEZHI_DESKTOP_HANDOFF
         private DesktopInstallHandoff updateHandoff;
         private bool preparingUpdate;
+        private string installFailure;
 
 #if CHEZHI_LICENSED_TEST
         internal bool CheckUpdateAdmissionForTest()
@@ -273,6 +276,7 @@ internal static partial class Program
 
         private async Task<bool> PrepareUpdateHandoffAsync(UpdateOffer offer, Func<bool> allowed = null)
         {
+            installFailure = "有其他操作尚未结束，请稍后重试。";
             if (preparingUpdate || updateHandoff != null) return false;
             preparingUpdate = true;
             DesktopInstallHandoff handoff = null;
@@ -280,10 +284,16 @@ internal static partial class Program
             {
                 var owner = running;
                 int generation = taskGeneration;
+                if (serviceBusy || serviceProcess.Pending)
+                    installFailure = "服务切换尚未确认，请等待操作结束或核对服务状态。";
+                else if (stopping || connectCheckPending || retryTimer.Enabled)
+                    installFailure = "正在连接、重试或停止认证，请等待操作结束。";
                 if (!CanPrepareInstall(owner, generation) || (allowed != null && !allowed()) ||
                     !MayLeavePreferences() || !CanPrepareInstall(owner, generation) ||
                     (allowed != null && !allowed())) return false;
+                installFailure = "未完成联网核验或更新器启动，已保留下载。请检查网络后重试。";
                 handoff = await DesktopInstallHandoff.PrepareAsync(offer.offer_sha256);
+                installFailure = "安装准备已失效或认证退出未确认。请确认网络可用后重试。";
                 if (!await StopAfterInstallReadyAsync(owner, generation,
                     () => handoff.IsWaiting && (allowed == null || allowed()))) return false;
                 updateHandoff = handoff;

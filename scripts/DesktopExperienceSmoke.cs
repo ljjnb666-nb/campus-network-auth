@@ -93,6 +93,8 @@ internal static class DesktopExperienceSmoke
                 if (!window.CheckPageScrollForTest()) return 17;
                 if (!window.CheckSlowEnvironmentForTest()) return 20;
                 Console.WriteLine("SLOW_ENVIRONMENT_PASS");
+                if (!window.CheckCancelObservationForTest()) return 23;
+                Console.WriteLine("CANCEL_OBSERVATION_PASS");
                 if (!window.CheckLaunchResponsivenessForTest()) return 19;
                 Console.WriteLine("LAUNCH_RESPONSIVENESS_PASS");
                 if (!window.CheckInstallStopForTest()) return 18;

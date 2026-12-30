@@ -16,6 +16,13 @@ internal sealed class ServiceProcessMonitor : IDisposable
     private Process child;
     private Action<int, string> complete;
     private bool observing, disposed;
+    private Task<string> stateRead;
+
+    private static string ReadSafely(Func<string> read)
+    {
+        try { return read(); }
+        catch { return null; }
+    }
     internal bool Pending { get { return child != null; } }
 
     internal void Track(Process process, Action<int, string> commit)
@@ -39,7 +46,14 @@ internal sealed class ServiceProcessMonitor : IDisposable
             }
             else if (!process.HasExited) return null;
             int code = process.ExitCode;
-            string actual = await Task.Run(readState);
+            // Poll the same outstanding SCM query after timeout. A late result
+            // cannot release the journal without a confirmed process outcome.
+            if (stateRead != null && !stateRead.IsCompleted) return null;
+            // Discard a result from an earlier timed-out poll and read again.
+            stateRead = Task.Run(() => ReadSafely(readState));
+            if (await Task.WhenAny(stateRead, Task.Delay(5000)) != stateRead) return null;
+            string actual = await stateRead;
+            stateRead = null;
             if (disposed) return null;
             var state = MapServiceState(actual);
             if (state == ConnectionStates.ServiceState.Unknown || state == ConnectionStates.ServiceState.Transitioning)
@@ -61,6 +75,7 @@ internal sealed class ServiceProcessMonitor : IDisposable
     {
         var process = child;
         child = null;
+        stateRead = null;
         complete = null;
         if (process != null) process.Dispose();
     }

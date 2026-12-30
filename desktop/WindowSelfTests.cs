@@ -582,7 +582,11 @@ internal static partial class Program
             bool initial = DesktopTheme.Dark;
             foreach (bool dark in new[] { !initial, initial })
             {
+                statusCard.SetTone(DesktopTheme.ToneFail);
                 SetWindowTheme(dark);
+                if (statusCard.Controls[0].BackColor != statusCard.GetBgColor() ||
+                    received.ForeColor == sent.ForeColor) return false;
+                statusCard.SetTone(DesktopTheme.ToneInfo);
                 if (BackColor != DesktopTheme.FormBgColor || speedCard.BackColor != DesktopTheme.CardBgColor ||
                     (rail.BackColor.GetBrightness() > 0.5f) == dark) return false;
             }
@@ -617,6 +621,34 @@ internal static partial class Program
                     observeHandoff = prior;
                     state.SetHandoff(ConnectionStates.HandoffState.None);
                 }
+            }
+        }
+
+        internal bool CheckCancelObservationForTest()
+        {
+            if (!isSelfTest || running != null || InvokeRequired) return false;
+            var prior = observeHandoff;
+            using (var release = new System.Threading.ManualResetEventSlim())
+            {
+                try
+                {
+                    observeHandoff = delegate {
+                        release.Wait(5000);
+                        return new HandoffObservation(ConnectionStates.ServiceState.Running, 1);
+                    };
+                    userStopped = false;
+                    activeTask = new AuthTask("fixture-user","fixture-pass",1,false);
+                    var work = CheckAndStartAsync(++taskGeneration);
+                    if (!handoffMonitor.Busy) return false;
+                    BeginStop();
+                    if (!PumpTaskForTest(work, 1000) || !handoffMonitor.Busy ||
+                        !CurrentPermissions().CanConnect || activeTask != null) return false;
+                    release.Set();
+                    var clock = Stopwatch.StartNew();
+                    while (handoffMonitor.Busy && clock.ElapsedMilliseconds < 2000) Application.DoEvents();
+                    return !handoffMonitor.Busy && running == null && state.Handoff == ConnectionStates.HandoffState.None;
+                }
+                finally { release.Set(); observeHandoff = prior; }
             }
         }
 
@@ -695,6 +727,13 @@ internal static partial class Program
                     OnCoreExit(stub);
                     if (!PumpTaskForTest(stopTask, 5000) || !stopTask.Result ||
                         !IsIdleForUpdate() || retryTimer.Enabled) return false;
+                    if (!state.TrySetAuth(ConnectionStates.AuthState.Failed, "fixture") ||
+                        !CanPrepareInstall(stub, taskGeneration)) return false;
+                    serviceBusy = true;
+                    bool unsafeFailure = CanPrepareInstall(stub, taskGeneration);
+                    serviceBusy = false;
+                    if (unsafeFailure || !state.TrySetAuth(ConnectionStates.AuthState.Idle, "fixture")) return false;
+                    Console.WriteLine("FAILED_SESSION_INSTALL_PASS");
                     Console.WriteLine("INSTALL_READY_THEN_STOP_PASS");
                     return true;
                 }

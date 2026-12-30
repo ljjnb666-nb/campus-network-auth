@@ -236,6 +236,8 @@ internal sealed class StatusCard : Panel
     public Color GetBgColor() { return DesktopTheme.StatusBackground(currentTone); }
     public Color GetBorderColor() { return DesktopTheme.StatusBorder(currentTone); }
 
+    public void RefreshTone() { SetTone(currentTone); }
+
     public void SetTone(Color tone)
     {
         currentTone = tone;

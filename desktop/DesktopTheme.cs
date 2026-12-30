@@ -16,6 +16,17 @@ internal static class DesktopTheme
     internal static readonly Color ToneWarn = Color.FromArgb(217, 119, 6);
     internal static readonly Color ToneFail = Color.FromArgb(220, 38, 38);
 
+    internal static Color StatusInk(Color tone)
+    {
+        if (!Dark) return tone;
+        if (tone == ToneBusy) return Color.FromArgb(138,186,255);
+        if (tone == ToneOk) return Color.FromArgb(90,214,149);
+        if (tone == ToneWarn) return Color.FromArgb(255,196,101);
+        if (tone == ToneFail) return Color.FromArgb(255,144,144);
+        if (tone == ToneInfo) return Color.FromArgb(183,199,222);
+        return tone;
+    }
+
     internal struct ButtonColors
     {
         internal readonly Color Background, Border, Text;

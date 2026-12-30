@@ -72,6 +72,18 @@ internal static class DesktopSettingsSmoke
         }
         values.Remove("DarkTheme");
         Check(DesktopPreferences.Read(get).FollowTheme,"legacy system theme");
+        var mock = new System.Collections.Generic.Dictionary<string,object>();
+        mock["Chart"]=0;
+        bool rolledBack=false;
+        try
+        {
+            PreferenceStore.SaveValues(DesktopPreferences.Defaults,
+                key => mock.ContainsKey(key) ? mock[key] : null,
+                (key,value) => { if (value==null) mock.Remove(key); else mock[key]=value; },
+                () => { throw new System.IO.IOException("fixture"); });
+        }
+        catch (System.IO.IOException) { rolledBack=true; }
+        Check(rolledBack && mock.Count==1 && Object.Equals(mock["Chart"],0),"settings rollback");
         const string exe = @"C:\test path\app.exe";
         Check(PreferenceStore.OwnsLogin("\"" + exe.ToUpperInvariant() + "\"", exe)
             && !PreferenceStore.OwnsLogin("\"" + exe + "\" --other", exe)

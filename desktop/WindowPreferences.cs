@@ -47,9 +47,12 @@ internal static partial class Program
             catch(Exception) { ArchiveCoreEvent("window_bounds_load_failed"); }
         }
 
+        private ThemeMode? previewTheme;
+
         private bool WantsDarkTheme()
         {
-            return preferences.UseDark(preferences.FollowTheme && PreferenceStore.SystemDark(), SystemInformation.HighContrast);
+            var theme = previewTheme ?? preferences.Theme;
+            return DesktopPreferences.ResolveDark(theme, theme == ThemeMode.SystemDefault && PreferenceStore.SystemDark(), SystemInformation.HighContrast);
         }
 
         private bool themeQueued;
@@ -83,52 +86,21 @@ internal static partial class Program
             if (DesktopTheme.Dark == dark) return;
             DesktopTheme.Dark = dark;
             ApplyWindowTheme(this);
+            RefreshThemeColors();
             ApplyCaptionTheme();
-            UpdateConnectionPill();
             Invalidate(true);
         }
 
-        // Detail pages are replaced on navigation. Keep their original colors only
-        // while their controls are live, including pages first created in dark mode.
-        private sealed class LightColors
+        private void RefreshThemeColors()
         {
-            internal Color Back, Fore, Link;
+            bool dark = DesktopTheme.Dark;
+            statusCard.RefreshTone();
+            received.ForeColor = DesktopTheme.StatusInk(DesktopTheme.ToneBusy);
+            sent.ForeColor = dark ? Color.FromArgb(202,161,255) : Color.FromArgb(135,75,240);
+            UpdateConnectionPill();
         }
-        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, LightColors> lightColors =
-            new System.Runtime.CompilerServices.ConditionalWeakTable<Control, LightColors>();
 
-        private void ApplyWindowTheme(Control control)
-        {
-            // Capture inherited colors before changing the parent.
-            foreach (Control child in control.Controls) ApplyWindowTheme(child);
-            var link = control as LinkLabel;
-            LightColors original;
-            if (!DesktopTheme.Dark)
-            {
-                if (!lightColors.TryGetValue(control, out original)) return;
-                control.BackColor = original.Back;
-                control.ForeColor = original.Fore;
-                if (link != null) link.LinkColor = original.Link;
-                lightColors.Remove(control);
-                return;
-            }
-            if (lightColors.TryGetValue(control, out original)) return;
-            var back = control.BackColor;
-            var fore = control.ForeColor;
-            original = new LightColors {
-                Back = back == DesktopTheme.FormBgColor ? Color.FromArgb(247,248,255) :
-                    back == DesktopTheme.CardBgColor ? Color.White :
-                    back == DesktopTheme.AccentSurface ? Color.FromArgb(237,244,255) : back,
-                Fore = fore == DesktopTheme.Ink ? Color.FromArgb(23,30,54) : fore,
-                Link = link == null ? Color.Empty : link.LinkColor
-            };
-            lightColors.Add(control, original);
-            if (control is ThroughputGraph) control.BackColor = DesktopTheme.CardBgColor;
-            else if (back.A != 0 && back.GetBrightness() > 0.65f)
-                control.BackColor = back == Color.FromArgb(247,248,255) ? DesktopTheme.FormBgColor :
-                    back.B - back.R > 14 ? DesktopTheme.AccentSurface : DesktopTheme.CardBgColor;
-            if (fore.GetBrightness() < 0.57f) control.ForeColor = DesktopTheme.Ink;
-            if (link != null) link.LinkColor = Color.LightSkyBlue;
-        }
+        private readonly WindowThemePalette palette = new WindowThemePalette();
+        private void ApplyWindowTheme(Control control) { palette.Apply(control); }
     }
 }

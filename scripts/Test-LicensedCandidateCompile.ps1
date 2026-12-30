@@ -109,6 +109,13 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Independent desktop workflows failed to compile' }
     & $workflowProbe
     if ($LASTEXITCODE) { throw 'Desktop workflow regression' }
+    $panelProbe=Join-Path $temp 'retention.exe'
+    $panelFiles=@('updater/desktop/UpdateProtocol.cs','updater/desktop/UpdatePanel.cs','scripts/UpdateRetentionSmoke.cs') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:exe /define:CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL "/out:$panelProbe" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll $panelFiles
+    if ($LASTEXITCODE) { throw 'Update retention fixture compile failed' }
+    & $panelProbe
+    if ($LASTEXITCODE) { throw 'Update retention regression' }
     $settingsFiles=@('ConnectionStates.cs','desktop/DesktopPreferences.cs','desktop/PreferenceStore.cs',
         'desktop/TrafficCounters.cs','desktop/OperationView.cs','desktop/WindowLifetime.cs',
         'scripts/DesktopSettingsSmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }

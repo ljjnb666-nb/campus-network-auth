@@ -618,7 +618,7 @@ internal static partial class Program
 #if CHEZHI_DESKTOP_HANDOFF
                 using (var updates = new UpdatePanel(null, updateChecks.ObserveManual,
                     DesktopInstallHandoff.IsInstalled() ? (Func<UpdateOffer, Task<bool>>)(offer => PrepareUpdateHandoffAsync(offer)) : null))
-                    { updates.Activity+=RecordUpdate; if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate(); }
+                    { updates.InstallFailure=()=>installFailure; updates.Activity+=RecordUpdate; if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate(); }
 #else
                 using (var updates = new UpdatePanel(null, updateChecks.ObserveManual)) { updates.Activity+=RecordUpdate; updates.ShowDialog(this); }
 #endif
@@ -698,6 +698,7 @@ internal static partial class Program
             BindWindowEvents();
             BuildWorkspace(dashboard);
             ApplyWindowTheme(this);
+            RefreshThemeColors();
             Shown += delegate { ApplyCaptionTheme(); };
             if (loadingCredentials) SetStatus("正在读取已保存的账号…", DesktopTheme.ToneInfo);
             revealTimer.Tick+=delegate { MaskPassword(); };

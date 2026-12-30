@@ -18,13 +18,42 @@ internal static class PreferenceStore
             return key == null ? DesktopPreferences.Defaults : DesktopPreferences.Read(key.GetValue);
     }
 
-    internal static void Save(DesktopPreferences settings)
+    internal static void Save(DesktopPreferences settings, Action finish)
     {
         using (var key = Registry.CurrentUser.CreateSubKey(Path))
         {
-            Action<string,int> write = (name,value) => key.SetValue(name,value,RegistryValueKind.DWord);
-            settings.Write(write);
-            settings.WriteExperience(write);
+            SaveValues(settings, name => key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames),
+                (name,value) => {
+                    if (value == null) key.DeleteValue(name, false);
+                    else key.SetValue(name, value, RegistryValueKind.DWord);
+                }, finish);
+        }
+    }
+
+    // Restore only values still owned by this write. Do not overwrite a
+    // concurrent edit or replace an unexpected registry type.
+    internal static void SaveValues(DesktopPreferences settings, Func<string,object> read,
+        Action<string,object> write, Action finish)
+    {
+        var undo = new System.Collections.Generic.Stack<Action>();
+        Action<string,int> set = (name,value) => {
+            object prior = read(name);
+            if (Object.Equals(prior,value)) return;
+            if (prior != null && !(prior is int)) throw new System.IO.IOException("Unexpected preference type");
+            undo.Push(() => { if (Object.Equals(read(name),value)) write(name,prior); });
+            write(name,value);
+            if (!Object.Equals(read(name),value)) throw new System.IO.IOException("Preference readback failed");
+        };
+        try
+        {
+            settings.Write(set);
+            settings.WriteExperience(set);
+            finish();
+        }
+        catch
+        {
+            foreach (var restore in undo) try { restore(); } catch { }
+            throw;
         }
     }
 

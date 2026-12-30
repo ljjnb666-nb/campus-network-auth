@@ -36,11 +36,13 @@ internal static partial class Program
             RefreshTray(); UpdateHotspotHealth();
             statusPill.UpdateStatus(state.PillText, pillColor);
             railState.Text=state.PillText;
-            railIndicator.ForeColor=pillColor;
+            railIndicator.ForeColor=DesktopTheme.StatusInk(pillColor);
+            string previousTitle=connectionTitle.Text;
             connectionTitle.Text=state.Auth==ConnectionStates.AuthState.Authenticated ?
                 (state.Network==ConnectionStates.NetworkState.InternetAvailable ? "已认证 · 互联网可用" : "已认证 · 网络待确认") : state.PillText;
             RefreshHomeMessage();
-            connectionTitle.ForeColor=pillColor==DesktopTheme.ToneFail || pillColor==DesktopTheme.ToneWarn ? pillColor : DesktopTheme.Ink;
+            if (previousTitle!=connectionTitle.Text) PlaceHome();
+            connectionTitle.ForeColor=pillColor==DesktopTheme.ToneFail || pillColor==DesktopTheme.ToneWarn ? DesktopTheme.StatusInk(pillColor) : DesktopTheme.Ink;
         }
 
         // 连接状态迁移唯一入口：经迁移表校验，非法迁移拒绝并记录（供诊断/测试）

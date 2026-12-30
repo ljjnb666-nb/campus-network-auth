@@ -27,6 +27,7 @@
         'desktop/OperationView.cs',
         'desktop/WindowLifetime.cs',
         'desktop/WindowPreferences.cs',
+        'desktop/WindowThemePalette.cs',
         'desktop/TrayStatus.cs',
         'desktop/OperationStatus.cs',
         'desktop/LicenseManagement.cs',

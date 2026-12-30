@@ -145,10 +145,14 @@ internal static partial class Program
 
         private readonly Stopwatch connectionClock = new Stopwatch();
         private bool measureFirstOnline;
+        private readonly List<string> connectionStages = new List<string>();
         private void MarkStage(string phase)
         {
-            if (connectionClock.IsRunning)
-                ArchiveCoreEvent("连接耗时 +" + connectionClock.ElapsedMilliseconds + " ms  " + phase);
+            if (!connectionClock.IsRunning || !measureFirstOnline) return;
+            string entry = phase + " +" + connectionClock.ElapsedMilliseconds + " ms";
+            if (connectionStages.Count == 12) connectionStages.RemoveAt(0);
+            connectionStages.Add(entry);
+            ArchiveCoreEvent("连接耗时 " + entry);
         }
 
         private async Task ConnectCommandAsync(bool startup=false)
@@ -233,13 +237,19 @@ internal static partial class Program
             return false;
         }
 
+        // Only detached, read-only observations may return before their worker.
+        // Launch, licensing and service mutation retain ownership until settled.
+        private TaskCompletionSource<bool> cancelObservation;
+
         private async Task CheckAndStartAsync(int generation)
         {
             if (HandoffCancelled(generation, true) || serviceBusy || connectCheckPending) return;
             bool automaticRetry = recovery.Checking;
+            connectionStages.Clear();
             connectionClock.Restart();
             measureFirstOnline = true;
             MarkStage("开始");
+            cancelObservation = new TaskCompletionSource<bool>();
             connectCheckPending = true;
             RefreshOperationPermissions();
             state.TrySetAuth(ConnectionStates.AuthState.Idle, "new preflight");
@@ -258,6 +268,7 @@ internal static partial class Program
             }
             finally
             {
+                cancelObservation = null;
                 connectCheckPending = false;
                 if (!IsDisposed && !Disposing)
                 {

@@ -26,7 +26,7 @@ internal sealed class PreferencesPage
         Theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "界面主题" };
         Theme.Items.AddRange(new object[] { "明亮", "暗夜", "跟随系统" });
         Theme.SelectedIndex = (int)preferences.Theme;
-        display.Add("界面主题", "保存后立即生效。跟随系统时，配色随 Windows 应用模式切换。", Theme);
+        display.Add("界面主题", "选择后预览，保存后保留。跟随系统时同步 Windows 应用模式。", Theme);
         chart = PageControls.Option(display, "实时网速", "在主页显示最近 60 秒的上传和下载曲线。", preferences.Chart);
         rememberWindow=PageControls.Option(display,"记住窗口位置","在可用显示器上恢复上次窗口大小和位置。",preferences.RememberWindow);
         binaryUnits = PageControls.Option(display,"二进制流量单位","开启使用 KiB、MiB，关闭使用 KB、MB。",preferences.BinaryUnits);
@@ -50,6 +50,10 @@ internal sealed class PreferencesPage
         Body.Controls.Add(new Panel { Size = new Size(1, Body.Padding.Bottom + 10), Margin = Padding.Empty });
         Apply = PageControls.PanelButton("保存设置", primary:true);
         Cancel = PageControls.PanelButton("取消");
+        foreach (var option in new[] {Login,Updates,QuietStart,CloseToTray,TrayHint,NotifyConnected,
+            NotifyOffline,NotifyFailed,NotifyRestored,rememberWindow,binaryUnits,latency,chart,retry,auto})
+            if (option != null) option.CheckedChanged += delegate { Apply.Text="保存设置"; };
+        Theme.SelectedIndexChanged += delegate { Apply.Text="保存设置"; };
         var footer = new FlowLayoutPanel {
             Dock=DockStyle.Bottom, AutoSize=true, AutoSizeMode=AutoSizeMode.GrowAndShrink,
             WrapContents=false, Padding=new Padding(20,4,12,6), FlowDirection=FlowDirection.RightToLeft

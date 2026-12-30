@@ -14,7 +14,11 @@ internal sealed class DesktopPreferences
     internal bool FollowTheme { get { return Theme == ThemeMode.SystemDefault; } }
     internal bool UseDark(bool systemDark, bool highContrast)
     {
-        return !highContrast && (Theme == ThemeMode.Dark || (FollowTheme && systemDark));
+        return ResolveDark(Theme, systemDark, highContrast);
+    }
+    internal static bool ResolveDark(ThemeMode theme, bool systemDark, bool highContrast)
+    {
+        return !highContrast && (theme == ThemeMode.Dark || (theme == ThemeMode.SystemDefault && systemDark));
     }
     internal readonly bool QuietStart, CloseToTray, NotifyConnected, NotifyOffline, NotifyFailed, NotifyRestored, TrayHint;
 

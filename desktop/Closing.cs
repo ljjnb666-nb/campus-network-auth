@@ -143,6 +143,7 @@ internal static partial class Program
             taskGeneration++;
             retryTimer.Stop();
             activeTask = null;
+            if (cancelObservation != null) cancelObservation.TrySetResult(true);
         }
 
         private void OnClosing(object sender, FormClosingEventArgs e)

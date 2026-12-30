@@ -370,7 +370,8 @@ internal static partial class Program
             if(activeTask!=null) message+="\r\n任务账号 "+MaskAccount(activeTask.Username);
             if(lastRecovery!=null && counters.InSession) message+=" · "+lastRecovery;
             if(feedback!=null) message+="\r\n"+feedback;
-            connectionDetail.Text=message;
+            bool changed = connectionDetail.Text != message;
+            if(changed) connectionDetail.Text=message;
             string action=retry ? "立即重试" :
 #if CHEZHI_LICENSED
                 authorizationLocked ? "软件授权" :
@@ -379,18 +380,23 @@ internal static partial class Program
                 state.Handoff==ConnectionStates.HandoffState.PreparationRequired ? "查看切换步骤" :
                 state.Auth==ConnectionStates.AuthState.Failed || state.Handoff==ConnectionStates.HandoffState.Blocked ||
                 (counters.InSession && state.Network!=ConnectionStates.NetworkState.InternetAvailable) ? "网络诊断" : null;
-            nextStep.Text=action ?? "";
+            if(nextStep.Text != (action ?? ""))
+            {
+                nextStep.Text=action ?? "";
+                changed=true;
+            }
             nextStep.Visible=action!=null;
-            PlaceHome();
+            if(changed) PlaceHome();
         }
 
         private void SyncMainAction()
         {
             var source=stop.Enabled ? stop : connect;
+            bool resized=mainAction.Text!=source.Text;
             mainAction.Text=source.Text;
             mainAction.Enabled=source.Enabled;
             mainAction.Kind=source==stop && source.Kind==ButtonKind.Danger ? ButtonKind.Normal : source.Kind;
-            PlaceHome();
+            if(resized) PlaceHome();
         }
 
         private bool Navigate(Workspace page)

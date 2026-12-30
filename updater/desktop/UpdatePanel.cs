@@ -75,6 +75,7 @@ internal sealed class UpdatePanel : Form
 #endif
     private readonly Func<UpdateOffer, Task<bool>> onInstall;
     private bool preparingInstall;
+    internal Func<string> InstallFailure { get; set; }
 #endif
     private static readonly Regex ReleaseNoteLinks = new Regex(
         @"(?ix)(?:(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>\u3000-\u9fff]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\:[0-9]+)?(?:/[^\s<>\u3000-\u9fff]*)?)",
@@ -145,7 +146,8 @@ internal sealed class UpdatePanel : Form
         };
 #endif
 #if CHEZHI_LICENSED
-        layout.BackColor=notes.BackColor=Color.White;
+        layout.BackColor=notes.BackColor=DesktopTheme.CardBgColor;
+        notes.ForeColor=DesktopTheme.Ink;
         layout.Padding=Padding.Empty;
         layout.RowStyles[3].Height=0;
         notes.BorderStyle=BorderStyle.None;
@@ -230,7 +232,14 @@ internal sealed class UpdatePanel : Form
         using (var tokenSource = new CancellationTokenSource(budget)) {
             var elapsed = Stopwatch.StartNew();
             operation = tokenSource;
-            SetOffer(null);
+#if CHEZHI_DESKTOP_HANDOFF
+            // Keep the verified download while checking. A successful query
+            // supersedes it unless the exact signed offer is still current.
+            var retained = install.Enabled ? selectedOffer : null;
+            install.Enabled = false;
+            bool received = false;
+#endif
+            download.Enabled = false;
             check.Enabled = false;
             check.Visible = false;
             cancel.Enabled = true;
@@ -248,6 +257,17 @@ internal sealed class UpdatePanel : Form
                 if (elapsed.Elapsed >= budget) throw new OperationCanceledException();
                 if (IsDisposed) return;
                 if (!canUpdate()) { RevokeConsent(); return; }
+#if CHEZHI_DESKTOP_HANDOFF
+                received = true;
+                if (retained != null && offer != null && !String.IsNullOrEmpty(retained.offer_sha256) &&
+                    String.Equals(retained.offer_sha256, offer.offer_sha256, StringComparison.Ordinal))
+                {
+                    selectedOffer = offer;
+                    install.Enabled = true;
+                    state.Text = "已下载并核验版本 " + offer.version;
+                }
+                else
+#endif
                 SetOffer(offer);
                 if (offer == null) {
                     state.Text = result.result == "no-release" ? "检查完成：当前没有已发布版本。" :
@@ -272,7 +292,19 @@ internal sealed class UpdatePanel : Form
                 if (!IsDisposed) {
                     check.Visible = true;
                     if (!canUpdate()) RevokeConsent();
-                    else check.Enabled = true;
+                    else
+                    {
+                        check.Enabled = true;
+#if CHEZHI_DESKTOP_HANDOFF
+                        if (!received && retained != null)
+                        {
+                            install.Enabled = true;
+                            state.Text += " 已保留下载，安装前仍需联网复核。";
+                        }
+                        else if (!received)
+#endif
+                            download.Enabled = !checkOnly && selectedOffer != null && download.Visible;
+                    }
                     cancel.Text = "关闭";
                     cancel.Enabled = true;
                 }
@@ -352,6 +384,7 @@ internal sealed class UpdatePanel : Form
             layout.Controls.Add(transferDetail, 0, 2);
             string heading = "下载更新  " + offer.version;
 #if CHEZHI_LICENSED
+            layout.BackColor=DesktopTheme.CardBgColor;
             DialogUI.Frame(this, heading, 448, 235, layout, primary, close);
 #else
             Text = heading;
@@ -465,7 +498,7 @@ internal sealed class UpdatePanel : Form
 
         if (!canUpdate()) { RevokeConsent(); return; }
         preparingInstall = true;
-        check.Enabled = download.Enabled = install.Enabled = false;
+        cancel.Enabled = check.Enabled = download.Enabled = install.Enabled = false;
         state.Text = "正在联网复核更新，通过后将自动停止认证并安装，请稍候…";
         try {
             if (await onInstall(offer) && !IsDisposed) {
@@ -475,7 +508,8 @@ internal sealed class UpdatePanel : Form
                 return;
             }
             Report(UpdateActivity.Busy,offer.version);
-            if (!IsDisposed) state.Text = "暂时无法交接安装。请检查网络或等待当前操作完成，再点“退出并安装”。";
+            if (!IsDisposed) state.Text = (InstallFailure == null ? null : InstallFailure()) ??
+                "安装准备未完成，已保留下载。请检查网络或稍后重试。";
         }
         catch (DesktopUpdateSpaceException) {
             Report(UpdateActivity.Space,offer.version);
@@ -489,6 +523,7 @@ internal sealed class UpdatePanel : Form
             preparingInstall = false;
             if (!IsDisposed)
             {
+                cancel.Enabled = true;
                 if (!canUpdate()) RevokeConsent();
                 else {
                     check.Enabled = install.Enabled = true;

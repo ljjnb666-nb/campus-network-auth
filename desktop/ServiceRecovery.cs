@@ -42,7 +42,10 @@ internal static partial class Program
         private async Task<HandoffObservation> ReadHandoffAsync(int generation, bool connectionTask, int timeoutMs = 8000)
         {
             if (HandoffCancelled(generation, connectionTask)) return null;
-            var result = await handoffMonitor.ReadAsync(observeHandoff, timeoutMs);
+            var read = handoffMonitor.ReadAsync(observeHandoff, timeoutMs);
+            var cancel = connectionTask ? cancelObservation : null;
+            if (cancel != null && await Task.WhenAny(read, cancel.Task) != read) return null;
+            var result = await read;
             if (HandoffCancelled(generation, connectionTask)) return null;
             if (result != null && result.Observation != null) return result.Observation;
             state.SetService(ConnectionStates.ServiceState.Unknown);
@@ -71,7 +74,10 @@ internal static partial class Program
                     (decision == ConnectionStates.HandoffDecision.WaitForClient ?
                         "等待天翼或旧认证进程正常退出（" + observation.Clients + " 个），" : "等待后台服务完成切换，") +
                     "剩余约 " + remaining + " 秒。", DesktopTheme.ToneBusy, true);
-                await Task.Delay(1000);
+                var cancel = connectionTask ? cancelObservation : null;
+                var delay = Task.Delay(1000);
+                if (cancel == null) await delay;
+                else await Task.WhenAny(delay, cancel.Task);
             }
             return null;
         }
