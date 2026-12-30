@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 #if CHEZHI_LICENSED
-using UpdatePrompt = Program.DialogUI;
+using UpdatePrompt = DialogUI;
 #else
 using UpdatePrompt = System.Windows.Forms.MessageBox;
 #endif
@@ -45,9 +45,9 @@ internal sealed class UpdatePanel : Form
     private readonly Label state = new Label();
     private readonly RichTextBox notes = new RichTextBox { DetectUrls=false };
 #if CHEZHI_LICENSED
-    private readonly Button check = Program.DialogUI.ActionButton("检查更新",true);
-    private readonly Button download = Program.DialogUI.ActionButton("下载更新");
-    private readonly Button cancel = Program.DialogUI.ActionButton("取消下载");
+    private readonly Button check = DialogUI.ActionButton("检查更新",true);
+    private readonly Button download = DialogUI.ActionButton("下载更新");
+    private readonly Button cancel = DialogUI.ActionButton("取消下载");
 #else
     private readonly Button check = new Button();
     private readonly Button download = new Button();
@@ -96,7 +96,7 @@ internal sealed class UpdatePanel : Form
     }
 #if CHEZHI_DESKTOP_HANDOFF
 #if CHEZHI_LICENSED
-    private readonly Button install = Program.DialogUI.ActionButton("退出并安装");
+    private readonly Button install = DialogUI.ActionButton("退出并安装");
 #else
     private readonly Button install = new Button();
 #endif
@@ -188,7 +188,7 @@ internal sealed class UpdatePanel : Form
         layout.RowStyles[3].Height=0;
         notes.BorderStyle=BorderStyle.None;
         notes.TabStop=false;
-        Program.DialogUI.Frame(this,"软件更新",580,390,layout,check,download,cancel
+        DialogUI.Frame(this,"软件更新",580,390,layout,check,download,cancel
 #if CHEZHI_DESKTOP_HANDOFF
             ,install
 #endif
@@ -383,7 +383,7 @@ internal sealed class UpdatePanel : Form
             layout.Controls.Add(transferDetail, 0, 2);
             string heading = "下载更新  " + offer.version;
 #if CHEZHI_LICENSED
-            Program.DialogUI.Frame(this, heading, 448, 235, layout, primary, close);
+            DialogUI.Frame(this, heading, 448, 235, layout, primary, close);
 #else
             Text = heading;
             AccessibleName = heading;
@@ -421,7 +421,7 @@ internal sealed class UpdatePanel : Form
         private static Button Action(string caption, bool primary)
         {
 #if CHEZHI_LICENSED
-            return Program.DialogUI.ActionButton(caption, primary);
+            return DialogUI.ActionButton(caption, primary);
 #else
             return new Button { Text = caption, AutoSize = true };
 #endif

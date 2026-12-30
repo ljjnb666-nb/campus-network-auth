@@ -23,8 +23,6 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow : Form
     {
-        private static readonly Color FormBgColor = Color.FromArgb(247, 248, 255);
-        private static readonly Color CardBgColor = Color.White;
 
         private readonly TextBox account = new TextBox();
         private readonly TextBox password = new TextBox();
@@ -139,11 +137,6 @@ internal static partial class Program
         private TableLayoutPanel mainLayout;
 
         // 状态指示配色: 灰=空闲/提示, 蓝=进行中, 绿=成功, 橙=需注意, 红=失败
-        private static readonly Color ToneInfo = Color.FromArgb(100, 116, 139);
-        private static readonly Color ToneBusy = Color.FromArgb(30, 96, 213);
-        private static readonly Color ToneOk = Color.FromArgb(22, 163, 74);
-        private static readonly Color ToneWarn = Color.FromArgb(217, 119, 6);
-        private static readonly Color ToneFail = Color.FromArgb(220, 38, 38);
 
         private readonly bool skipStartupAutoConnect;
 
@@ -177,13 +170,13 @@ internal static partial class Program
             ControlBox=MinimizeBox=MaximizeBox=true;
             ClientSize = new Size(1050, 714);
             MinimumSize = new Size(500, 430);
-            BackColor = FormBgColor;
+            BackColor = DesktopTheme.FormBgColor;
             Font = new Font("Microsoft YaHei UI", 9F);
             DoubleBuffered = true;
 
-            var root = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(20, 16, 20, 14), BackColor = FormBgColor };
+            var root = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(20, 16, 20, 14), BackColor = DesktopTheme.FormBgColor };
             scrollRoot = root;
-            var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 11, Margin = Padding.Empty, Padding = Padding.Empty, BackColor = FormBgColor, Height = 642 };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 11, Margin = Padding.Empty, Padding = Padding.Empty, BackColor = DesktopTheme.FormBgColor, Height = 642 };
             mainLayout = layout;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52)); // Header
@@ -200,11 +193,11 @@ internal static partial class Program
 
             // Header: three independent columns. Real labels replace fixed-pixel
             // text drawing, so the title and subtitle cannot overlap.
-            var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = FormBgColor };
+            var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = DesktopTheme.FormBgColor };
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
-            var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty, BackColor = FormBgColor };
+            var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty, BackColor = DesktopTheme.FormBgColor };
             heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             heading.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             heading.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
@@ -218,8 +211,8 @@ internal static partial class Program
             layout.Controls.Add(header, 0, 0);
 
             // Auth Card
-            var authCard = new ModernCard { Dock = DockStyle.Fill, BackColor = CardBgColor, Padding=new Padding(8) };
-            var authLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(16, 12, 16, 12), BackColor = CardBgColor, Margin = Padding.Empty };
+            var authCard = new ModernCard { Dock = DockStyle.Fill, BackColor = DesktopTheme.CardBgColor, Padding=new Padding(8) };
+            var authLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(16, 12, 16, 12), BackColor = DesktopTheme.CardBgColor, Margin = Padding.Empty };
             authLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             authLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22)); // Card Title
             authLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); // Account
@@ -228,30 +221,30 @@ internal static partial class Program
             authLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24)); // Remember
             authLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46)); // Actions
 
-            var authHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = CardBgColor };
+            var authHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = DesktopTheme.CardBgColor };
             authHeader.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             authHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             authHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
-            var authTitle = new Label { Text = "登录信息", Dock = DockStyle.Fill, Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold), ForeColor = Color.FromArgb(30, 41, 59), TextAlign = ContentAlignment.MiddleLeft, BackColor = CardBgColor };
-            var authSubtitle = new Label { Text = "Windows 加密保护", Dock = DockStyle.Fill, Font = new Font("Microsoft YaHei UI", 8F), ForeColor = Color.FromArgb(148, 163, 184), TextAlign = ContentAlignment.MiddleRight, BackColor = CardBgColor };
+            var authTitle = new Label { Text = "登录信息", Dock = DockStyle.Fill, Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold), ForeColor = Color.FromArgb(30, 41, 59), TextAlign = ContentAlignment.MiddleLeft, BackColor = DesktopTheme.CardBgColor };
+            var authSubtitle = new Label { Text = "Windows 加密保护", Dock = DockStyle.Fill, Font = new Font("Microsoft YaHei UI", 8F), ForeColor = Color.FromArgb(148, 163, 184), TextAlign = ContentAlignment.MiddleRight, BackColor = DesktopTheme.CardBgColor };
             authTitle.Margin = Padding.Empty; authSubtitle.Margin = new Padding(8, 0, 0, 0); authSubtitle.AutoSize = false;
             authHeader.Controls.Add(authTitle, 0, 0); authHeader.Controls.Add(authSubtitle, 1, 0);
             authLayout.Controls.Add(authHeader, 0, 0);
 
             // Account field
-            account.BorderStyle = BorderStyle.None; account.Font = new Font("Microsoft YaHei UI", 10F); account.Dock = DockStyle.Fill; account.BackColor = CardBgColor;
-            var accountBox = new InputContainer(account) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(10, 3, 10, 3), BackColor = CardBgColor };
+            account.BorderStyle = BorderStyle.None; account.Font = new Font("Microsoft YaHei UI", 10F); account.Dock = DockStyle.Fill; account.BackColor = DesktopTheme.CardBgColor;
+            var accountBox = new InputContainer(account) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(10, 3, 10, 3), BackColor = DesktopTheme.CardBgColor };
             AddField(authLayout, "账号", accountBox, 1);
 
             // Password field
-            password.UseSystemPasswordChar = true; password.BorderStyle = BorderStyle.None; password.Font = new Font("Microsoft YaHei UI", 10F); password.Anchor = AnchorStyles.Left | AnchorStyles.Right; password.Margin = new Padding(0, 0, 4, 0); password.BackColor = CardBgColor;
+            password.UseSystemPasswordChar = true; password.BorderStyle = BorderStyle.None; password.Font = new Font("Microsoft YaHei UI", 10F); password.Anchor = AnchorStyles.Left | AnchorStyles.Right; password.Margin = new Padding(0, 0, 4, 0); password.BackColor = DesktopTheme.CardBgColor;
             reveal.Text = "显示"; reveal.Kind = ButtonKind.Inline; reveal.CornerRadius = 8; reveal.Font = new Font("Microsoft YaHei UI", 8.5F); reveal.Dock = DockStyle.Fill; reveal.Margin = new Padding(2, 1, 0, 1);
-            var passInner = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = CardBgColor };
+            var passInner = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = DesktopTheme.CardBgColor };
             passInner.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             passInner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             passInner.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
             passInner.Controls.Add(password, 0, 0); passInner.Controls.Add(reveal, 1, 0);
-            var passwordBox = new InputContainer(passInner) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(10, 3, 8, 3), BackColor = CardBgColor };
+            var passwordBox = new InputContainer(passInner) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(10, 3, 8, 3), BackColor = DesktopTheme.CardBgColor };
             AddField(authLayout, "密码", passwordBox, 2);
 
             // Channel field
@@ -259,29 +252,29 @@ internal static partial class Program
             // owner-drawn items have a measured height instead of OS default metrics.
             channel.Font = account.Font;
             channel.Items.AddRange(new object[] { "Windows", "Linux", "Android", "iOS", "macOS" }); channel.SelectedIndex = 0;
-            var channelBox = new InputContainer(channel) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(10, 4, 10, 4), BackColor = CardBgColor };
+            var channelBox = new InputContainer(channel) { Dock = DockStyle.Fill, Height = 32, Margin = new Padding(0, 2, 0, 2), Padding = new Padding(10, 4, 10, 4), BackColor = DesktopTheme.CardBgColor };
             AddField(authLayout, "设备类型", channelBox, 3);
 
             // 记住账号密码：仅用户明确勾选后才持久化（连接成功后写入）；默认不勾选。
             // 勾选状态与本地已有记录保持一致；取消勾选不会删除已有记录（用托盘菜单清除）。
             remember.Text = "记住账号和密码（仅当前 Windows 用户可读）";
             remember.AutoSize = false; remember.Dock = DockStyle.Fill; remember.Margin = Padding.Empty;
-            remember.ForeColor = Color.FromArgb(71, 85, 105); remember.BackColor = CardBgColor;
+            remember.ForeColor = Color.FromArgb(71, 85, 105); remember.BackColor = DesktopTheme.CardBgColor;
             remember.TextAlign = ContentAlignment.MiddleLeft; remember.Cursor = Cursors.Hand;
             tips.SetToolTip(remember, "使用 DPAPI 加密。不勾选时凭据只在内存中使用，连接成功也不会写入磁盘。");
             authLayout.Controls.Add(remember, 0, 4);
 
             // Connection action buttons row
-            var actionGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 6, 0, 0), BackColor = CardBgColor };
+            var actionGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 6, 0, 0), BackColor = DesktopTheme.CardBgColor };
             actionGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             actionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
             actionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
             actionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
-            ConfigureButton(connect, "立即连接", ButtonKind.Primary);
+            ButtonLayout.ConfigureButton(connect, "立即连接", ButtonKind.Primary);
             connect.CornerRadius = 6; connect.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold); connect.Dock = DockStyle.Fill; connect.Margin = new Padding(0, 0, 8, 0);
-            ConfigureButton(stop, "停止认证", ButtonKind.Danger);
+            ButtonLayout.ConfigureButton(stop, "停止认证", ButtonKind.Danger);
             stop.CornerRadius = 6; stop.Dock = DockStyle.Fill; stop.Margin = new Padding(0, 0, 8, 0); stop.Enabled = false;
-            ConfigureButton(save, "保存账号", ButtonKind.Normal);
+            ButtonLayout.ConfigureButton(save, "保存账号", ButtonKind.Normal);
             save.CornerRadius = 6; save.Dock = DockStyle.Fill; save.Margin = Padding.Empty;
             actionGrid.Controls.Add(connect, 0, 0); actionGrid.Controls.Add(stop, 1, 0); actionGrid.Controls.Add(save, 2, 0);
             authLayout.Controls.Add(actionGrid, 0, 5);
@@ -289,30 +282,30 @@ internal static partial class Program
             layout.Controls.Add(authCard, 0, 2);
 
             // Tool Card
-            var toolCard = new ModernCard { Dock = DockStyle.Fill, BackColor = CardBgColor, Padding=new Padding(8) };
-            var toolLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(16, 10, 16, 10), BackColor = CardBgColor, Margin = Padding.Empty };
+            var toolCard = new ModernCard { Dock = DockStyle.Fill, BackColor = DesktopTheme.CardBgColor, Padding=new Padding(8) };
+            var toolLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(16, 10, 16, 10), BackColor = DesktopTheme.CardBgColor, Margin = Padding.Empty };
             toolLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             toolLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 20)); // Title
             toolLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); // Buttons
 
-            var toolHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = CardBgColor };
+            var toolHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = DesktopTheme.CardBgColor };
             toolHeader.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             toolHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             toolHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 156));
-            var toolTitle = new Label { Text = "快捷操作", Dock = DockStyle.Fill, Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold), ForeColor = Color.FromArgb(30, 41, 59), TextAlign = ContentAlignment.MiddleLeft, BackColor = CardBgColor };
-            var toolSubtitle = new Label { Text = "服务切换 · 网络共享", Dock = DockStyle.Fill, Font = new Font("Microsoft YaHei UI", 8F), ForeColor = Color.FromArgb(148, 163, 184), TextAlign = ContentAlignment.MiddleRight, BackColor = CardBgColor };
+            var toolTitle = new Label { Text = "快捷操作", Dock = DockStyle.Fill, Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold), ForeColor = Color.FromArgb(30, 41, 59), TextAlign = ContentAlignment.MiddleLeft, BackColor = DesktopTheme.CardBgColor };
+            var toolSubtitle = new Label { Text = "服务切换 · 网络共享", Dock = DockStyle.Fill, Font = new Font("Microsoft YaHei UI", 8F), ForeColor = Color.FromArgb(148, 163, 184), TextAlign = ContentAlignment.MiddleRight, BackColor = DesktopTheme.CardBgColor };
             toolTitle.Margin = Padding.Empty; toolSubtitle.Margin = new Padding(8, 0, 0, 0); toolSubtitle.AutoSize = false;
             toolHeader.Controls.Add(toolTitle, 0, 0); toolHeader.Controls.Add(toolSubtitle, 1, 0);
             toolLayout.Controls.Add(toolHeader, 0, 0);
 
-            var toolGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 4, 0, 0), BackColor = CardBgColor };
+            var toolGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 4, 0, 0), BackColor = DesktopTheme.CardBgColor };
             toolGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             toolGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
             toolGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
             toolGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
-            ConfigureButton(prepare, "准备连接", ButtonKind.Normal); prepare.CornerRadius = 6; prepare.Dock = DockStyle.Fill; prepare.Margin = new Padding(0, 0, 8, 0);
-            ConfigureButton(restore, "恢复天翼", ButtonKind.Normal); restore.CornerRadius = 6; restore.Dock = DockStyle.Fill; restore.Margin = new Padding(0, 0, 8, 0);
-            ConfigureButton(hotspot, "热点设置", ButtonKind.Normal); hotspot.CornerRadius = 6; hotspot.Dock = DockStyle.Fill; hotspot.Margin = Padding.Empty;
+            ButtonLayout.ConfigureButton(prepare, "准备连接", ButtonKind.Normal); prepare.CornerRadius = 6; prepare.Dock = DockStyle.Fill; prepare.Margin = new Padding(0, 0, 8, 0);
+            ButtonLayout.ConfigureButton(restore, "恢复天翼", ButtonKind.Normal); restore.CornerRadius = 6; restore.Dock = DockStyle.Fill; restore.Margin = new Padding(0, 0, 8, 0);
+            ButtonLayout.ConfigureButton(hotspot, "热点设置", ButtonKind.Normal); hotspot.CornerRadius = 6; hotspot.Dock = DockStyle.Fill; hotspot.Margin = Padding.Empty;
             toolGrid.Controls.Add(prepare, 0, 0); toolGrid.Controls.Add(restore, 1, 0); toolGrid.Controls.Add(hotspot, 2, 0);
             toolLayout.Controls.Add(toolGrid, 0, 1);
             toolCard.Controls.Add(toolLayout);
@@ -329,23 +322,23 @@ internal static partial class Program
             dot.Size = new Size(18, 18); dot.Margin = Padding.Empty; dot.Anchor = AnchorStyles.None;
             statusRow.Controls.Add(dot, 0, 0); statusRow.Controls.Add(status, 1, 0);
             statusCard.Controls.Add(statusRow);
-            statusCard.SetTone(ToneInfo);
+            statusCard.SetTone(DesktopTheme.ToneInfo);
             layout.Controls.Add(statusCard, 0, 6);
 
             var metricRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
-                Margin = Padding.Empty, BackColor = CardBgColor };
+                Margin = Padding.Empty, BackColor = DesktopTheme.CardBgColor };
             foreach (Label metric in new[] { downloadRate, uploadRate, gatewayLatency })
             {
                 metricRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3F));
                 metricRow.Controls.Add(metric, metricRow.ColumnStyles.Count - 1, 0);
             }
             metricRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var dashboard = new TableLayoutPanel { Dock=DockStyle.Fill, RowCount=3, ColumnCount=1, Margin=Padding.Empty, BackColor=CardBgColor };
+            var dashboard = new TableLayoutPanel { Dock=DockStyle.Fill, RowCount=3, ColumnCount=1, Margin=Padding.Empty, BackColor=DesktopTheme.CardBgColor };
             dashboard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             dashboard.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
             dashboard.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
             dashboard.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            downloadRate.ForeColor = ToneBusy; uploadRate.ForeColor = Color.FromArgb(135,75,240);
+            downloadRate.ForeColor = DesktopTheme.ToneBusy; uploadRate.ForeColor = Color.FromArgb(135,75,240);
             totals.Text = "在线 —    ·    今日下载 —   上传 —    ·    热点待检查";
             dashboard.Controls.Add(metricRow,0,0); dashboard.Controls.Add(graph,0,1); dashboard.Controls.Add(totals,0,2);
             layout.Controls.Add(dashboard, 0, 8);
@@ -356,14 +349,14 @@ internal static partial class Program
             tips.SetToolTip(gatewayLatency, "到当前 IPv4 默认网关的往返时间。网关不回应时显示“—”。");
 
             // Footer
-            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty, Padding = new Padding(4, 0, 4, 0), BackColor = FormBgColor };
+            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty, Padding = new Padding(4, 0, 4, 0), BackColor = DesktopTheme.FormBgColor };
             footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 85));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 85));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 85));
-            var about = new LinkLabel { Text = "说明与许可", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, LinkColor = Color.FromArgb(37, 99, 235), ActiveLinkColor = Color.FromArgb(29, 78, 216), LinkBehavior = LinkBehavior.HoverUnderline, BackColor = FormBgColor };
-            var exit = new LinkLabel { Text = "退出程序", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, LinkColor = Color.FromArgb(100, 116, 139), ActiveLinkColor = Color.FromArgb(220, 38, 38), LinkBehavior = LinkBehavior.HoverUnderline, BackColor = FormBgColor };
+            var about = new LinkLabel { Text = "说明与许可", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, LinkColor = Color.FromArgb(37, 99, 235), ActiveLinkColor = Color.FromArgb(29, 78, 216), LinkBehavior = LinkBehavior.HoverUnderline, BackColor = DesktopTheme.FormBgColor };
+            var exit = new LinkLabel { Text = "退出程序", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, LinkColor = Color.FromArgb(100, 116, 139), ActiveLinkColor = Color.FromArgb(220, 38, 38), LinkBehavior = LinkBehavior.HoverUnderline, BackColor = DesktopTheme.FormBgColor };
             var settings = new LinkLabel { Text="设置",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,LinkColor=about.LinkColor, LinkBehavior=about.LinkBehavior };
             var diagnose = new LinkLabel { Text="网络诊断",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,LinkColor=about.LinkColor, LinkBehavior=about.LinkBehavior };
             settings.LinkClicked += delegate { ShowPreferences(); };
@@ -378,17 +371,17 @@ internal static partial class Program
             var accountHelp=SupportArea();
             var hotspotHelp=SupportArea();
             var security=new PageGroup(accountHelp,"");
-            var storeAccount=PageButton("保存账号",SaveAccountClicked,true);
+            var storeAccount=PageControls.PageButton("保存账号",SaveAccountClicked,true);
             save.EnabledChanged+=delegate { storeAccount.Enabled=save.Enabled; };
             security.Add("保存登录信息","使用当前 Windows 用户加密保存。仅本次使用可跳过。",storeAccount);
             security.Add("清除本机记录","取消勾选不会清除记录。清除后不影响当前连接。",
-                PageButton("清除记录",ForgetCredentials));
+                PageControls.PageButton("清除记录",ForgetCredentials));
             var sharing=new PageGroup(hotspotHelp,"",true);
             hotspotReading=sharing.Add("Windows 移动热点",hotspotSummary);
             var recovery=new PageGroup(hotspotHelp,"");
             recovery.Add("开启热点前","电脑联网后再开启共享，请遵守校园网使用规则。");
             recovery.Add("切回天翼","先关闭移动热点并停止认证，再选择上方的“恢复天翼”。");
-            recoverEntry=PageButton("核对操作",delegate {
+            recoverEntry=PageControls.PageButton("核对操作",delegate {
                 RefreshOperationPermissions();
                 if(trayRecover!=null && trayRecover.Enabled) trayRecover.PerformClick();
             });
@@ -417,7 +410,7 @@ internal static partial class Program
                             if (rowTable == null || !(rowTable.GetControlFromPosition(0, 0) is Label) ||
                                 !(rowTable.GetControlFromPosition(1, 0) is InputContainer)) continue;
                             Label fieldLabel = (Label)rowTable.GetControlFromPosition(0, 0);
-                            labelWidth = Math.Max(labelWidth, MeasureLine(g, fieldLabel.Text, fieldLabel.Font).Width + px(12));
+                            labelWidth = Math.Max(labelWidth, ControlDrawing.MeasureLine(g, fieldLabel.Text, fieldLabel.Font).Width + px(12));
                         }
                         foreach (Control row in authLayout.Controls)
                         {
@@ -426,28 +419,28 @@ internal static partial class Program
                                 rowTable.ColumnStyles[0].Width = labelWidth;
                         }
 
-                        int pillWidth = Math.Max(px(116), Math.Max(MeasureLine(g, "已联网", statusPill.Font).Width, MeasureLine(g, "等待天翼退出", statusPill.Font).Width) + px(36));
+                        int pillWidth = Math.Max(px(116), Math.Max(ControlDrawing.MeasureLine(g, "已联网", statusPill.Font).Width, ControlDrawing.MeasureLine(g, "等待天翼退出", statusPill.Font).Width) + px(36));
                         header.ColumnStyles[1].Width = pillWidth + px(8);
-                        statusPill.Size = new Size(pillWidth, Math.Max(px(30), MeasureLine(g, "已联网", statusPill.Font).Height + px(8)));
+                        statusPill.Size = new Size(pillWidth, Math.Max(px(30), ControlDrawing.MeasureLine(g, "已联网", statusPill.Font).Height + px(8)));
                         int headingWidth = Math.Max(px(80), available - pillWidth - px(8));
-                        int titleHeight = MeasureWrapped(g, headingTitle.Text, headingTitle.Font, headingWidth) + px(5);
-                        int subHeight = MeasureWrapped(g, headingSub.Text, headingSub.Font, headingWidth) + px(5);
+                        int titleHeight = ControlDrawing.MeasureWrapped(g, headingTitle.Text, headingTitle.Font, headingWidth) + px(5);
+                        int subHeight = ControlDrawing.MeasureWrapped(g, headingSub.Text, headingSub.Font, headingWidth) + px(5);
                         heading.RowStyles[0].Height = titleHeight; heading.RowStyles[1].Height = subHeight;
                         layout.RowStyles[0].Height = Math.Max(px(62), Math.Max(titleHeight + subHeight + px(4), statusPill.Height + px(8)));
 
-                        int authSubtitleWidth = Math.Min(innerWidth / 2, MeasureLine(g, authSubtitle.Text, authSubtitle.Font).Width + px(12));
+                        int authSubtitleWidth = Math.Min(innerWidth / 2, ControlDrawing.MeasureLine(g, authSubtitle.Text, authSubtitle.Font).Width + px(12));
                         authHeader.ColumnStyles[1].Width = authSubtitleWidth;
-                        int authTitleHeight = Math.Max(MeasureWrapped(g, authTitle.Text, authTitle.Font, Math.Max(px(60), innerWidth - authSubtitleWidth)),
-                            MeasureWrapped(g, authSubtitle.Text, authSubtitle.Font, Math.Max(px(60), authSubtitleWidth - authSubtitle.Margin.Horizontal))) + px(12);
+                        int authTitleHeight = Math.Max(ControlDrawing.MeasureWrapped(g, authTitle.Text, authTitle.Font, Math.Max(px(60), innerWidth - authSubtitleWidth)),
+                            ControlDrawing.MeasureWrapped(g, authSubtitle.Text, authSubtitle.Font, Math.Max(px(60), authSubtitleWidth - authSubtitle.Margin.Horizontal))) + px(12);
                         channel.ApplyItemMetrics(g);
                         int fieldHeight = Math.Max(px(44), Math.Max(account.PreferredHeight + accountBox.Padding.Vertical,
                             Math.Max(password.PreferredHeight + passwordBox.Padding.Vertical + px(8),
                             Math.Max(channel.PreferredHeight, channel.Height) + channelBox.Padding.Vertical)) + px(10));
-                        passInner.ColumnStyles[1].Width = Math.Max(px(62), MeasureLine(g, "隐藏", reveal.Font).Width + px(20));
-                        int rememberHeight = Math.Max(px(32), MeasureWrapped(g, remember.Text, remember.Font, Math.Max(px(60), innerWidth - px(62))) + px(12));
-                        int actionButtonHeight = Math.Max(px(48), Math.Max(MeasureLine(g, "立即连接", connect.Font).Height,
-                            Math.Max(MeasureLine(g, "正在停止…", stop.Font).Height, MeasureLine(g, "保存账号", save.Font).Height)) + px(20));
-                        int actionHeight = ReflowButtonGroup(actionGrid, new[] { connect, stop, save },
+                        passInner.ColumnStyles[1].Width = Math.Max(px(62), ControlDrawing.MeasureLine(g, "隐藏", reveal.Font).Width + px(20));
+                        int rememberHeight = Math.Max(px(32), ControlDrawing.MeasureWrapped(g, remember.Text, remember.Font, Math.Max(px(60), innerWidth - px(62))) + px(12));
+                        int actionButtonHeight = Math.Max(px(48), Math.Max(ControlDrawing.MeasureLine(g, "立即连接", connect.Font).Height,
+                            Math.Max(ControlDrawing.MeasureLine(g, "正在停止…", stop.Font).Height, ControlDrawing.MeasureLine(g, "保存账号", save.Font).Height)) + px(20));
+                        int actionHeight = ButtonLayout.ReflowButtonGroup(actionGrid, new[] { connect, stop, save },
                             new[] { "立即连接", "正在停止…", "保存账号" }, new[] { 44F, 28F, 28F },
                             g, innerWidth, actionButtonHeight, px(12)) + actionGrid.Margin.Vertical;
                         authLayout.RowStyles[0].Height = authTitleHeight;
@@ -459,34 +452,34 @@ internal static partial class Program
                         layout.RowStyles[2].Height = authTitleHeight + fieldHeight * 3 + rememberHeight + actionHeight + authLayout.Padding.Vertical + authCard.Padding.Vertical + authCard.Margin.Vertical + px(4);
 
                         int toolInnerWidth = Math.Max(px(120), available - toolCard.Padding.Horizontal - toolLayout.Padding.Horizontal - toolCard.Margin.Horizontal);
-                        int toolSubtitleWidth = Math.Min(toolInnerWidth / 2, MeasureLine(g, toolSubtitle.Text, toolSubtitle.Font).Width + px(12));
+                        int toolSubtitleWidth = Math.Min(toolInnerWidth / 2, ControlDrawing.MeasureLine(g, toolSubtitle.Text, toolSubtitle.Font).Width + px(12));
                         toolHeader.ColumnStyles[1].Width = toolSubtitleWidth;
-                        int toolTitleHeight = Math.Max(MeasureWrapped(g, toolTitle.Text, toolTitle.Font, Math.Max(px(60), toolInnerWidth - toolSubtitleWidth)),
-                            MeasureWrapped(g, toolSubtitle.Text, toolSubtitle.Font, Math.Max(px(60), toolSubtitleWidth - toolSubtitle.Margin.Horizontal))) + px(12);
-                        int toolButtonHeight = ReflowButtonGroup(toolGrid, new[] { prepare, restore, hotspot },
+                        int toolTitleHeight = Math.Max(ControlDrawing.MeasureWrapped(g, toolTitle.Text, toolTitle.Font, Math.Max(px(60), toolInnerWidth - toolSubtitleWidth)),
+                            ControlDrawing.MeasureWrapped(g, toolSubtitle.Text, toolSubtitle.Font, Math.Max(px(60), toolSubtitleWidth - toolSubtitle.Margin.Horizontal))) + px(12);
+                        int toolButtonHeight = ButtonLayout.ReflowButtonGroup(toolGrid, new[] { prepare, restore, hotspot },
                             new[] { "准备连接", "恢复天翼", "热点设置" }, new[] { 33.33F, 33.33F, 33.34F },
-                            g, toolInnerWidth, Math.Max(px(42), Math.Max(MeasureLine(g, "准备连接", prepare.Font).Height,
-                                Math.Max(MeasureLine(g, "恢复天翼", restore.Font).Height, MeasureLine(g, "热点设置", hotspot.Font).Height)) + px(16)),
+                            g, toolInnerWidth, Math.Max(px(42), Math.Max(ControlDrawing.MeasureLine(g, "准备连接", prepare.Font).Height,
+                                Math.Max(ControlDrawing.MeasureLine(g, "恢复天翼", restore.Font).Height, ControlDrawing.MeasureLine(g, "热点设置", hotspot.Font).Height)) + px(16)),
                             px(12)) + toolGrid.Margin.Vertical;
                         toolLayout.RowStyles[0].Height = toolTitleHeight;
                         toolLayout.RowStyles[1].Height = toolButtonHeight;
                         layout.RowStyles[4].Height = toolTitleHeight + toolButtonHeight + toolLayout.Padding.Vertical + toolCard.Padding.Vertical + toolCard.Margin.Vertical + px(4);
                         statusRow.ColumnStyles[0].Width = px(28);
                         dot.Size = new Size(px(18), px(18));
-                        layout.RowStyles[6].Height = Math.Max(px(52), MeasureWrapped(g, status.Text, status.Font,
+                        layout.RowStyles[6].Height = Math.Max(px(52), ControlDrawing.MeasureWrapped(g, status.Text, status.Font,
                             Math.Max(px(80), available - statusRow.Padding.Horizontal - px(36))) + px(18) + statusCard.Margin.Vertical);
-                        footer.ColumnStyles[1].Width = MeasureLine(g, diagnose.Text, diagnose.Font).Width + px(12);
-                        footer.ColumnStyles[2].Width = MeasureLine(g, settings.Text, settings.Font).Width + px(12);
-                        footer.ColumnStyles[3].Width = MeasureLine(g, exit.Text, exit.Font).Width + px(12);
-                        dashboard.RowStyles[0].Height = Math.Max(px(48), 2 * MeasureLine(g, "网关延迟", gatewayLatency.Font).Height + px(10));
+                        footer.ColumnStyles[1].Width = ControlDrawing.MeasureLine(g, diagnose.Text, diagnose.Font).Width + px(12);
+                        footer.ColumnStyles[2].Width = ControlDrawing.MeasureLine(g, settings.Text, settings.Font).Width + px(12);
+                        footer.ColumnStyles[3].Width = ControlDrawing.MeasureLine(g, exit.Text, exit.Font).Width + px(12);
+                        dashboard.RowStyles[0].Height = Math.Max(px(48), 2 * ControlDrawing.MeasureLine(g, "网关延迟", gatewayLatency.Font).Height + px(10));
                         graph.Visible = preferences.Chart;
                         dashboard.RowStyles[1].Height = preferences.Chart ? px(42) : 0;
                         layout.RowStyles[8].Height = dashboard.RowStyles[0].Height + dashboard.RowStyles[1].Height +
-                            MeasureWrapped(g, "在线 100:59:59    ·    今日下载 999.9 GB   上传 999.9 GB    ·    热点状态未知",totals.Font,available) + px(14);
+                            ControlDrawing.MeasureWrapped(g, "在线 100:59:59    ·    今日下载 999.9 GB   上传 999.9 GB    ·    热点状态未知",totals.Font,available) + px(14);
                         layout.RowStyles[10].Height = Math.Max(px(30), Math.Max(
-                            MeasureWrapped(g, about.Text, about.Font, Math.Max(1, available - footer.Padding.Horizontal -
+                            ControlDrawing.MeasureWrapped(g, about.Text, about.Font, Math.Max(1, available - footer.Padding.Horizontal -
                                 (int)(footer.ColumnStyles[1].Width+footer.ColumnStyles[2].Width+footer.ColumnStyles[3].Width) - about.Margin.Horizontal)),
-                            MeasureWrapped(g, exit.Text, exit.Font, Math.Max(1, (int)footer.ColumnStyles[3].Width - exit.Margin.Horizontal))) + px(12));
+                            ControlDrawing.MeasureWrapped(g, exit.Text, exit.Font, Math.Max(1, (int)footer.ColumnStyles[3].Width - exit.Margin.Horizontal))) + px(12));
                         for (int i = 1; i < 10; i += 2) layout.RowStyles[i].Height = px(12);
                         if(workspace!=Workspace.Home)
                         {
@@ -652,7 +645,7 @@ internal static partial class Program
             restore.Click += async delegate { await RunServiceAction(false); };
             hotspot.Click += delegate {
                 try { Process.Start(new ProcessStartInfo { FileName = "ms-settings:network-mobilehotspot", UseShellExecute = true }); }
-                catch { SetStatus("打不开热点设置，请手动前往：Windows 设置 → 网络和 Internet → 移动热点。", ToneWarn); }
+                catch { SetStatus("打不开热点设置，请手动前往：Windows 设置 → 网络和 Internet → 移动热点。", DesktopTheme.ToneWarn); }
             };
             about.LinkClicked += delegate { ShowAbout(); };
             exit.LinkClicked += delegate { exitRequested = true; Close(); };

@@ -7,22 +7,20 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 // No real updater, network, registry or installation. The helper is pinned by the test runner.
-internal static class Program {
-    internal static class DialogUI {
-        internal static int Prompts;
-        internal static DialogResult Reply;
-        internal static Button ActionButton(string text,bool primary=false) { return new Button { Text=text }; }
-        internal static void Frame(Form f,string title,int w,int h,Control body,params Button[] actions) {
-            f.AccessibleName = title;
-            f.ClientSize = new System.Drawing.Size(w,h);
-            f.Controls.Add(body);
-            foreach(var button in actions) f.Controls.Add(button);
-        }
-        internal static DialogResult Show(Form owner,string text,string title,MessageBoxButtons buttons,MessageBoxIcon icon,
-            MessageBoxDefaultButton defaultButton=MessageBoxDefaultButton.Button1,string confirm=null) {
-            Prompts++;
-            return Reply;
-        }
+internal static class DialogUI {
+    internal static int Prompts;
+    internal static DialogResult Reply;
+    internal static Button ActionButton(string text,bool primary=false) { return new Button { Text=text }; }
+    internal static void Frame(Form f,string title,int w,int h,Control body,params Button[] actions) {
+        f.AccessibleName = title;
+        f.ClientSize = new System.Drawing.Size(w,h);
+        f.Controls.Add(body);
+        foreach(var button in actions) f.Controls.Add(button);
+    }
+    internal static DialogResult Show(Form owner,string text,string title,MessageBoxButtons buttons,MessageBoxIcon icon,
+        MessageBoxDefaultButton defaultButton=MessageBoxDefaultButton.Button1,string confirm=null) {
+        Prompts++;
+        return Reply;
     }
 }
 internal sealed class DesktopUpdateSpaceException : IOException {}
@@ -173,7 +171,7 @@ internal static class ManualChoice {
                 Check(p,"error","重试");
                 Require(notes.Text.Length==0,"stale notes survived failed check");
                 Check(p,"offer","最新版本 1.0.9");
-                Require(Program.DialogUI.Prompts==0 && installs==0,"check had side effects");
+                Require(DialogUI.Prompts==0 && installs==0,"check had side effects");
                 Require(!notes.Text.Contains("example.invalid") && !notes.Text.Contains("https://"),"URL in notes");
                 Require(Field<Button>(p,"download").Text=="下载更新","incorrect download action");
                 Environment.SetEnvironmentVariable("MANUAL_FIXTURE","interrupted");
@@ -193,10 +191,10 @@ internal static class ManualChoice {
                     retry.PerformClick();
                     Until(() => Field<Label>(dialog,"networkState").Text.Contains("校验通过"),3,"retry did not finish");
                 });
-                Require(File.Exists("staged") && installs==0 && Program.DialogUI.Prompts==0 && Field<Button>(p,"install").Enabled,"stage");
-                Program.DialogUI.Reply=DialogResult.No;
+                Require(File.Exists("staged") && installs==0 && DialogUI.Prompts==0 && Field<Button>(p,"install").Enabled,"stage");
+                DialogUI.Reply=DialogResult.No;
                 Click(p,"install"); Require(installs==0,"declined install");
-                Program.DialogUI.Reply=DialogResult.Yes;
+                DialogUI.Reply=DialogResult.Yes;
                 Click(p,"install"); Require(installs==1 && Field<Label>(p,"state").Text.Contains("暂时无法交接"),"busy gate");
                 consent=false; p.RevokeConsent();
                 Require(!Field<Button>(p,"install").Enabled,"revoked");

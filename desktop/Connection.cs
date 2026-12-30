@@ -74,13 +74,13 @@ internal static partial class Program
                 presentingIdleResult = true;
                 if (result.TimedOut)
                 {
-                    SetStatus("环境状态检查超时，请稍后重试。", ToneWarn);
+                    SetStatus("环境状态检查超时，请稍后重试。", DesktopTheme.ToneWarn);
                     return;
                 }
                 var observation = result.Observation;
                 if (observation == null)
                 {
-                    SetHandoff(ConnectionStates.HandoffState.Blocked, "环境状态检查失败，请稍后重试。", ToneWarn);
+                    SetHandoff(ConnectionStates.HandoffState.Blocked, "环境状态检查失败，请稍后重试。", DesktopTheme.ToneWarn);
                     return;
                 }
                 state.SetService(observation.Service);
@@ -90,14 +90,14 @@ internal static partial class Program
                 var decision = observation.Decide(ConnectionStates.HandoffIntent.Connect);
                 if (observation.VisibleClient && observation.Service == ConnectionStates.ServiceState.Running)
                 {
-                    SetHandoff(ConnectionStates.HandoffState.OfficialRunning, "检测到官方天翼窗口；当前认证状态未确认。", ToneInfo);
+                    SetHandoff(ConnectionStates.HandoffState.OfficialRunning, "检测到官方天翼窗口；当前认证状态未确认。", DesktopTheme.ToneInfo);
                     return;
                 }
                 if (decision != ConnectionStates.HandoffDecision.Ready)
                 {
                     string blocked = HandoffMessage(decision);
                     SetHandoff(decision == ConnectionStates.HandoffDecision.NeedStopService ?
-                        ConnectionStates.HandoffState.PreparationRequired : ConnectionStates.HandoffState.Blocked, blocked, ToneWarn);
+                        ConnectionStates.HandoffState.PreparationRequired : ConnectionStates.HandoffState.Blocked, blocked, DesktopTheme.ToneWarn);
                     if (showMessage) DialogUI.Show(this, blocked, "暂不能连接", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 else if (!showMessage)
@@ -105,13 +105,13 @@ internal static partial class Program
                     string ready = loadedCredential ? "已载入保存的账号，点击“立即连接”即可。" :
                         "输入校园网账号和密码，点击“立即连接”即可。";
                     SetHandoff(ConnectionStates.HandoffState.Ready, credentialLoadError ?? ready,
-                        credentialLoadError == null ? ToneInfo : ToneWarn);
+                        credentialLoadError == null ? DesktopTheme.ToneInfo : DesktopTheme.ToneWarn);
                 }
             }
             catch
             {
                 if (generation == taskGeneration && observationEpoch == networkEvidence.Epoch && CanReadIdleEnvironment())
-                    SetHandoff(ConnectionStates.HandoffState.Blocked, "环境状态检查失败，请稍后重试。", ToneWarn);
+                    SetHandoff(ConnectionStates.HandoffState.Blocked, "环境状态检查失败，请稍后重试。", DesktopTheme.ToneWarn);
             }
             finally { presentingIdleResult = false; }
         }
@@ -137,10 +137,10 @@ internal static partial class Program
 #endif
             if (!CurrentPermissions().CanConnect) return;
 #if CHEZHI_LICENSED
-            if (licenseManagementPending || licenseGate.Busy) { SetStatus("授权操作正在进行，请稍后。", ToneWarn); return; }
+            if (licenseManagementPending || licenseGate.Busy) { SetStatus("授权操作正在进行，请稍后。", DesktopTheme.ToneWarn); return; }
 #endif
             string invalid = ValidateAuthInput(account.Text, password.Text, channel.SelectedIndex + 1);
-            if (invalid != null) { SetStatus(invalid, ToneWarn); return; }
+            if (invalid != null) { SetStatus(invalid, DesktopTheme.ToneWarn); return; }
             retryTimer.Stop();
             taskGeneration++;
             activeTask = new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, remember.Checked);
@@ -158,7 +158,7 @@ internal static partial class Program
                 var journal = ServiceJournal.Load(ServiceJournal.DefaultPath());
                 if (journal.Invalid || !journal.HasPending)
                 {
-                    SetStatus(journal.Invalid ? "事务记录损坏，不能自动修复；请导出诊断。" : "没有未完成的服务事务。", ToneInfo);
+                    SetStatus(journal.Invalid ? "事务记录损坏，不能自动修复；请导出诊断。" : "没有未完成的服务事务。", DesktopTheme.ToneInfo);
                     return;
                 }
                 BootEvidence boot = await Task.Run((Func<BootEvidence>)ReadBootEvidence);
@@ -168,7 +168,7 @@ internal static partial class Program
                 {
                     SetHandoff(ConnectionStates.HandoffState.Blocked, journal.BootTicks == 0 || journal.BootSequence == 0 ?
                         "旧事务缺少启动代次证据，请导出诊断并人工核对；不能自动解除。" :
-                        "尚未确认完整重启或服务仍未稳定。请先保存工作，通过 Windows 的重启功能重启后再核对。", ToneWarn);
+                        "尚未确认完整重启或服务仍未稳定。请先保存工作，通过 Windows 的重启功能重启后再核对。", DesktopTheme.ToneWarn);
                     return;
                 }
                 if (DialogUI.Show(this, "已检测到新的 Windows 启动代次，当前天翼服务状态为 " + actual +
@@ -178,12 +178,12 @@ internal static partial class Program
                 string latestState = await Task.Run(readServiceState);
                 if (HandoffCancelled(generation, false)) return;
                 if (latestBoot == null || latestBoot.Ticks != boot.Ticks || latestBoot.Sequence != boot.Sequence || latestState != actual)
-                { SetHandoff(ConnectionStates.HandoffState.Blocked, "核对期间状态变化，未修改记录。", ToneWarn); return; }
+                { SetHandoff(ConnectionStates.HandoffState.Blocked, "核对期间状态变化，未修改记录。", DesktopTheme.ToneWarn); return; }
                 journal.ResolveAfterRestart(latestBoot.Ticks, latestBoot.Sequence, latestState);
                 state.SetService(MapServiceState(latestState));
-                SetHandoff(ConnectionStates.HandoffState.None, "遗留事务已记录为中断；请重新选择连接或恢复，未自动执行任何网络操作。", ToneInfo);
+                SetHandoff(ConnectionStates.HandoffState.None, "遗留事务已记录为中断；请重新选择连接或恢复，未自动执行任何网络操作。", DesktopTheme.ToneInfo);
             }
-            catch { if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked, "遗留事务核对失败，记录保持原状，请导出诊断。", ToneWarn); }
+            catch { if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked, "遗留事务核对失败，记录保持原状，请导出诊断。", DesktopTheme.ToneWarn); }
             finally
             {
                 serviceBusy = false;
@@ -198,7 +198,7 @@ internal static partial class Program
             if (!journal.Invalid && !journal.HasPending) return true;
             SetHandoff(ConnectionStates.HandoffState.Blocked,
                 journal.Invalid ? "服务事务记录损坏，请先核对诊断。" :
-                "存在上次尚未确认的服务操作；请使用托盘菜单“核对遗留服务事务”。", ToneWarn);
+                "存在上次尚未确认的服务操作；请使用托盘菜单“核对遗留服务事务”。", DesktopTheme.ToneWarn);
             return false;
         }
 
@@ -220,7 +220,7 @@ internal static partial class Program
             connectCheckPending = true;
             RefreshOperationPermissions();
             state.TrySetAuth(ConnectionStates.AuthState.Idle, "new preflight");
-            SetHandoff(ConnectionStates.HandoffState.Checking, "正在检查天翼服务和残留进程……", ToneInfo, true);
+            SetHandoff(ConnectionStates.HandoffState.Checking, "正在检查天翼服务和残留进程……", DesktopTheme.ToneInfo, true);
             bool ready = false;
             try
             {
@@ -232,28 +232,28 @@ internal static partial class Program
                     string required = releasePolicy.RequiredVersion(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Stopwatch.GetTimestamp());
                     if (required != null)
                     {
-                        SetHandoff(ConnectionStates.HandoffState.Blocked, "当前版本低于发布要求。请从托盘检查更新，安装 " + required + " 或更高版本后再连接。", ToneWarn);
+                        SetHandoff(ConnectionStates.HandoffState.Blocked, "当前版本低于发布要求。请从托盘检查更新，安装 " + required + " 或更高版本后再连接。", DesktopTheme.ToneWarn);
                         return;
                     }
                 }
 #endif
 #if CHEZHI_LICENSED
-                SetStatus("正在核验软件授权…", ToneBusy, true);
+                SetStatus("正在核验软件授权…", DesktopTheme.ToneBusy, true);
                 MarkStage("授权核验");
                 if (!await licenseGate.VerifyAsync(this, !automaticRetry) || HandoffCancelled(generation, true))
                 {
-                    if (!HandoffCancelled(generation, true)) SetHandoff(ConnectionStates.HandoffState.Blocked, licenseGate.Message, ToneWarn);
+                    if (!HandoffCancelled(generation, true)) SetHandoff(ConnectionStates.HandoffState.Blocked, licenseGate.Message, DesktopTheme.ToneWarn);
                     return;
                 }
 #endif
                 MarkStage("环境检查");
-                SetStatus("正在检查天翼服务和残留进程…", ToneBusy, true);
+                SetStatus("正在检查天翼服务和残留进程…", DesktopTheme.ToneBusy, true);
                 var observation = await WaitForHandoffAsync(ConnectionStates.HandoffIntent.Connect, generation, true);
                 if (observation == null || HandoffCancelled(generation, true)) return;
                 var decision = observation.Decide(ConnectionStates.HandoffIntent.Connect);
                 if (decision == ConnectionStates.HandoffDecision.NeedStopService && !automaticRetry)
                 {
-                    SetHandoff(ConnectionStates.HandoffState.PreparationRequired, HandoffMessage(decision), ToneWarn);
+                    SetHandoff(ConnectionStates.HandoffState.PreparationRequired, HandoffMessage(decision), DesktopTheme.ToneWarn);
                     MarkStage("请求切换服务");
                     if (!await RunServiceAction(true, true) || HandoffCancelled(generation, true)) return;
                     observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
@@ -264,18 +264,18 @@ internal static partial class Program
                 if (decision != ConnectionStates.HandoffDecision.Ready)
                 {
                     SetHandoff(decision == ConnectionStates.HandoffDecision.NeedStopService ?
-                        ConnectionStates.HandoffState.PreparationRequired : ConnectionStates.HandoffState.Blocked, HandoffMessage(decision), ToneWarn);
+                        ConnectionStates.HandoffState.PreparationRequired : ConnectionStates.HandoffState.Blocked, HandoffMessage(decision), DesktopTheme.ToneWarn);
                     return;
                 }
                 if (HandoffCancelled(generation, true)) return;
 #if CHEZHI_LICENSED
-                SetStatus("启动前正在复核授权和网络环境…", ToneBusy, true);
+                SetStatus("启动前正在复核授权和网络环境…", DesktopTheme.ToneBusy, true);
                 MarkStage("启动前复核");
                 // Handoff may have interrupted connectivity. Revalidate
                 // before launching; never treat a prior grant as offline permission.
                 if (!await licenseGate.VerifyAsync(this, false) || HandoffCancelled(generation, true))
                 {
-                    if (!HandoffCancelled(generation, true)) SetHandoff(ConnectionStates.HandoffState.Blocked, licenseGate.Message + " 可使用恢复天翼功能。", ToneWarn);
+                    if (!HandoffCancelled(generation, true)) SetHandoff(ConnectionStates.HandoffState.Blocked, licenseGate.Message + " 可使用恢复天翼功能。", DesktopTheme.ToneWarn);
                     return;
                 }
 #endif
@@ -286,7 +286,7 @@ internal static partial class Program
                 if (HandoffCancelled(generation, true)) return;
                 if (observation.Decide(ConnectionStates.HandoffIntent.Connect) != ConnectionStates.HandoffDecision.Ready || !licenseGate.Allowed)
                 {
-                    SetHandoff(ConnectionStates.HandoffState.Blocked, "授权或天翼环境已变化，请重新检查；可恢复天翼。", ToneWarn);
+                    SetHandoff(ConnectionStates.HandoffState.Blocked, "授权或天翼环境已变化，请重新检查；可恢复天翼。", DesktopTheme.ToneWarn);
                     return;
                 }
 #endif
@@ -299,7 +299,7 @@ internal static partial class Program
             catch
             {
                 if (isSelfTest) throw;
-                if (!HandoffCancelled(generation, true)) SetHandoff(ConnectionStates.HandoffState.Blocked, "无法检查天翼环境，请稍后重试。", ToneWarn);
+                if (!HandoffCancelled(generation, true)) SetHandoff(ConnectionStates.HandoffState.Blocked, "无法检查天翼环境，请稍后重试。", DesktopTheme.ToneWarn);
             }
             finally
             {
@@ -340,7 +340,7 @@ internal static partial class Program
                 networkEvidence.Reset();
                 state.SetCore(ConnectionStates.CoreState.Running);
                 state.SetNetwork(ConnectionStates.NetworkState.Unknown);
-                SetAuthState(ConnectionStates.AuthState.Authenticating, "正在连接校园网……", ToneBusy, true);
+                SetAuthState(ConnectionStates.AuthState.Authenticating, "正在连接校园网……", DesktopTheme.ToneBusy, true);
                 Process started = running;
                 int completionQueued = 0;
                 Action complete = delegate {
@@ -361,8 +361,8 @@ internal static partial class Program
             {
                 activeTask = null; state.SetCore(ConnectionStates.CoreState.Exited);
                 state.Failure = ConnectionStates.FailureKind.Runtime;
-                SetAuthState(ConnectionStates.AuthState.Failed, ex is ArgumentException ? ex.Message : "启动认证失败，请重试。", ToneFail);
-                SetStatus(ex is ArgumentException ? ex.Message : "启动认证失败，请重试。", ToneFail);
+                SetAuthState(ConnectionStates.AuthState.Failed, ex is ArgumentException ? ex.Message : "启动认证失败，请重试。", DesktopTheme.ToneFail);
+                SetStatus(ex is ArgumentException ? ex.Message : "启动认证失败，请重试。", DesktopTheme.ToneFail);
                 connect.Text = "立即连接"; RefreshOperationPermissions();
             }
         }
@@ -375,7 +375,7 @@ internal static partial class Program
             if (plan == ConnectionRecovery.Plan.Stop) { activeTask = null; return; }
             if (plan == ConnectionRecovery.Plan.WaitForResume)
             {
-                SetAuthState(ConnectionStates.AuthState.RetryScheduled, "系统休眠期间网络连接中断，唤醒后将自动重试。", ToneWarn);
+                SetAuthState(ConnectionStates.AuthState.RetryScheduled, "系统休眠期间网络连接中断，唤醒后将自动重试。", DesktopTheme.ToneWarn);
                 return;
             }
             ArmAutoRetry();
@@ -387,7 +387,7 @@ internal static partial class Program
             if (delay == 0) { retryTimer.Stop(); activeTask = null; return; }
             retryTimer.Stop(); retryTimer.Interval = delay; retryTimer.Start();
             RefreshOperationPermissions();
-            SetAuthState(ConnectionStates.AuthState.RetryScheduled, "网络连接中断，" + (delay / 1000) + " 秒后自动重试（第 " + recovery.Attempts + "/" + ConnectionRecovery.Limit + " 次）。", ToneWarn, true);
+            SetAuthState(ConnectionStates.AuthState.RetryScheduled, "网络连接中断，" + (delay / 1000) + " 秒后自动重试（第 " + recovery.Attempts + "/" + ConnectionRecovery.Limit + " 次）。", DesktopTheme.ToneWarn, true);
         }
     }
 }

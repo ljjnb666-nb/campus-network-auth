@@ -27,17 +27,17 @@ internal static partial class Program
         {
             if (statusPill == null || statusPill.IsDisposed) return;
             ConnectionStates.AuthState a = state.Auth;
-            Color pillColor = ToneInfo;
-            if (state.PillBusy) pillColor = ToneBusy;
+            Color pillColor = DesktopTheme.ToneInfo;
+            if (state.PillBusy) pillColor = DesktopTheme.ToneBusy;
             else if (a == ConnectionStates.AuthState.Authenticated || a == ConnectionStates.AuthState.AuthenticatedBySession)
-                pillColor = state.Network == ConnectionStates.NetworkState.InternetAvailable ? ToneOk : ToneWarn;
-            else if (a == ConnectionStates.AuthState.Failed) pillColor = ToneFail;
-            else if (state.Handoff == ConnectionStates.HandoffState.Blocked || state.Handoff == ConnectionStates.HandoffState.PreparationRequired || state.Handoff == ConnectionStates.HandoffState.LaunchUnconfirmed) pillColor = ToneWarn;
+                pillColor = state.Network == ConnectionStates.NetworkState.InternetAvailable ? DesktopTheme.ToneOk : DesktopTheme.ToneWarn;
+            else if (a == ConnectionStates.AuthState.Failed) pillColor = DesktopTheme.ToneFail;
+            else if (state.Handoff == ConnectionStates.HandoffState.Blocked || state.Handoff == ConnectionStates.HandoffState.PreparationRequired || state.Handoff == ConnectionStates.HandoffState.LaunchUnconfirmed) pillColor = DesktopTheme.ToneWarn;
             statusPill.UpdateStatus(state.PillText, pillColor);
             railState.Text=state.PillText;
             railIndicator.ForeColor=pillColor;
             connectionTitle.Text=state.PillText;
-            connectionTitle.ForeColor=pillColor==ToneFail || pillColor==ToneWarn ? pillColor : Color.FromArgb(23,30,54);
+            connectionTitle.ForeColor=pillColor==DesktopTheme.ToneFail || pillColor==DesktopTheme.ToneWarn ? pillColor : Color.FromArgb(23,30,54);
         }
 
         // 连接状态迁移唯一入口：经迁移表校验，非法迁移拒绝并记录（供诊断/测试）
@@ -104,7 +104,7 @@ internal static partial class Program
             stop.Tag = armed ? ButtonKind.DangerFilled : ButtonKind.Danger;
             var modern = stop as ModernButton;
             if (modern != null) modern.Kind = (ButtonKind)stop.Tag;
-            else ApplyButtonLook(stop, (ButtonKind)stop.Tag);
+            else ButtonLayout.ApplyButtonLook(stop, (ButtonKind)stop.Tag);
         }
     }
 }

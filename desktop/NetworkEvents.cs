@@ -47,7 +47,7 @@ internal static partial class Program
             if (hadPositiveEvidence && !serviceBusy && !connectCheckPending && !stopping &&
                 !userStopped && !recovery.Terminal &&
                 (state.Auth == ConnectionStates.AuthState.Authenticated || state.Auth == ConnectionStates.AuthState.AuthenticatedBySession))
-                SetStatus(message, ToneWarn);
+                SetStatus(message, DesktopTheme.ToneWarn);
         }
 
         private void SubscribeNetworkChanges()
@@ -160,7 +160,7 @@ internal static partial class Program
                 if (suspended)
                 {
                     retryTimer.Stop();
-                    SetStatus("系统即将休眠，唤醒后继续自动重试。", ToneWarn);
+                    SetStatus("系统即将休眠，唤醒后继续自动重试。", DesktopTheme.ToneWarn);
                 }
                 else ArmAutoRetry();
             }
@@ -168,18 +168,18 @@ internal static partial class Program
             {
                 userStopped = true; activeTask = null; retryTimer.Stop();
                 state.SetHandoff(ConnectionStates.HandoffState.None);
-                SetAuthState(ConnectionStates.AuthState.Idle, "系统电源状态变化，已取消待执行连接或重试，请重新连接。", ToneWarn);
+                SetAuthState(ConnectionStates.AuthState.Idle, "系统电源状态变化，已取消待执行连接或重试，请重新连接。", DesktopTheme.ToneWarn);
             }
             else if (running != null && !Object.ReferenceEquals(running, completedProcess) && !stopping &&
                 !userStopped && !recovery.Terminal)
             {
                 // Existing core may continue its own recovery; no new authentication is launched here.
-                SetStatus(suspended ? "系统即将休眠，网络可达性待确认。" : "系统已唤醒，网络可达性待确认。", ToneWarn);
+                SetStatus(suspended ? "系统即将休眠，网络可达性待确认。" : "系统已唤醒，网络可达性待确认。", DesktopTheme.ToneWarn);
             }
             else if (!suspended && state.Auth == ConnectionStates.AuthState.Idle &&
                 (running == null || Object.ReferenceEquals(running, completedProcess)))
             {
-                SetHandoff(ConnectionStates.HandoffState.None, "系统已唤醒，请按需重新连接。", ToneInfo);
+                SetHandoff(ConnectionStates.HandoffState.None, "系统已唤醒，请按需重新连接。", DesktopTheme.ToneInfo);
                 checkIdleEnvironment = !isSelfTest;
             }
             RefreshOperationPermissions();
@@ -231,10 +231,10 @@ internal static partial class Program
                 using (var g = CreateGraphics()) { sb.AppendLine("DPI: " + g.DpiX); }
                 if (DialogUI.Document(this,"诊断预览 · 仅保存到本机",sb.ToString(),true)!=DialogResult.OK) return;
                 File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
-                SetStatus("诊断信息已导出：" + file, ToneOk);
+                SetStatus("诊断信息已导出：" + file, DesktopTheme.ToneOk);
                 DialogUI.Show(this, "诊断信息已导出（不含账号密码）：\r\n" + file, "导出诊断", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            catch (Exception ex) { SetStatus("诊断导出失败：" + ex.GetType().Name, ToneFail); }
+            catch (Exception ex) { SetStatus("诊断导出失败：" + ex.GetType().Name, DesktopTheme.ToneFail); }
         }
 
         // 连接成功后的按需保存：未勾选"记住账号密码"时不写任何持久化凭据；

@@ -44,14 +44,14 @@ internal static partial class Program
                     authorizationLocked = false;
                     Text = "澈知科技 - 校园网连接";
                     RefreshOperationPermissions();
-                    SetStatus(licenseGate.Message, ToneOk);
+                    SetStatus(licenseGate.Message, DesktopTheme.ToneOk);
                     break;
                 case LicenseReview.Action.Reject:
                     await HandleAuthorizationRejectionAsync();
                     break;
                 case LicenseReview.Action.Warn:
                     RefreshOperationPermissions();
-                    SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), ToneWarn);
+                    SetStatus(licenseGate.Message + (activeSession ? " 当前会话暂不强制中断；新连接需重新验证。" : ""), DesktopTheme.ToneWarn);
                     break;
             }
         }
@@ -68,8 +68,8 @@ internal static partial class Program
                 // Cancel all scheduled starts before requesting graceful
                 // logout. Do not force-kill or hide the stop/recovery UI.
                 // The next evidence tick opens activation after cleanup.
-                try { BeginStop(); SetStatus("授权已被拒绝，正在停止认证并清理连接；完成后请重新激活。", ToneWarn, true); }
-                catch (Exception) { SetStatus("授权已被拒绝，停止请求未完成，请停止认证或恢复天翼。", ToneFail); }
+                try { BeginStop(); SetStatus("授权已被拒绝，正在停止认证并清理连接；完成后请重新激活。", DesktopTheme.ToneWarn, true); }
+                catch (Exception) { SetStatus("授权已被拒绝，停止请求未完成，请停止认证或恢复天翼。", DesktopTheme.ToneFail); }
                 return;
             }
             await RunAuthorizationEntryAsync(false);
@@ -86,7 +86,7 @@ internal static partial class Program
             tray.Visible = true;
             if (!Visible && !isSelfTest) ShowFromTray();
             Text = "澈知科技 - 正在核验授权";
-            SetStatus(checkSaved ? "正在核验已保存的卡密，请稍候。" : "请完成软件授权，或返回主窗口恢复天翼。", ToneBusy, true);
+            SetStatus(checkSaved ? "正在核验已保存的卡密，请稍候。" : "请完成软件授权，或返回主窗口恢复天翼。", DesktopTheme.ToneBusy, true);
             RefreshOperationPermissions();
             bool authorized = false;
             try
@@ -97,7 +97,7 @@ internal static partial class Program
                     if (!authorized && licenseGate.CanRetrySavedVerification &&
                         !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested && !powerSuspended)
                     {
-                        SetStatus("正在重新核验当前卡密，暂缓申请离线授权。", ToneBusy, true);
+                        SetStatus("正在重新核验当前卡密，暂缓申请离线授权。", DesktopTheme.ToneBusy, true);
                         licenseGate.DeferFailedAutomaticLease();
                         authorized = await licenseGate.VerifyAsync(this, false, allowAutomaticLease: false);
                     }
@@ -129,7 +129,7 @@ internal static partial class Program
                         SetStatus(authorizationLocked ? licenseGate.Message + (licenseGate.CanRecheckExistingCard || licenseGate.CanRetrySavedVerification ?
                             " 可重新核验当前卡密，或在“软件授权”中更换卡密。" :
                             " 仅可激活软件、恢复天翼、停止或退出。") : licenseGate.Message,
-                            authorizationLocked ? ToneWarn : ToneOk);
+                            authorizationLocked ? DesktopTheme.ToneWarn : DesktopTheme.ToneOk);
                     }
                 }
             }
@@ -167,14 +167,14 @@ internal static partial class Program
                 if (DialogUI.Show(this, prompt, "软件授权", MessageBoxButtons.YesNo,
                     forget ? MessageBoxIcon.Warning : MessageBoxIcon.Information, confirm:forget ? "清除卡密" : "更换卡密") != DialogResult.Yes) return;
                 if (generation != taskGeneration || !LicenseManagementContextValid()) return;
-                SetStatus(forget ? "正在清除本机卡密…" : "正在核验新卡密…", ToneBusy,true);
+                SetStatus(forget ? "正在清除本机卡密…" : "正在核验新卡密…", DesktopTheme.ToneBusy,true);
                 bool ok = forget ? await licenseGate.ForgetAsync() : await licenseGate.VerifyAsync(this, true, true);
                 if (!resourcesDisposed && !IsDisposed && !Disposing && !exitRequested &&
                     !powerSuspended && generation == taskGeneration)
                 {
                     authorizationLocked = forget ? (ok || authorizationLocked) : !licenseGate.Allowed;
                     Text = authorizationLocked ? "澈知科技 - 授权恢复" : "澈知科技 - 校园网连接";
-                    SetStatus(licenseGate.Message, ok ? (forget ? ToneInfo : ToneOk) : ToneWarn);
+                    SetStatus(licenseGate.Message, ok ? (forget ? DesktopTheme.ToneInfo : DesktopTheme.ToneOk) : DesktopTheme.ToneWarn);
                 }
             }
             finally

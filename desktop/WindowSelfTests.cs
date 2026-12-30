@@ -381,16 +381,16 @@ internal static partial class Program
                     var label = c as Label;
                     if (label != null && label.Text.Length > 0)
                     {
-                        int h = MeasureWrapped(g, label.Text, label.Font, Math.Max(1, label.ClientSize.Width - label.Padding.Horizontal));
+                        int h = ControlDrawing.MeasureWrapped(g, label.Text, label.Font, Math.Max(1, label.ClientSize.Width - label.Padding.Horizontal));
                         if (h > label.ClientSize.Height + 2)
                         { Console.WriteLine("UI_LAYOUT_LABEL_CLIPPED " + stage + " " + label.Text + " " + h + "/" + label.Height + " width=" + label.Width); return false; }
                     }
                     var check = c as CheckBox;
-                    if (check != null && check.Height < MeasureWrapped(g, check.Text, check.Font,
+                    if (check != null && check.Height < ControlDrawing.MeasureWrapped(g, check.Text, check.Font,
                         Math.Max(1, check.ClientSize.Width - (int)((check is PreferenceSwitch ? 62 : 28) * g.DpiX / 96F))))
                     { Console.WriteLine("UI_LAYOUT_CHECKBOX_CLIPPED"); return false; }
                     var button = c as ModernButton;
-                    if (button != null && (MeasureLine(g, button.Text, button.Font).Width > button.ClientSize.Width || MeasureLine(g, button.Text, button.Font).Height > button.ClientSize.Height))
+                    if (button != null && (ControlDrawing.MeasureLine(g, button.Text, button.Font).Width > button.ClientSize.Width || ControlDrawing.MeasureLine(g, button.Text, button.Font).Height > button.ClientSize.Height))
                     { Console.WriteLine("UI_LAYOUT_BUTTON_CLIPPED " + stage + " " + button.Text + " " + button.Size); return false; }
                     var input = c as TextBox;
                     if (input != null && input.Height < input.PreferredHeight)
@@ -400,7 +400,7 @@ internal static partial class Program
                     {
                         int textHeight = 0;
                         foreach (object item in combo.Items)
-                            textHeight = Math.Max(textHeight, MeasureLine(g, combo.GetItemText(item), combo.Font).Height);
+                            textHeight = Math.Max(textHeight, ControlDrawing.MeasureLine(g, combo.GetItemText(item), combo.Font).Height);
                         var adaptive = combo as AdaptiveDeviceCombo;
                         int nativeSelection = adaptive == null ? -1 : adaptive.ReadNativeItemHeight(-1);
                         int nativeList = adaptive == null ? -1 : adaptive.ReadNativeItemHeight(0);
@@ -417,8 +417,8 @@ internal static partial class Program
                         }
                     }
                     var pill = c as StatusPill;
-                    if (pill != null && (MeasureLine(g, "等待天翼退出", pill.Font).Width + (int)Math.Ceiling(30 * g.DpiX / 96F) > pill.ClientSize.Width ||
-                        MeasureLine(g, "等待天翼退出", pill.Font).Height > pill.ClientSize.Height))
+                    if (pill != null && (ControlDrawing.MeasureLine(g, "等待天翼退出", pill.Font).Width + (int)Math.Ceiling(30 * g.DpiX / 96F) > pill.ClientSize.Width ||
+                        ControlDrawing.MeasureLine(g, "等待天翼退出", pill.Font).Height > pill.ClientSize.Height))
                     { Console.WriteLine("UI_LAYOUT_PILL_CLIPPED " + stage); return false; }
                     if (c.Parent != null && c.Parent != scrollRoot &&
                         (c.Left < -2 || c.Top < -2 || c.Right > c.Parent.ClientSize.Width + 2 || c.Bottom > c.Parent.ClientSize.Height + 2))
@@ -529,7 +529,7 @@ internal static partial class Program
                 activeTask = new AuthTask("dummy-user", "dummy-pass", 1, false);
                 userStopped = false; stopping = false; recovery.BeginRun();
                 state.SetCore(ConnectionStates.CoreState.Running);
-                SetAuthState(ConnectionStates.AuthState.Authenticating, "test", ToneInfo);
+                SetAuthState(ConnectionStates.AuthState.Authenticating, "test", DesktopTheme.ToneInfo);
                 OnCoreStatus(stub, "stop_accepted"); Application.DoEvents();
                 bool ok = state.Auth == ConnectionStates.AuthState.Authenticating;
                 OnCoreStatus(stub, "auth_ok"); Application.DoEvents();
@@ -812,8 +812,8 @@ internal static partial class Program
                 recovery.BeginConnection();
                 recovery.Fail(ConnectionStates.FailureKind.Network);
                 activeTask = task;
-                SetAuthState(ConnectionStates.AuthState.Authenticating, "", ToneInfo);
-                SetAuthState(ConnectionStates.AuthState.Failed, "", ToneWarn);
+                SetAuthState(ConnectionStates.AuthState.Authenticating, "", DesktopTheme.ToneInfo);
+                SetAuthState(ConnectionStates.AuthState.Failed, "", DesktopTheme.ToneWarn);
                 ScheduleAutoRetry();
                 if (!retryTimer.Enabled || recovery.Attempts != 1) return false;
 
@@ -827,9 +827,9 @@ internal static partial class Program
 
                 userStopped = false;
                 activeTask = task;
-                SetAuthState(ConnectionStates.AuthState.Authenticating, "", ToneInfo);
+                SetAuthState(ConnectionStates.AuthState.Authenticating, "", DesktopTheme.ToneInfo);
                 await ApplyPowerTransitionAsync(true);
-                SetAuthState(ConnectionStates.AuthState.Failed, "", ToneWarn);
+                SetAuthState(ConnectionStates.AuthState.Failed, "", DesktopTheme.ToneWarn);
                 ScheduleAutoRetry();
                 if (retryTimer.Enabled || recovery.Attempts != 2 || !Object.ReferenceEquals(activeTask, task)) return false;
                 await ApplyPowerTransitionAsync(false);

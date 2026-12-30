@@ -48,7 +48,7 @@ internal static partial class Program
                 if (stopping && running != null && !running.HasExited && grace.Elapsed.TotalSeconds >= WindowLifetime.StopGraceSeconds)
                 {
                     timer.Stop(); RefreshOperationPermissions();
-                    SetStatus("等待停止已超过 " + WindowLifetime.StopGraceSeconds + " 秒。可点“强制结束”，服务器上的会话可能稍后才释放。", ToneFail);
+                    SetStatus("等待停止已超过 " + WindowLifetime.StopGraceSeconds + " 秒。可点“强制结束”，服务器上的会话可能稍后才释放。", DesktopTheme.ToneFail);
                 }
             };
         }
@@ -57,16 +57,16 @@ internal static partial class Program
         {
             if (!isSelfTest)
             {
-                SetStatus("正在读取本机账号…", ToneInfo);
+                SetStatus("正在读取本机账号…", DesktopTheme.ToneInfo);
                 await LoadAccountAsync();
                 if (resourcesDisposed || exitRequested) return;
                 loadingCredentials = false;
                 RefreshOperationPermissions();
             }
             // A11：WMI 检查（冷启动可达数秒）移出 UI 线程，先给即时提示
-            if (credentialLoadError != null) SetStatus(credentialLoadError, ToneWarn);
-            else if (loadedCredential) SetStatus("已载入保存的账号，正在检查天翼服务状态……", ToneOk);
-            else SetStatus("正在检查天翼服务状态……", ToneInfo);
+            if (credentialLoadError != null) SetStatus(credentialLoadError, DesktopTheme.ToneWarn);
+            else if (loadedCredential) SetStatus("已载入保存的账号，正在检查天翼服务状态……", DesktopTheme.ToneOk);
+            else SetStatus("正在检查天翼服务状态……", DesktopTheme.ToneInfo);
             if (!isSelfTest)
             {
 #if CHEZHI_LICENSED
@@ -157,7 +157,7 @@ internal static partial class Program
                 {
                     e.Cancel = true;
                     exitRequested = false;
-                    SetStatus("安装交接已取消。请结束认证或服务操作后重试。", ToneWarn);
+                    SetStatus("安装交接已取消。请结束认证或服务操作后重试。", DesktopTheme.ToneWarn);
                     return;
                 }
             }
@@ -182,7 +182,7 @@ internal static partial class Program
                     e.Cancel = true;
                     exitRequested = false;
                     RefreshOperationPermissions();
-                    SetStatus("正在处理服务操作，请稍候……", ToneWarn, true);
+                    SetStatus("正在处理服务操作，请稍候……", DesktopTheme.ToneWarn, true);
                     return;
                 case WindowLifetime.CloseAction.Exit:
                     CancelConnectionWork();
@@ -204,7 +204,7 @@ internal static partial class Program
             {
                 exitRequested = false;
                 RefreshOperationPermissions();
-                SetStatus("操作状态已变化，请重新确认退出。", ToneWarn);
+                SetStatus("操作状态已变化，请重新确认退出。", DesktopTheme.ToneWarn);
                 return;
             }
             if (target.HasExited)
@@ -224,7 +224,7 @@ internal static partial class Program
                 exitRequested = false;
                 closingAfterStop = false;
                 RefreshOperationPermissions();
-                SetStatus("停止请求发送失败，窗口将保持开启。", ToneFail);
+                SetStatus("停止请求发送失败，窗口将保持开启。", DesktopTheme.ToneFail);
             }
         }
 

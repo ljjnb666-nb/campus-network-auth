@@ -27,13 +27,13 @@ internal static partial class Program
         {
             if (account.Text.Length == 0 || password.Text.Length == 0)
             {
-                SetStatus("请输入校园网账号和密码。", ToneWarn);
+                SetStatus("请输入校园网账号和密码。", DesktopTheme.ToneWarn);
                 if (announce && !isSelfTest) DialogUI.Show(this, status.Text, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return false;
             }
             if (credentials == null)
             {
-                SetStatus("无法访问 Windows 用户配置目录，未保存账号。", ToneFail);
+                SetStatus("无法访问 Windows 用户配置目录，未保存账号。", DesktopTheme.ToneFail);
                 if (announce && !isSelfTest) DialogUI.Show(this, status.Text, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
@@ -46,15 +46,15 @@ internal static partial class Program
                 await RunCredentialWriteAsync(() => credentials.Save(value));
                 if (resourcesDisposed) return true;
                 credentialLoadError = null; loadedCredential = true;
-                if (announce) SetStatus("已加密保存，仅当前 Windows 用户可读取。", ToneOk);
+                if (announce) SetStatus("已加密保存，仅当前 Windows 用户可读取。", DesktopTheme.ToneOk);
                 return true;
             }
             catch (InvalidDataException)
             {
-                SetStatus("保存失败：账号过长，或旧记录无法读取（可先用托盘菜单“清除已保存账号”处理）。", ToneFail);
+                SetStatus("保存失败：账号过长，或旧记录无法读取（可先用托盘菜单“清除已保存账号”处理）。", DesktopTheme.ToneFail);
             }
-            catch (CredentialStoreBusyException) { SetStatus("保存的账号正在被另一个操作使用，请稍后重试保存。", ToneWarn); }
-            catch { SetStatus("加密保存失败，原有记录未改动。", ToneFail); }
+            catch (CredentialStoreBusyException) { SetStatus("保存的账号正在被另一个操作使用，请稍后重试保存。", DesktopTheme.ToneWarn); }
+            catch { SetStatus("加密保存失败，原有记录未改动。", DesktopTheme.ToneFail); }
             if (announce && !isSelfTest) DialogUI.Show(this, status.Text, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
@@ -69,7 +69,7 @@ internal static partial class Program
 
         private async void ForgetCredentials()
         {
-            if (credentials == null) { SetStatus("无法访问已保存的账号。", ToneWarn); return; }
+            if (credentials == null) { SetStatus("无法访问已保存的账号。", DesktopTheme.ToneWarn); return; }
             if (DialogUI.Show(this, "确定删除已保存的账号和密码？（不影响当前连接）", "清除已保存账号", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, confirm:"清除账号") != DialogResult.Yes) return;
             try
             {
@@ -79,53 +79,27 @@ internal static partial class Program
                 await RunCredentialWriteAsync(() => credentials.Forget());
                 if (resourcesDisposed) return;
                 loadedCredential = false;
-                if (credentialChanges != version) { SetStatus("已删除保存记录，保留当前输入。", ToneOk); return; }
+                if (credentialChanges != version) { SetStatus("已删除保存记录，保留当前输入。", DesktopTheme.ToneOk); return; }
                 remember.Checked = false; account.Clear(); password.Clear();
                 password.UseSystemPasswordChar = true; reveal.Text = "显示";
                 credentialLoadError = null; loadedCredential = false;
-                SetStatus("已删除保存的账号密码。", ToneOk);
+                SetStatus("已删除保存的账号密码。", DesktopTheme.ToneOk);
             }
-            catch (CredentialStoreBusyException) { SetStatus("保存的账号正在被另一个操作使用，请稍后重试删除。", ToneWarn); }
-            catch { SetStatus("删除失败：无法安全访问保存的账号。", ToneFail); }
+            catch (CredentialStoreBusyException) { SetStatus("保存的账号正在被另一个操作使用，请稍后重试删除。", DesktopTheme.ToneWarn); }
+            catch { SetStatus("删除失败：无法安全访问保存的账号。", DesktopTheme.ToneFail); }
         }
 
         private static void AddField(TableLayoutPanel layout, string text, Control field, int row)
         {
-            var rowTable = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = CardBgColor };
+            var rowTable = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = DesktopTheme.CardBgColor };
             rowTable.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             rowTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
             rowTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            var label = new Label { Text = text, Dock = DockStyle.Fill, Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(71, 85, 105), Font = new Font("Microsoft YaHei UI", 9.5F), BackColor = CardBgColor };
+            var label = new Label { Text = text, Dock = DockStyle.Fill, Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(71, 85, 105), Font = new Font("Microsoft YaHei UI", 9.5F), BackColor = DesktopTheme.CardBgColor };
             field.Dock = DockStyle.Fill;
             rowTable.Controls.Add(label, 0, 0);
             rowTable.Controls.Add(field, 1, 0);
             layout.Controls.Add(rowTable, 0, row);
-        }
-
-        internal enum ButtonKind { Primary, Normal, Inline, Danger, DangerFilled }
-
-        private static GraphicsPath CreateRoundedPath(Rectangle rect, int radius)
-        {
-            var path = new GraphicsPath();
-            if (rect.Width <= 0 || rect.Height <= 0) return path;
-            if (radius <= 0)
-            {
-                path.AddRectangle(rect);
-                return path;
-            }
-            int d = radius * 2;
-            if (d > rect.Width) d = rect.Width;
-            if (d > rect.Height) d = rect.Height;
-            var arc = new Rectangle(rect.X, rect.Y, d, d);
-            path.AddArc(arc, 180, 90);
-            arc.X = rect.Right - d;
-            path.AddArc(arc, 270, 90);
-            arc.Y = rect.Bottom - d;
-            path.AddArc(arc, 0, 90);
-            arc.X = rect.X;
-            path.AddArc(arc, 90, 90);
-            path.CloseFigure();
-            return path;
         }
 
         private async void SaveAfterAuth()

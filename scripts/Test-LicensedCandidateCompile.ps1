@@ -61,6 +61,19 @@ internal static class CandidateTrust {
         throw 'Desktop compiler inputs differ from desktop/Sources.psd1'
     }
     $sources=(@('Program.cs') + $inputsManifest.Shared + $inputsManifest.Licensed) | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    # The reusable UI must compile without Program, the license gate or the updater.
+    $uiFiles=@('DesktopTheme','ControlDrawing','ButtonLayout','ResponsiveLayout','Controls',
+        'WorkspaceControls','ThroughputGraph','PageControls','DialogUI','DesktopPreferences','PreferencesPage') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root ("desktop/$_.cs"))).Path }
+    $uiLibrary=Join-Path $temp 'desktop-ui.dll'
+    & $csc /nologo /target:library /r:System.Drawing.dll /r:System.Windows.Forms.dll "/out:$uiLibrary" $uiFiles
+    if ($LASTEXITCODE) { throw 'Standalone desktop controls compile failed' }
+    Write-Host 'PASS independent desktop controls and preferences page compile'
+    $layoutProbe=Join-Path $temp 'layout.exe'
+    & $csc /nologo /target:exe /r:System.Drawing.dll "/out:$layoutProbe" (Join-Path $root 'desktop/ResponsiveLayout.cs') (Join-Path $root 'desktop/DesktopTheme.cs') (Join-Path $PSScriptRoot 'DesktopLayoutSmoke.cs')
+    if ($LASTEXITCODE) { throw 'Layout test compile failed' }
+    & $layoutProbe
+    if ($LASTEXITCODE) { throw 'Desktop layout regression' }
     $policyProbe=Join-Path $temp 'desktop-policy.exe'
     $policyFiles=@('ConnectionStates.cs','desktop/ConnectionRecovery.cs','desktop/NetworkEvidence.cs',
         'desktop/IdleEnvironmentMonitor.cs','desktop/LicenseReview.cs','licensing/AuthorizationState.cs','licensing/LicenseRenewalSchedule.cs',

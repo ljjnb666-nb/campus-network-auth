@@ -104,9 +104,9 @@ internal static partial class Program
             {
                 PreferenceStore.SetAutomaticUpdates(enabled);
             }
-            catch (UnauthorizedAccessException) { SetStatus("无法保存更新设置。", ToneWarn); return false; }
-            catch (System.Security.SecurityException) { SetStatus("无法保存更新设置。", ToneWarn); return false; }
-            catch (IOException) { SetStatus("无法保存更新设置。", ToneWarn); return false; }
+            catch (UnauthorizedAccessException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
+            catch (System.Security.SecurityException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
+            catch (IOException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
             publicUpdateConsentGeneration++;
             updateQueryGeneration++;
             if (publicUpdatePanel != null) publicUpdatePanel.RevokeConsent();

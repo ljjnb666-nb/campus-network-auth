@@ -1,0 +1,97 @@
+using System.Drawing;
+
+internal enum ButtonKind { Primary, Normal, Inline, Danger, DangerFilled }
+
+internal static class DesktopTheme
+{
+    internal static readonly Color FormBgColor = Color.FromArgb(247, 248, 255);
+    internal static readonly Color CardBgColor = Color.White;
+    internal static readonly Color ToneInfo = Color.FromArgb(100, 116, 139);
+    internal static readonly Color ToneBusy = Color.FromArgb(30, 96, 213);
+    internal static readonly Color ToneOk = Color.FromArgb(22, 163, 74);
+    internal static readonly Color ToneWarn = Color.FromArgb(217, 119, 6);
+    internal static readonly Color ToneFail = Color.FromArgb(220, 38, 38);
+
+    internal struct ButtonColors
+    {
+        internal readonly Color Background, Border, Text;
+        internal readonly bool DrawBorder;
+
+        internal ButtonColors(Color background, Color border, Color text, bool drawBorder)
+        {
+            Background = background;
+            Border = border;
+            Text = text;
+            DrawBorder = drawBorder;
+        }
+    }
+
+    internal static ButtonColors Button(ButtonKind kind, bool enabled, bool isPressed,
+        bool isHovered, bool focusCue, Color parentColor)
+    {
+        Color back, border, text;
+        bool drawBorder = true;
+
+        if (!enabled)
+        {
+            back = Color.FromArgb(243, 244, 246);
+            border = Color.FromArgb(229, 231, 235);
+            text = Color.FromArgb(156, 163, 175);
+        }
+        else
+        {
+            switch (kind)
+            {
+                case ButtonKind.Inline:
+                    back = isPressed ? Color.FromArgb(220,233,255) :
+                        isHovered || focusCue ? Color.FromArgb(235,242,255) : parentColor;
+                    border = back;
+                    drawBorder = false;
+                    text = ToneBusy;
+                    break;
+                case ButtonKind.Primary:
+                    back = isPressed ? Color.FromArgb(23, 78, 174) : (isHovered ? Color.FromArgb(43, 114, 238) : Color.FromArgb(55, 128, 251));
+                    border = back;
+                    drawBorder = false;
+                    text = Color.White;
+                    break;
+                case ButtonKind.Danger:
+                    back = isPressed ? Color.FromArgb(254, 202, 202) : (isHovered ? Color.FromArgb(254, 226, 226) : Color.FromArgb(255, 245, 245));
+                    border = isHovered ? Color.FromArgb(248, 113, 113) : Color.FromArgb(252, 165, 165);
+                    text = Color.FromArgb(220, 38, 38);
+                    break;
+                case ButtonKind.DangerFilled:
+                    back = isPressed ? Color.FromArgb(185, 28, 28) : (isHovered ? Color.FromArgb(239, 68, 68) : Color.FromArgb(220, 38, 38));
+                    border = back;
+                    drawBorder = false;
+                    text = Color.White;
+                    break;
+                default: // Normal
+                    back = isPressed ? Color.FromArgb(229, 231, 235) : (isHovered ? Color.FromArgb(243, 244, 246) : Color.White);
+                    border = isHovered ? Color.FromArgb(148, 163, 184) : Color.FromArgb(209, 213, 219);
+                    text = Color.FromArgb(51, 65, 85);
+                    break;
+            }
+        }
+
+        return new ButtonColors(back, border, text, drawBorder);
+    }
+
+    internal static Color StatusBackground(Color currentTone)
+    {
+        if (currentTone == ToneOk) return Color.FromArgb(240, 253, 244);
+        if (currentTone == ToneBusy) return Color.FromArgb(239, 246, 255);
+        if (currentTone == ToneWarn) return Color.FromArgb(255, 251, 235);
+        if (currentTone == ToneFail) return Color.FromArgb(254, 242, 242);
+        return Color.FromArgb(248, 250, 252);
+    }
+
+    internal static Color StatusBorder(Color currentTone)
+    {
+        if (currentTone == ToneOk) return Color.FromArgb(187, 247, 208);
+        if (currentTone == ToneBusy) return Color.FromArgb(191, 219, 254);
+        if (currentTone == ToneWarn) return Color.FromArgb(253, 230, 138);
+        if (currentTone == ToneFail) return Color.FromArgb(254, 202, 202);
+        return Color.FromArgb(226, 232, 240);
+    }
+}

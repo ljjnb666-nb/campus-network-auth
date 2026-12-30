@@ -32,7 +32,10 @@
 
 | 修改内容 | 从哪里开始 |
 |---|---|
-| 主窗体与托盘 | desktop/MainWindow.cs、Layout.cs、Controls.cs、DialogUI.cs、Settings.cs |
+| 主窗体与托盘 | desktop/MainWindow.cs、Layout.cs、Closing.cs |
+| 公共控件与弹窗 | desktop/Controls.cs、WorkspaceControls.cs、ThroughputGraph.cs、DialogUI.cs |
+| 主题和绘制 | desktop/DesktopTheme.cs、ControlDrawing.cs、ButtonLayout.cs |
+| 页面和布局 | desktop/PageControls.cs、PreferencesPage.cs、ResponsiveLayout.cs |
 | 连接和退出 | desktop/Connection.cs、ConnectionRecovery.cs、Closing.cs、WindowLifetime.cs |
 | 设置读写 | desktop/DesktopPreferences.cs、PreferenceStore.cs、Settings.cs |
 | 网络变化和空闲检查 | desktop/NetworkEvents.cs、NetworkEvidence.cs、IdleEnvironmentMonitor.cs |
@@ -65,6 +68,13 @@
 - WindowLifetime 决定关闭方式、启动偏好、后台检查间隔和停止等待时间。Closing 负责订阅窗口事件、托盘隐藏、确认退出、系统结束与资源释放。退出确认后再次核对原进程及服务状态。安装交接仍独立核验。
 - scripts/DesktopSettingsSmoke.cs 通过内存模拟保存和读取，在标准版与公开版两个编译分支中覆盖 16 种偏好组合、部分写入失败、异常流量值、启动项归属、按钮权限和关闭方式。该测试不读写真实注册表。
 
+### 第四阶段的界面依赖与回归
+
+- DesktopTheme 管理通用色、按钮交互色和状态卡配色。ControlDrawing 提供圆角、单行测量和换行测量。ButtonLayout 根据控件字体和最长候选文案判断是否需要纵向排列。
+- Controls、WorkspaceControls、ThroughputGraph、PageControls 和 DialogUI 可脱离 Program 与 MainWindow 编译。授权与更新弹窗直接使用 DialogUI。控件不持有授权、认证进程或注册表对象。
+- PreferencesPage 负责展示和编辑草稿。Settings 负责载入、保存、冲突检查和错误恢复。关闭页面时解除页面分组的尺寸变更订阅。主窗口仍负责导航、控件挂载、窗口还原及 DPI 事件。
+- ResponsiveLayout 只接收像素测量值。scripts/Test-LicensedCandidateCompile.ps1 单独编译公共界面及偏好页，并运行 scripts/DesktopLayoutSmoke.cs。在 96、120、144、168、192、240、288 DPI 下计算导航布局、页脚边界、长操作按钮和双列切换。此项不启动窗口，实际字体、缩放和绘制需另行手测。
+
 ### 1.0.4 基线后的本地回归与手测
 
 基线为 `3cfd6b0`。本地基础版、候选版、合成信任的公开版及在线夹具编译通过。离线调度、流量边界、候选隔离测试、手动更新选择夹具及更新器 Go 测试通过。未执行真实授权、安装升级、生产联网、签名和发布。
@@ -75,7 +85,8 @@
 2. 在授权测试环境验证临时占用后的复核。已激活上下文按 15、30、60 秒退避，受定时器和网络变化影响。持续占用后提示手动重试。拒绝和损坏记录不得借此获得授权。
 3. 在配置了获准测试源的版本中检查关于页的自动检查结果。中断下载后确认没有新进展时最多重试八次，恢复后手动续传。取消时检查助手退出前不能并发启动。
 4. 在候选环境切换实时网速、断线重试等偏好，核对取消、保存、重启后的显示及托盘与设置页更新开关的一致性。核对关闭窗口隐藏到托盘、取消退出、服务操作期间退出提示、正常退出和重新打开。
-5. 核对退出及恢复流程。安装升级、保留账号与设备身份、失败回退另按发布清单验收。
+5. 在可用的显示器缩放比例下反复调整窗口宽高，检查横向导航、紧凑侧栏、完整侧栏切换，确认设置页长说明与按钮互不遮挡，保存与取消均可操作。检查最大化、还原和托盘返回后的布局与网速曲线。
+6. 核对退出及恢复流程。安装升级、保留账号与设备身份、失败回退另按发布清单验收。
 
 ## A25 预留（多设备网络管理，仅接口设计）
 

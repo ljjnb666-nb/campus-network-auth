@@ -7,7 +7,6 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Chezhi.Licensing;
-using DialogUI = Program.DialogUI;
 
 // All entrypoints are called on the WinForms thread; worker completion
 // resumes there. Device enrollment always requires the user's consent.

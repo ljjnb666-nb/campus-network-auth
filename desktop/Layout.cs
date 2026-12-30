@@ -23,53 +23,6 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
-        private static Size MeasureLine(Graphics graphics, string value, Font font)
-        {
-            return TextRenderer.MeasureText(graphics, value ?? "", font, new Size(32767, 32767),
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-        }
-
-        private static int MeasureWrapped(Graphics graphics, string value, Font font, int width)
-        {
-            return TextRenderer.MeasureText(graphics, value ?? "", font, new Size(Math.Max(1, width), 32767),
-                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
-        }
-
-        // Use a full-width vertical group only when the regular columns cannot
-        // fit the actual font metrics. No controls are recreated during reflow.
-        private static int ReflowButtonGroup(TableLayoutPanel grid, ModernButton[] buttons,
-            string[] longestLabels, float[] weights, Graphics graphics, int available, int height, int padding)
-        {
-            bool stacked = false;
-            for (int i = 0; i < buttons.Length; i++)
-            {
-                int needed = Math.Max(MeasureLine(graphics, buttons[i].Text, buttons[i].Font).Width,
-                    MeasureLine(graphics, longestLabels[i], buttons[i].Font).Width) + padding * 2 +
-                    (i == buttons.Length - 1 ? 0 : 8); // use the target horizontal margin, not the previous mode
-                if (available * weights[i] / 100F < needed) stacked = true;
-            }
-            int rows = stacked ? buttons.Length : 1, columns = stacked ? 1 : buttons.Length;
-            if (grid.RowCount != rows || grid.ColumnCount != columns)
-            {
-                grid.SuspendLayout();
-                try
-                {
-                    grid.Controls.Clear();
-                    grid.RowStyles.Clear(); grid.ColumnStyles.Clear();
-                    grid.RowCount = rows; grid.ColumnCount = columns;
-                    for (int i = 0; i < rows; i++) grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F / rows));
-                    for (int i = 0; i < columns; i++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, stacked ? 100F : weights[i]));
-                    for (int i = 0; i < buttons.Length; i++) grid.Controls.Add(buttons[i], stacked ? 0 : i, stacked ? i : 0);
-                }
-                finally { grid.ResumeLayout(true); }
-            }
-            // Include a vertical gap in stacked mode; retain a stable horizontal margin.
-            for (int i = 0; i < buttons.Length; i++)
-                buttons[i].Margin = stacked ? new Padding(0, 0, 0, i == buttons.Length - 1 ? 0 : padding / 2) :
-                    new Padding(0, 0, i == buttons.Length - 1 ? 0 : 8, 0);
-            return rows * (height + (stacked ? padding / 2 : 0));
-        }
-
         private void QueueAdaptiveLayout()
         {
             if (restoringWindow || iconic || layoutRefreshQueued || IsDisposed || Disposing || resourcesDisposed || !IsHandleCreated) return;
@@ -88,133 +41,34 @@ internal static partial class Program
         // owns credentials, starts a second sampler or grants operation rights.
         private enum Workspace { Home, Account, Hotspot, All }
         private Workspace workspace;
-        private sealed class WorkspaceSurface : Panel
-        {
-            internal WorkspaceSurface() { DoubleBuffered = true; ResizeRedraw = true; }
-        }
-        private readonly Panel home = new WorkspaceSurface { Dock=DockStyle.Fill, AutoScroll=true, BackColor=FormBgColor };
-        // Buffer nested child windows only on the detail pages. The main form's
-        // DoubleBuffered flag does not cover their native paint operations.
-        private sealed class DetailHost : Panel
-        {
-            protected override CreateParams CreateParams
-            {
-                get
-                {
-                    const int WS_EX_COMPOSITED=0x02000000;
-                    var cp=base.CreateParams;
-                    cp.ExStyle|=WS_EX_COMPOSITED;
-                    return cp;
-                }
-            }
-        }
-        private readonly Panel detail=new DetailHost {Dock=DockStyle.Fill,Visible=false,BackColor=FormBgColor};
+        private readonly Panel home = new WorkspaceSurface { Dock=DockStyle.Fill, AutoScroll=true, BackColor=DesktopTheme.FormBgColor };
+        private readonly Panel detail=new DetailHost {Dock=DockStyle.Fill,Visible=false,BackColor=DesktopTheme.FormBgColor};
         private readonly Panel rail = new Panel { Dock=DockStyle.Left, AutoScroll=false, BackColor=Color.FromArgb(218,224,255) };
         private readonly ModernButton mainAction = new ModernButton { CornerRadius=18 };
-        private readonly Label connectionTitle = HomeLabel("",17,true);
-        private readonly Label connectionDetail = HomeLabel("",10,false);
-        private readonly Label sessionTime = HomeLabel("—",14,true);
-        private readonly Label latency = HomeLabel("—",14,true);
-        private readonly Label latencyTitle = HomeLabel("网关延迟",9,false);
-        private readonly Label hotspotValue = HomeLabel("待检查",13,true);
-        private sealed class SpeedReading : Control
-        {
-            private readonly bool upload;
-            private readonly Font compactFont=new Font("Microsoft YaHei UI",10,FontStyle.Bold);
-            internal SpeedReading(bool up)
-            {
-                upload=up;
-                DoubleBuffered=true;
-                ResizeRedraw=true;
-                Text="—";
-                AccessibleName=up ? "上传速度" : "下载速度";
-                Font=new Font("Microsoft YaHei UI",13,FontStyle.Bold);
-            }
-            protected override void Dispose(bool disposing)
-            {
-                if(disposing) compactFont.Dispose();
-                base.Dispose(disposing);
-            }
-            protected override void OnTextChanged(EventArgs e)
-            {
-                base.OnTextChanged(e); Invalidate();
-            }
-            protected override void OnPaint(PaintEventArgs e)
-            {
-                Graphics g=e.Graphics;
-                string caption=upload ? "上传 " : "下载 ";
-                // Both columns use the same width budget, independent of the live rates.
-                Font face=TextRenderer.MeasureText(g,"下载 ",Font).Width+
-                    TextRenderer.MeasureText(g,"1000.0 MB/s",Font).Width <= Width ? Font : compactFont;
-                int label=TextRenderer.MeasureText(g,caption,face).Width;
-                int value=TextRenderer.MeasureText(g,Text,face).Width;
-                int x=Math.Max(0,(Width-label-value)/2);
-                const TextFormatFlags flags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine;
-                TextRenderer.DrawText(g,caption,face,new Rectangle(x,0,label,Height),ForeColor,flags);
-                x+=label;
-                TextRenderer.DrawText(g,Text,face,new Rectangle(x,0,Math.Max(1,Width-x),Height),
-                    Color.FromArgb(23,30,54),flags);
-            }
-        }
+        private readonly Label connectionTitle = PageControls.HomeLabel("",17,true);
+        private readonly Label connectionDetail = PageControls.HomeLabel("",10,false);
+        private readonly Label sessionTime = PageControls.HomeLabel("—",14,true);
+        private readonly Label latency = PageControls.HomeLabel("—",14,true);
+        private readonly Label latencyTitle = PageControls.HomeLabel("网关延迟",9,false);
+        private readonly Label hotspotValue = PageControls.HomeLabel("待检查",13,true);
         private readonly SpeedReading received=new SpeedReading(false);
         private readonly SpeedReading sent=new SpeedReading(true);
-        private readonly Label daily = HomeLabel("今日流量　—",10,false);
-        private readonly Label pageTitle = HomeLabel("网络连接",18,true);
-        private readonly Label chartTitle = HomeLabel("实时网速",10,true);
-        private readonly Label chartPeriod = HomeLabel("最近 60 秒",9,false);
+        private readonly Label daily = PageControls.HomeLabel("今日流量　—",10,false);
+        private readonly Label pageTitle = PageControls.HomeLabel("网络连接",18,true);
+        private readonly Label chartTitle = PageControls.HomeLabel("实时网速",10,true);
+        private readonly Label chartPeriod = PageControls.HomeLabel("最近 60 秒",9,false);
         private readonly Label[] railSections={
-            HomeLabel("校园网络",9,false),HomeLabel("工具与授权",9,false),HomeLabel("应用",9,false)
+            PageControls.HomeLabel("校园网络",9,false),PageControls.HomeLabel("工具与授权",9,false),PageControls.HomeLabel("应用",9,false)
         };
         private readonly Panel railFooter=new Panel {Dock=DockStyle.Bottom};
-        private readonly Label railState=HomeLabel("未连接",10,true);
-        private readonly Label railVersion=HomeLabel("",9,false);
-        private readonly Label railIndicator=HomeLabel("●",12,true);
+        private readonly Label railState=PageControls.HomeLabel("未连接",10,true);
+        private readonly Label railVersion=PageControls.HomeLabel("",9,false);
+        private readonly Label railIndicator=PageControls.HomeLabel("●",12,true);
         private readonly Panel railRule=new Panel {BackColor=Color.FromArgb(189,200,232)};
         private readonly NavigationButton[] navigation = new NavigationButton[7];
         private TableLayoutPanel graphHost;
         private ModernCard speedCard, connectionCard;
         private bool placingHome;
-
-        private static Label HomeLabel(string text, float size, bool bold)
-        {
-            return new Label { Text=text, AutoSize=false, UseMnemonic=false, TextAlign=ContentAlignment.MiddleLeft,
-                ForeColor=bold ? Color.FromArgb(23,30,54) : Color.FromArgb(85,99,125),
-                Font=new Font("Microsoft YaHei UI",size,bold ? FontStyle.Bold : FontStyle.Regular) };
-        }
-
-        private sealed class NavigationButton : Button
-        {
-            internal bool Selected;
-            internal string Glyph;
-            internal bool Compact;
-            private readonly Font symbol=new Font("Segoe MDL2 Assets",14);
-            internal NavigationButton()
-            {
-                FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0; Cursor=Cursors.Hand;
-                Font=new Font("Microsoft YaHei UI",10.5F);
-                SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw,true);
-            }
-            protected override void Dispose(bool disposing)
-            {
-                if(disposing) symbol.Dispose();
-                base.Dispose(disposing);
-            }
-            protected override void OnPaint(PaintEventArgs e)
-            {
-                Graphics g=e.Graphics;
-                g.Clear(Parent.BackColor); g.SmoothingMode=SmoothingMode.AntiAlias;
-                int pad=Math.Max(2,Height/3);
-                if(Selected || ClientRectangle.Contains(PointToClient(Cursor.Position)) || Focused)
-                    using(var path=CreateRoundedPath(new Rectangle(0,0,Width-1,Height-1),Height/4))
-                    using(var brush=new SolidBrush(Selected ? Color.FromArgb(60,133,255) : Color.FromArgb(241,246,255)))
-                        g.FillPath(brush,path);
-                var color=Selected ? Color.White : Color.FromArgb(43,57,87);
-                const TextFormatFlags style=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix;
-                TextRenderer.DrawText(g,Glyph,symbol,new Rectangle(0,0,Compact ? Width : pad*3,Height),color,style|TextFormatFlags.HorizontalCenter);
-                if(!Compact) TextRenderer.DrawText(g,Text,Font,new Rectangle(pad*3,0,Width-pad*3,Height),color,style);
-                if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(ClientRectangle,-4,-4));
-            }
-        }
 
         private void BuildWorkspace(TableLayoutPanel dashboard)
         {
@@ -223,7 +77,7 @@ internal static partial class Program
             Controls.Add(detail);
             detail.SizeChanged+=delegate { if(!restoringWindow) SizeDetail(null,EventArgs.Empty); };
             Controls.Add(rail);
-            var brand=HomeLabel("澈知",16,true);
+            var brand=PageControls.HomeLabel("澈知",16,true);
             var logo=new HeaderPanel {Dock=DockStyle.None};
             rail.Controls.AddRange(new Control[]{logo,brand});
             rail.Controls.AddRange(railSections);
@@ -256,8 +110,8 @@ internal static partial class Program
             speedCard=new ModernCard {BackColor=Color.White};
             var flowRule=new Panel {BackColor=Color.FromArgb(232,235,245)};
             speedCard.Controls.Add(flowRule);
-            var duration=HomeLabel("在线时长",9,false);
-            var hotspotTitle=HomeLabel("移动热点",9,false);
+            var duration=PageControls.HomeLabel("在线时长",9,false);
+            var hotspotTitle=PageControls.HomeLabel("移动热点",9,false);
             var splitOne=new Panel {BackColor=Color.FromArgb(217,226,243)};
             var splitTwo=new Panel {BackColor=splitOne.BackColor};
             connectionCard.Controls.AddRange(new Control[]{splitOne,splitTwo});
@@ -281,7 +135,7 @@ internal static partial class Program
                 duration,sessionTime,latencyTitle,latency,hotspotTitle,hotspotValue});
             speedCard.Controls.AddRange(new Control[]{chartTitle,chartPeriod,received,sent,daily});
             chartPeriod.TextAlign=ContentAlignment.MiddleRight;
-            received.ForeColor=ToneBusy; sent.ForeColor=Color.FromArgb(135,75,240);
+            received.ForeColor=DesktopTheme.ToneBusy; sent.ForeColor=Color.FromArgb(135,75,240);
             foreach(Control c in new Control[]{connect,stop})
             {
                 c.EnabledChanged+=delegate { SyncMainAction(); };
@@ -300,9 +154,9 @@ internal static partial class Program
                 int pad=px(compact ? 14 : 24), gap=px(compact ? 9 : 14), inner=w-2*pad;
                 int left=pad;
                 bool narrow=inner<px(410);
-                int action=Math.Max(px(110),MeasureLine(graphics,mainAction.Text,mainAction.Font).Width+px(40)), textWidth=w-left-pad-(narrow ? 0 : action+gap);
-                int titleHeight=Math.Max(px(35),MeasureWrapped(graphics,connectionTitle.Text,connectionTitle.Font,Math.Max(1,textWidth))+px(3));
-                int detailHeight=Math.Max(px(22),MeasureWrapped(graphics,connectionDetail.Text,connectionDetail.Font,Math.Max(1,textWidth))+px(4));
+                int action=Math.Max(px(110),ControlDrawing.MeasureLine(graphics,mainAction.Text,mainAction.Font).Width+px(40)), textWidth=w-left-pad-(narrow ? 0 : action+gap);
+                int titleHeight=Math.Max(px(35),ControlDrawing.MeasureWrapped(graphics,connectionTitle.Text,connectionTitle.Font,Math.Max(1,textWidth))+px(3));
+                int detailHeight=Math.Max(px(22),ControlDrawing.MeasureWrapped(graphics,connectionDetail.Text,connectionDetail.Font,Math.Max(1,textWidth))+px(4));
                 int extra=narrow ? 0 : Math.Max(0,Math.Min(px(10),(home.ClientSize.Height-px(640))/6));
                 int start=pad+extra;
                 int top=start+titleHeight+detailHeight;
@@ -344,7 +198,7 @@ internal static partial class Program
                 received.SetBounds(pad,topBand,narrow ? inner : inner/2,narrow ? rates/2 : rates);
                 sent.SetBounds(narrow ? pad : pad+inner/2,topBand+(narrow ? rates/2 : 0),narrow ? inner : inner/2,narrow ? rates/2 : rates);
                 rates+=topBand-px(10);
-                int footer=Math.Max(px(32),MeasureWrapped(graphics,daily.Text,daily.Font,inner)+px(6));
+                int footer=Math.Max(px(32),ControlDrawing.MeasureWrapped(graphics,daily.Text,daily.Font,inner)+px(6));
                 // Share the same bottom inset as the sidebar and the detail pages.
                 int insetBottom=px(8);
                 int reserved=header+px(14)+connectionCard.Height+rates+gap*2+footer+px(6)+insetBottom;
@@ -378,10 +232,9 @@ internal static partial class Program
             using(var g=CreateGraphics())
             {
                 Func<int,int> px=n=>(int)Math.Ceiling(n*g.DpiX/96f);
-                bool compact=ClientSize.Width<px(810);
-                bool horizontal=ClientSize.Width<px(640) || ClientSize.Height<px(423);
-                bool footer=!horizontal && !compact && ClientSize.Height>=px(476);
-                bool groups=footer && ClientSize.Height>=px(554);
+                var layout = new ResponsiveLayout.Navigation(ClientSize.Width, ClientSize.Height, g.DpiX, navigation.Length);
+                bool compact = layout.Compact, horizontal = layout.Horizontal;
+                bool footer = layout.Footer, groups = layout.Groups;
                 foreach(var label in railSections) label.Visible=groups;
                 railFooter.Visible=footer;
                 rail.Dock=horizontal ? DockStyle.Top : DockStyle.Left;
@@ -393,18 +246,16 @@ internal static partial class Program
                     for(int i=0;i<navigation.Length;i++)
                     {
                         navigation[i].Compact=true;
-                        navigation[i].SetBounds(i*slot+2,px(4),slot-4,px(42));
+                        navigation[i].SetBounds(i*slot+2,px(4),Math.Max(0,slot-4),px(42));
                         navigation[i].Invalidate();
                     }
                     return;
                 }
                 rail.Controls[0].Visible=true;
                 rail.Width=px(compact ? 64 : 192);
-                int h=ClientSize.Height;
                 int width=rail.ClientSize.Width;
-                int top=h<px(520) ? px(66) : px(82);
-                railFooter.Height=px(55);
-                int bottom=h-(footer ? railFooter.Height : px(10));
+                int top=layout.Top;
+                railFooter.Height=layout.FooterHeight;
                 rail.Controls[0].SetBounds(px(compact ? 11 : 22),(top-px(46))/2,px(48),px(48));
                 rail.Controls[1].Visible=!compact;
                 rail.Controls[1].SetBounds(px(77),(top-px(46))/2,px(110),px(48));
@@ -417,11 +268,8 @@ internal static partial class Program
                 }
                 // Distribute spare height across groups, keeping the last item
                 // immediately above the status strip even on a maximized screen.
-                int caption=groups ? px(26) : 0;
-                int space=bottom-top-3*caption;
-                int step=Math.Min(px(66),space/7);
-                int between=(space-step*7)/2;
-                int height=Math.Min(px(51),step-px(4));
+                int caption=layout.Caption, step=layout.Step;
+                int between=layout.Between, height=layout.ButtonHeight;
                 int y=top;
                 for(int i=0;i<navigation.Length;i++)
                 {
@@ -546,14 +394,14 @@ internal static partial class Program
                 navigation[i].Selected=i==index;
                 navigation[i].Invalidate();
             }
-            var heading=HomeLabel(navigation[index].Text,18,true);
+            var heading=PageControls.HomeLabel(navigation[index].Text,18,true);
             heading.Dock=DockStyle.Top;
 
             page.TopLevel=false;
             page.FormBorderStyle=FormBorderStyle.None;
             page.MinimumSize=Size.Empty;
             page.Dock=DockStyle.Fill;
-            page.BackColor=FormBgColor;
+            page.BackColor=DesktopTheme.FormBgColor;
             // Keep the host shown across detail-to-detail navigation. Batch
             // docking so no intermediate layout presents an empty header/body.
             var previous=detail.Controls.Cast<Control>().ToArray();
@@ -579,7 +427,7 @@ internal static partial class Program
 #if CHEZHI_LICENSED
         private Button LicenseAction(string caption, Func<Task> execute)
         {
-            return PageButton(caption, async delegate {
+            return PageControls.PageButton(caption, async delegate {
                 if (resourcesDisposed || IsDisposed || Disposing || exitRequested || powerSuspended) return;
                 if (!licenseManagementPending && LicenseManagementContextValid())
                 {
@@ -618,11 +466,11 @@ internal static partial class Program
         private void ShowLicenseCenter()
         {
             FlowLayoutPanel body;
-            var dialog=DetailPanel("软件授权",out body);
+            var dialog=PageControls.DetailPanel("软件授权",out body);
 #if CHEZHI_LICENSED
             RefreshOperationPermissions();
             var online=new PageGroup(body,"本机授权",true);
-            var activate=PageButton(trayLicenseActivate.Text,async delegate { await RunAuthorizationEntryAsync(true); });
+            var activate=PageControls.PageButton(trayLicenseActivate.Text,async delegate { await RunAuthorizationEntryAsync(true); });
             var summary=online.Add("授权状态","授权核验中…",activate);
             var cards=new PageGroup(body,"卡密管理");
             cards.Add("更换卡密","使用新卡密重新验证这台电脑。",LicenseAction("更换卡密",() => ManageLicenseAsync(false)));
