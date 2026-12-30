@@ -1232,6 +1232,41 @@ internal static partial class Program
             try
             {
                 var journal = ServiceJournal.Load(path);
+                using (var gate = new ServiceTransactionController(() => null, () => null, () => ServiceJournal.Load(path)))
+                {
+                    var first = gate.ReserveUpdateAsync();
+                    if (!PumpTaskForTest(first,3000) || first.Result == null) return false;
+                    using (first.Result)
+                    {
+                        try { journal.Begin("prepare","Running"); return false; }
+                        catch (IOException) { }
+                        var review = gate.ReviewUpdateAsync();
+                        if (!PumpTaskForTest(review,3000) || !review.Result) return false;
+                    }
+                    journal = ServiceJournal.Load(path);
+                    journal.Begin("prepare","Running");
+                    services.RememberJournal(ServiceJournal.Load(path));
+                    if (services.Pending || CanPrepareInstall(null,operations.Generation) || IsIdleForUpdate()) return false;
+                    var pending = gate.ReserveUpdateAsync();
+                    if (!PumpTaskForTest(pending,3000) || pending.Result != null) return false;
+                    journal.Complete(10,"Stopped",false);
+                    services.RememberJournal(ServiceJournal.Load(path));
+                    if (!CanPrepareInstall(null,operations.Generation) || !IsIdleForUpdate()) return false;
+                    var confirmed = gate.ReserveUpdateAsync();
+                    if (!PumpTaskForTest(confirmed,3000) || confirmed.Result == null) return false;
+                    using (confirmed.Result)
+                    {
+                        if (!journal.NeedsRecovery) return false;
+                        File.WriteAllText(path,"invalid fixture");
+                        var damaged = gate.ReviewUpdateAsync();
+                        if (!PumpTaskForTest(damaged,3000) || damaged.Result) return false;
+                    }
+                    var invalid = gate.ReserveUpdateAsync();
+                    if (!PumpTaskForTest(invalid,3000) || invalid.Result != null) return false;
+                    File.Delete(path);
+                    journal = ServiceJournal.Load(path);
+                    Console.WriteLine("UPDATE_SERVICE_JOURNAL_PASS");
+                }
                 journal.Begin("prepare", "Running");
                 // Inject the same ownership transfer state as a timed-out helper.
                 if (!operations.TryBeginService(false)) return false;
@@ -1250,6 +1285,7 @@ internal static partial class Program
                 }
                 if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000)) return false;
                 bool ok = !operations.ServiceBusy && !services.Pending && !ServiceJournal.Load(path).HasPending &&
+                    services.JournalBlocksUpdate && !IsIdleForUpdate() &&
                     connect.Enabled && prepare.Enabled && restore.Enabled && running == null && activeTask == null &&
                     ServiceJournal.Load(path).Result == "failed:unknown" && !ServiceJournal.Load(path).HasConfirmedOutcome;
                 Console.WriteLine(ok ? "SERVICE_RECOVERY_PASS" : "SERVICE_RECOVERY_FAIL");

@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 internal sealed class ServiceReadSlot<T>
 {
     private Task<T> worker;
-    internal async Task<T> ReadAsync(Func<T> read, Task cancelled = null, int timeoutMs = 5000)
+    internal async Task<T> ReadAsync(Func<T> read, Task cancelled = null, int timeoutMs = 5000, Action<T> releaseLate = null)
     {
         if (cancelled != null && cancelled.IsCompleted) throw new OperationCanceledException();
         if (worker != null && !worker.IsCompleted) throw new TimeoutException();
@@ -20,8 +20,10 @@ internal sealed class ServiceReadSlot<T>
             deadline.Cancel();
             if (done != current || (cancelled != null && cancelled.IsCompleted))
             {
-                var observe = current.ContinueWith(t => { var ignored = t.Exception; },
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+                var observe = current.ContinueWith(t => {
+                    if (t.IsFaulted) { var ignored = t.Exception; }
+                    else if (!t.IsCanceled && releaseLate != null) releaseLate(t.Result);
+                }, System.Threading.CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 if (cancelled != null && cancelled.IsCompleted) throw new OperationCanceledException();
                 throw new TimeoutException();
             }

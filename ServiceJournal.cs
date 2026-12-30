@@ -142,16 +142,32 @@ internal sealed class ServiceJournal
         return new JavaScriptSerializer().Serialize(new { Action, StateBefore, Result, TimeUtc, OperationId, BootTicks, BootSequence, NeedsRecovery, Uncertain, PriorUncertain });
     }
 
-    private void Write()
+    // Reserve the same lock as all journal writers through the exit approval.
+    internal IDisposable ReserveForUpdate()
     {
-        if (Invalid) throw new InvalidDataException("Existing journal requires review.");
+        if (!AllowsUpdate) return null;
+        var reservation = OpenWriterLock();
+        try { VerifyCurrent(); return reservation; }
+        catch { reservation.Dispose(); throw; }
+    }
+
+    internal bool AllowsUpdate { get { return !Invalid && !HasPending && !Uncertain; } }
+
+    private FileStream OpenWriterLock()
+    {
         string dir = Path.GetDirectoryName(filePath);
         Directory.CreateDirectory(dir);
         RejectReparsePoint(dir);
         string lockPath = filePath + ".lock";
         if (File.Exists(lockPath)) RejectReparsePoint(lockPath);
+        return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    private void Write()
+    {
+        if (Invalid) throw new InvalidDataException("Existing journal requires review.");
         // All cooperating writers serialize the compare-and-replace operation.
-        using (var writerLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        using (var writerLock = OpenWriterLock())
         {
         VerifyCurrent();
         if (File.Exists(filePath)) RejectReparsePoint(filePath);

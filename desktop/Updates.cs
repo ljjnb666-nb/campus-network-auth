@@ -197,7 +197,7 @@ internal static partial class Program
         private bool CanPrepareInstall(Process owner, int generation)
         {
             if (resourcesDisposed || IsDisposed || Disposing || !Object.ReferenceEquals(owner, running) ||
-                !operations.CanPrepareUpdate(generation, services.Pending, retryTimer.Enabled)) return false;
+                !operations.CanPrepareUpdate(generation, services.UpdateBlocked, retryTimer.Enabled)) return false;
 #if CHEZHI_LICENSED
             if (licenseManagementPending) return false;
 #endif
@@ -234,7 +234,7 @@ internal static partial class Program
         private bool IsIdleForUpdate()
         {
             if (resourcesDisposed || IsDisposed || Disposing ||
-                !operations.CanFinishUpdate(services.Pending, retryTimer.Enabled, activeTask != null, state.Auth)) return false;
+                !operations.CanFinishUpdate(services.UpdateBlocked, retryTimer.Enabled, activeTask != null, state.Auth)) return false;
             try { return running == null || running.HasExited; }
             catch (InvalidOperationException) { return false; }
             catch (System.ComponentModel.Win32Exception) { return false; }
@@ -311,6 +311,9 @@ internal static partial class Program
         Process IUpdateSession.Owner { get { return running; } }
         int IUpdateSession.Generation { get { return operations.Generation; } }
         bool IUpdateSession.ServicePending { get { return operations.ServiceBusy || services.Pending; } }
+        bool IUpdateSession.JournalBlocked { get { return services.JournalBlocksUpdate; } }
+        Task<IDisposable> IUpdateSession.ReserveServiceAsync() { return services.ReserveUpdateAsync(); }
+        Task<bool> IUpdateSession.ReviewServiceAsync() { return services.ReviewUpdateAsync(); }
         bool IUpdateSession.Connecting { get { return operations.Stopping || operations.Checking || retryTimer.Enabled; } }
         bool IUpdateSession.CanPrepare(Process owner, int generation) { return CanPrepareInstall(owner,generation); }
         bool IUpdateSession.LeaveSettings() { return MayLeavePreferences(); }

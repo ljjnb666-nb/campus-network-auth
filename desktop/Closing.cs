@@ -149,7 +149,7 @@ internal static partial class Program
             {
                 using (var handoff = installation.Take(running, operations.Generation))
                 {
-                    if (handoff != null && handoff.WithinStopBudget && handoff.IsWaiting && e.CloseReason == CloseReason.UserClosing && operations.ExitRequested && IsIdleForUpdate()
+                    if (handoff != null && handoff.ServiceReserved && handoff.WithinStopBudget && handoff.IsWaiting && e.CloseReason == CloseReason.UserClosing && operations.ExitRequested && IsIdleForUpdate()
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                         && PublicChoiceValid(publicHandoffConsent)
 #endif

@@ -20,10 +20,27 @@ internal sealed class DesktopInstallHandoff : IDisposable
     private readonly Process worker;
     internal bool IsWaiting { get { return !approved && !worker.HasExited; } }
     private bool approved;
-    // The worker reserves 5s for lease acquisition and we reserve 5s for desktop exit.
-    internal const int StopBudgetSeconds = 50;
+    // The pinned worker accepts install-stop only with the extended window.
+    internal const int StopBudgetSeconds = 125;
+    internal const int IdleBudgetSeconds = 50;
+    internal static bool HasStopMargin(double elapsed, int graceSeconds)
+    {
+        return elapsed >= 0 && elapsed + graceSeconds + 10 < StopBudgetSeconds;
+    }
+    private bool stopSession;
+    private IDisposable serviceReservation;
+    internal void BindServiceReservation(IDisposable reservation)
+    {
+        if (reservation == null || serviceReservation != null) throw new InvalidOperationException();
+        serviceReservation = reservation;
+    }
+    internal bool ServiceReserved { get { return serviceReservation != null; } }
+    internal bool CanStartStop(int graceSeconds)
+    {
+        return readyClock.IsRunning && (!stopSession || HasStopMargin(readyClock.Elapsed.TotalSeconds, graceSeconds));
+    }
     private readonly Stopwatch readyClock = new Stopwatch();
-    internal bool WithinStopBudget { get { return readyClock.IsRunning && readyClock.Elapsed.TotalSeconds < StopBudgetSeconds; } }
+    internal bool WithinStopBudget { get { return readyClock.IsRunning && readyClock.Elapsed.TotalSeconds < (stopSession ? StopBudgetSeconds : IdleBudgetSeconds); } }
 
     private DesktopInstallHandoff(Process worker) { this.worker = worker; }
 
@@ -60,23 +77,25 @@ internal sealed class DesktopInstallHandoff : IDisposable
         catch (UnauthorizedAccessException) { return false; } catch (System.Security.SecurityException) { return false; }
     }
 
-    internal static async Task<DesktopInstallHandoff> PrepareAsync(string offer)
+    internal static async Task<DesktopInstallHandoff> PrepareAsync(string offer, bool stopSession)
     {
         if (!IsInstalled())
             throw new IOException("Installation requires an approved installed product offer.");
         string directory = await Task.Run(() => DesktopUpdateLease.PrepareWorkerDirectory()).ConfigureAwait(false);
-        return await PrepareInWorkerDirectoryAsync(offer, directory).ConfigureAwait(false);
+        return await PrepareInWorkerDirectoryAsync(offer, directory, stopSession).ConfigureAwait(false);
     }
 
-    internal static async Task<DesktopInstallHandoff> PrepareInWorkerDirectoryAsync(string offer, string directory)
+    internal static async Task<DesktopInstallHandoff> PrepareInWorkerDirectoryAsync(string offer, string directory, bool stopSession = false)
     {
         if (offer == null || !Regex.IsMatch(offer, @"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant))
             throw new IOException("Installation requires an approved offer.");
         var desktop = Process.GetCurrentProcess();
         int pid;
         using (desktop) pid = desktop.Id;
-        var worker = await Task.Run(() => Start(offer, pid, directory)).ConfigureAwait(false);
-        return await WaitForWorker(worker, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+        var worker = await Task.Run(() => Start(offer, pid, directory, stopSession)).ConfigureAwait(false);
+        var handoff = await WaitForWorker(worker, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+        handoff.stopSession = stopSession;
+        return handoff;
     }
 
     internal static async Task RecoverAtStartupAsync()
@@ -169,7 +188,7 @@ internal sealed class DesktopInstallHandoff : IDisposable
             throw new IOException("Update worker did not accept the handoff.");
     }
 
-    private static Process Start(string offer, int pid, string directory)
+    private static Process Start(string offer, int pid, string directory, bool stopSession)
     {
         string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Helper);
         string path = Path.Combine(directory, Helper);
@@ -197,7 +216,7 @@ internal sealed class DesktopInstallHandoff : IDisposable
             using (var image = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 Verify(image, UpdateBuildInfo.HelperHash);
-                return StartWorker(path, "install " + offer + " " +
+                return StartWorker(path, (stopSession ? "install-stop " : "install ") + offer + " " +
                     pid.ToString(System.Globalization.CultureInfo.InvariantCulture), directory);
             }
         }
@@ -237,6 +256,12 @@ internal sealed class DesktopInstallHandoff : IDisposable
     {
         try { worker.StandardInput.Close(); }
         catch (IOException) { }
-        finally { worker.Dispose(); }
+        finally {
+            try { worker.Dispose(); }
+            finally {
+                if (serviceReservation != null) serviceReservation.Dispose();
+                serviceReservation = null;
+            }
+        }
     }
 }

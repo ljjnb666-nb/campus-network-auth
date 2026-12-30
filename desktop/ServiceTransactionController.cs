@@ -27,6 +27,10 @@ internal sealed class ServiceTransactionController : IDisposable
     }
 
     internal bool Pending { get { return monitor.Pending; } }
+    // A previous process may have left a journal without a live monitor.
+    // Keep recovery UI and polling tied only to the actual worker.
+    internal bool JournalBlocksUpdate { get; private set; }
+    internal bool UpdateBlocked { get { return Pending || JournalBlocksUpdate; } }
     internal bool CanLeavePending { get { return monitor.CanLeavePending; } }
     internal string PendingMessage { get { return monitor.PendingMessage; } }
     public void Dispose() { monitor.Dispose(); }
@@ -35,6 +39,22 @@ internal sealed class ServiceTransactionController : IDisposable
     internal Task<string> ReadStateAsync() { return serviceReads.ReadAsync(readState); }
     internal Task<string> ReadIdentityAsync(Func<string> query) { return identityReads.ReadAsync(query); }
     internal Task<ServiceJournal> ReadJournalAsync(Task cancel) { return journalReads.ReadAsync(load,cancel); }
+
+    private readonly ServiceReadSlot<IDisposable> updateLocks = new ServiceReadSlot<IDisposable>();
+
+    internal Task<IDisposable> ReserveUpdateAsync()
+    {
+        return updateLocks.ReadAsync(() => load().ReserveForUpdate(), releaseLate: value => {
+            if (value != null) value.Dispose();
+        });
+    }
+
+    internal async Task<bool> ReviewUpdateAsync()
+    {
+        var journal = await ReadJournalAsync(null);
+        RememberJournal(journal);
+        return !Pending && journal.AllowsUpdate;
+    }
 
     internal async Task<bool> BeginAsync(ServiceJournal journal, bool prepare, string before, BootEvidence boot)
     {
@@ -78,6 +98,7 @@ internal sealed class ServiceTransactionController : IDisposable
     private string journalSummary = "尚未读取服务事务记录。";
     internal void RememberJournal(ServiceJournal journal)
     {
+        JournalBlocksUpdate = !journal.AllowsUpdate;
         journalSummary = journal.Invalid ? "事务记录损坏，请导出诊断。" :
             journal.HasPending ? "有未完成事务，请在移动热点页核对操作。" :
             journal.NeedsRecovery ? "上次操作可能停止了天翼服务，请核对是否需要恢复。" :

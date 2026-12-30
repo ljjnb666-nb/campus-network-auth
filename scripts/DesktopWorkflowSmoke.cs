@@ -206,6 +206,28 @@ internal static class DesktopWorkflowSmoke
 
     private static async Task ServiceRaces()
     {
+        // An update reservation acquired after the UI timeout must not pin
+        // the journal for the rest of the session.
+        var locks = new ServiceReadSlot<IDisposable>();
+        var released = new TaskCompletionSource<bool>();
+        using (var gate = new System.Threading.ManualResetEventSlim())
+        {
+            try
+            {
+                await locks.ReadAsync(() => {
+                    if (!gate.Wait(5000)) throw new TimeoutException();
+                    return new MemoryStream();
+                }, timeoutMs:50, releaseLate: value => {
+                    value.Dispose();
+                    released.TrySetResult(!((MemoryStream)value).CanRead);
+                });
+                throw new Exception("missing reservation timeout");
+            }
+            catch (TimeoutException) { }
+            finally { gate.Set(); }
+            Check(await Task.WhenAny(released.Task,Task.Delay(3000)) == released.Task &&
+                await released.Task, "late journal lock leaked");
+        }
         using (var monitor = new ServiceProcessMonitor())
         using (var gate = new System.Threading.ManualResetEventSlim())
         {

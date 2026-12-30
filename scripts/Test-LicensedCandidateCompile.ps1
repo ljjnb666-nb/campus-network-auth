@@ -167,7 +167,7 @@ internal static class CandidateTrust {
     $releaseSmoke=Join-Path $temp 'release-smoke.exe'
     $releaseSources=@('licensing/AuthorizationState.cs','licensing/LicenseDisplay.cs',
         'updater/desktop/ManualInstallPolicy.cs','updater/desktop/ManualTransaction.cs',
-        'desktop/UpdateCoordinator.cs','desktop/InstallCoordinator.cs','desktop/UpdateHistory.cs','desktop/SettingsController.cs','desktop/PreferenceStore.cs','desktop/DesktopPreferences.cs','desktop/TrafficCounters.cs',
+        'desktop/WindowLifetime.cs','desktop/UpdateCoordinator.cs','desktop/InstallCoordinator.cs','desktop/UpdateHistory.cs','desktop/SettingsController.cs','desktop/PreferenceStore.cs','desktop/DesktopPreferences.cs','desktop/TrafficCounters.cs',
         'scripts/DesktopReleaseSmoke.cs') |
         ForEach-Object { Join-Path $root $_ }
     $updateCore=$updateSource | Where-Object { (Split-Path $_ -Leaf) -ne 'UpdatePanel.cs' }

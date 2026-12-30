@@ -397,6 +397,10 @@ func validatePublicDistribution() error {
 }
 
 func run(operation, approved string, desktopPID uint32) error {
+	stopSession := operation == "install-stop"
+	if stopSession {
+		operation = "install"
+	}
 	desktopStage := operation == "stage-desktop"
 	if desktopStage {
 		operation = "stage"
@@ -523,7 +527,9 @@ func run(operation, approved string, desktopPID uint32) error {
 			return catalog, nil
 		}
 	}
-	install := func(release updatefeed.Release) error { return installStaged(root, release, refresh, desktopPID) }
+	install := func(release updatefeed.Release) error {
+		return installStaged(root, release, refresh, desktopPID, stopSession)
+	}
 	var report func(transferEvent)
 	if operation == "stage" {
 		// The desktop owns the redirected stdin writer for this download.
@@ -701,7 +707,7 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) < 2 || len(os.Args) > 4 || (os.Args[1] == "install") != (len(os.Args) == 4) {
+	if len(os.Args) < 2 || len(os.Args) > 4 || (os.Args[1] == "install" || os.Args[1] == "install-stop") != (len(os.Args) == 4) {
 		fmt.Fprintln(os.Stderr, "use check, stats, stage <offer_sha256>, or the desktop install handoff")
 		os.Exit(2)
 	}
@@ -720,7 +726,7 @@ func main() {
 		desktopPID = uint32(pid)
 	}
 	if err := run(os.Args[1], approved, desktopPID); err != nil {
-		if os.Args[1] == "install" {
+		if os.Args[1] == "install" || os.Args[1] == "install-stop" {
 			fmt.Fprintln(os.Stdout, installReply(err))
 		}
 		if os.Args[1] == "stage" || os.Args[1] == "stage-desktop" {

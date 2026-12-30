@@ -113,6 +113,16 @@ internal static class DesktopReleaseSmoke
         public System.Diagnostics.Process Owner { get { return null; } }
         public int Generation { get { return 2; } }
         public bool ServicePending { get; set; }
+        public bool JournalBlocked { get; set; }
+        public int Reservations;
+        public bool Timeout;
+        public Task<IDisposable> ReserveServiceAsync()
+        {
+            Reservations++;
+            if (Timeout) throw new TimeoutException();
+            return Task.FromResult<IDisposable>(null);
+        }
+        public Task<bool> ReviewServiceAsync() { return Task.FromResult(!JournalBlocked); }
         public bool Connecting { get; set; }
         public bool Idle { get { return true; } }
         public bool CanPrepare(System.Diagnostics.Process owner,int generation) { return generation==2; }
@@ -130,6 +140,10 @@ internal static class DesktopReleaseSmoke
             Check(!coordinator.PrepareAsync(session,null,null).GetAwaiter().GetResult() &&
                 coordinator.FailureKind==UpdateActivity.ServicePending && !session.Left, "pending service");
             session.ServicePending=false;
+            session.JournalBlocked=true;
+            Check(!coordinator.PrepareAsync(session,null,null).GetAwaiter().GetResult() &&
+                coordinator.FailureKind==UpdateActivity.ServicePending && !session.Left, "cached pending journal");
+            session.JournalBlocked=false;
             session.Connecting=true;
             Check(!coordinator.PrepareAsync(session,null,null).GetAwaiter().GetResult() &&
                 coordinator.FailureKind==UpdateActivity.Busy && !session.Left, "busy session");
@@ -137,8 +151,14 @@ internal static class DesktopReleaseSmoke
             Check(!coordinator.PrepareAsync(session,null,()=>!session.Left).GetAwaiter().GetResult() &&
                 session.Left && !coordinator.Ready && coordinator.FailureKind==UpdateActivity.Busy,
                 "consent revoked during settings confirmation");
+            Check(session.Reservations==0 && !coordinator.PrepareAsync(session,null,null).GetAwaiter().GetResult() &&
+                session.Reservations==1 && coordinator.FailureKind==UpdateActivity.ServicePending, "disk journal pending");
+            session.Timeout=true;
+            Check(!coordinator.PrepareAsync(session,null,null).GetAwaiter().GetResult() &&
+                session.Reservations==2 && !coordinator.Ready && coordinator.FailureKind==UpdateActivity.ServicePending,
+                "disk journal timeout");
         }
-        Console.WriteLine("UPDATE_COORDINATOR_PASS cases=3");
+        Console.WriteLine("UPDATE_COORDINATOR_PASS cases=6");
     }
 
     private static void Main()
@@ -169,7 +189,10 @@ internal static class DesktopReleaseSmoke
         foreach (var reply in new[] { "CHECK", "SHORT", "STALE", "BADPK", "ERROR" })
             CheckReply(new StringReader(reply + "\n"), typeof(InstallPreparationException));
         CheckReply(stalled, typeof(InstallPreparationException));
-        Check(DesktopInstallHandoff.StopBudgetSeconds == 50, "shutdown budget");
+        Check(DesktopInstallHandoff.IdleBudgetSeconds == 50 && DesktopInstallHandoff.StopBudgetSeconds == 125 &&
+            DesktopInstallHandoff.StopBudgetSeconds >= WindowLifetime.StopGraceSeconds + 20, "shutdown budget");
+        Check(DesktopInstallHandoff.HasStopMargin(5,WindowLifetime.StopGraceSeconds) &&
+            !DesktopInstallHandoff.HasStopMargin(15,WindowLifetime.StopGraceSeconds), "slow pre-stop review");
         stalled.Pending.SetException(new IOException("late pipe failure"));
         Console.WriteLine("PASS install handoff replies, short read and timeout");
 

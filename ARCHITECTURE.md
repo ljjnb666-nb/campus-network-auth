@@ -56,6 +56,7 @@
 - ThemeManager 管理主题预览、系统变更合并和标题栏配色。窗口转交系统消息，WindowThemePalette 按控件角色应用颜色。
 - ServiceTransactionController 持有查询和子进程监控器。ServiceJournal 对原日志文件的完整快照执行写前检查和完成后核对。ServiceRecovery 仍负责交互确认、授权复核和启动管理员进程。
 - UpdateCoordinator 通过 IUpdateSession 获取当前进程、代次和退出条件。检查和下载沿用 UpdateChecks 和 UpdatePanel。准备成功后由 InstallCoordinator 保管一次性交接，窗口关闭前再次核对。后台更新器保留原有验签和恢复责任。
+- 安装准备先检查持久化服务事务并取得与 ServiceJournal 写入共用的文件锁。待完成、损坏、结果不确定、锁冲突或读取超时均拒绝交接。仅保留已确认的恢复责任不阻止安装。停止认证前和退出交接前各读取一次事务，文件锁由交接对象持有至批准或取消，迟到的锁也必须释放。更新器仅在安装需要停止认证时使用较长的交接窗口，详见 updater/README.md。
 
 ### 第二阶段的独立逻辑与测试
 

@@ -107,6 +107,7 @@ func canonicalDesktopRoot(local, raw string, kind uint32) (string, error) {
 }
 
 type desktopTransaction struct {
+	stopSession          bool
 	root, state, payload string
 	old, candidate       velopackbundle.Identity
 	installation         *desktopinstall.Installation
@@ -273,7 +274,7 @@ func checkDetachedWorker(state, root string) error {
 	return nil
 }
 
-func awaitDesktopExit(pid uint32, input *os.File, output *os.File) error {
+func awaitDesktopExit(stopSession bool, pid uint32, input *os.File, output *os.File) error {
 	if installProduct != desktopProduct() || pid == 0 || pid == uint32(os.Getpid()) ||
 		currentVersion == "" || trustedKeys == "" || minimumSequence == "" {
 		return errors.New("install handoff requires a configured desktop updater")
@@ -290,7 +291,7 @@ func awaitDesktopExit(pid uint32, input *os.File, output *os.File) error {
 	if err := checkDetachedWorker(state, root); err != nil {
 		return err
 	}
-	return handoffFromDesktop(pid, root, input, output)
+	return handoffWithWindow(pid, filepath.Join(root, "current", desktopExe), input, output, shutdownWindow(stopSession))
 }
 
 func handoffFromDesktop(pid uint32, root string, input, output *os.File) error {
@@ -298,6 +299,10 @@ func handoffFromDesktop(pid uint32, root string, input, output *os.File) error {
 }
 
 func handoffFromExecutable(pid uint32, expectedPath string, input, output *os.File) error {
+	return handoffWithWindow(pid, expectedPath, input, output, approvalWindow)
+}
+
+func handoffWithWindow(pid uint32, expectedPath string, input, output *os.File, window time.Duration) error {
 	for _, pipe := range []*os.File{input, output} {
 		kind, err := windows.GetFileType(windows.Handle(pipe.Fd()))
 		if err != nil || kind != windows.FILE_TYPE_PIPE {
@@ -309,7 +314,7 @@ func handoffFromExecutable(pid uint32, expectedPath string, input, output *os.Fi
 		return err
 	}
 	defer windows.CloseHandle(handle)
-	return waitForApprovedExit(handle, input, output, approvalWindow-5*time.Second)
+	return waitForApprovedExit(handle, input, output, window-5*time.Second)
 }
 
 func openDesktopProcess(pid uint32, expectedPath string) (windows.Handle, error) {
@@ -403,7 +408,7 @@ func findRecoveryJournal(state string) (string, error) {
 	return found, nil
 }
 
-func installStaged(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), desktopPID uint32) error {
+func installStaged(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), desktopPID uint32, stopSession bool) error {
 	if installProduct != desktopProduct() {
 		return errors.New("this build does not enable desktop installation")
 	}
@@ -453,8 +458,9 @@ func installStaged(cache string, release updatefeed.Release, refresh func() (upd
 		return showWorkerProgress(release.Version, filepath.Join(root, "current", desktopExe))
 	}
 
+	tx.stopSession = stopSession
 	return tx.applyApprovedOffer(cache, release, refresh, func() error {
-		return awaitDesktopExit(desktopPID, os.Stdin, os.Stdout)
+		return awaitDesktopExit(stopSession, desktopPID, os.Stdin, os.Stdout)
 	})
 }
 
@@ -471,7 +477,7 @@ func (t *desktopTransaction) applyApprovedOffer(cache string, release updatefeed
 			}
 		}()
 		t.authorize = func() error {
-			return authorizeHandoff(cache, release, refresh, handoff, func() error {
+			return authorizeHandoff(t.stopSession, cache, release, refresh, handoff, func() error {
 				if t.openProgress != nil {
 					t.progress, closeProgress = t.openProgress()
 				}
@@ -497,24 +503,34 @@ func (t *desktopTransaction) applyApprovedOffer(cache string, release updatefeed
 // One budget covers approval, exit and reacquiring the installation lease.
 const approvalWindow = time.Minute
 
+// Only an explicit session shutdown gets the longer offline interval.
+// Ordinary installs and recovery retain the original one-minute ceiling.
+func shutdownWindow(stopSession bool) time.Duration {
+	if stopSession {
+		return 150 * time.Second
+	}
+	return approvalWindow
+}
+
 var errShortWindow = errors.New("catalog expires during shutdown window")
 
 // This approval is confined to one verified payload and one synchronous
 // desktop shutdown. Never persist it or reuse it on a later click.
-func authorizeHandoff(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), handoff, acquire func() error) error {
+func authorizeHandoff(stopSession bool, cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), handoff, acquire func() error) error {
 	catalog, err := refresh()
 	if err != nil {
 		return err
 	}
-	return finishHandoff(cache, release, catalog, handoff, acquire, time.Now)
+	return finishHandoff(stopSession, cache, release, catalog, handoff, acquire, time.Now)
 }
 
-func finishHandoff(cache string, release updatefeed.Release, catalog updatefeed.Catalog, handoff, acquire func() error, now func() time.Time) error {
+func finishHandoff(stopSession bool, cache string, release updatefeed.Release, catalog updatefeed.Catalog, handoff, acquire func() error, now func() time.Time) error {
 	start := now()
 	if err := validateInstallCatalog(cache, release, catalog, start); err != nil {
 		return err
 	}
-	if !catalog.Expires.After(start.Add(approvalWindow)) {
+	window := shutdownWindow(stopSession)
+	if !catalog.Expires.After(start.Add(window)) {
 		return errShortWindow
 	}
 	if err := handoff(); err != nil {
@@ -524,7 +540,7 @@ func finishHandoff(cache string, release updatefeed.Release, catalog updatefeed.
 		return err
 	}
 	end := now()
-	if end.Before(start) || end.Sub(start) > approvalWindow {
+	if end.Before(start) || end.Sub(start) > window {
 		return errors.New("desktop installation approval expired")
 	}
 	return validateInstallCatalog(cache, release, catalog, end)
