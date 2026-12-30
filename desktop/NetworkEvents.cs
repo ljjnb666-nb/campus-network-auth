@@ -58,6 +58,7 @@ internal static partial class Program
             ResetLinkMetrics(); counters.ResetBaseline(); lastHotspotSample = -15000;
             hotspotSummary = "热点待检查";
             hotspotReading.Text = hotspotSummary;
+            if(ForegroundMetrics) RefreshHotspotAsync();
 #if CHEZHI_LICENSED
             licenseGate.Invalidate(recheckWhenIdle: true, networkChange: true);
 #endif
@@ -182,6 +183,7 @@ internal static partial class Program
                 }
                 catch { sb.AppendLine("== 服务事务记录：读取失败 =="); }
                 sb.AppendLine();
+                if(lastDiagnostic!=null) { sb.AppendLine("== 最近一次本机检测 =="); sb.AppendLine(lastDiagnostic); }
                 sb.AppendLine("== 环境 ==");
                 sb.AppendLine("OS: " + Environment.OSVersion.VersionString);
                 using (var g = CreateGraphics()) { sb.AppendLine("DPI: " + g.DpiX); }

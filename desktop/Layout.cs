@@ -396,6 +396,7 @@ internal static partial class Program
         private void Navigate(Workspace page)
         {
             workspace=page;
+            if(page==Workspace.Hotspot) { UpdateHotspotHealth(); RefreshHotspotAsync(); }
             password.UseSystemPasswordChar=true; reveal.Text="显示";
             bool overview=page==Workspace.Home;
             // Keep a destination visible before retiring the previous surface.

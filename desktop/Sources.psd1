@@ -34,6 +34,7 @@
         'desktop/ConnectionRecovery.cs',
         'desktop/NetworkEvidence.cs',
         'desktop/NetworkChangeMonitor.cs',
+        'desktop/NetworkReport.cs',
         'desktop/IdleEnvironmentMonitor.cs',
         'desktop/ConnectionPreflight.cs',
         'desktop/Connection.cs',

@@ -33,7 +33,7 @@ internal static partial class Program
                 pillColor = state.Network == ConnectionStates.NetworkState.InternetAvailable ? DesktopTheme.ToneOk : DesktopTheme.ToneWarn;
             else if (a == ConnectionStates.AuthState.Failed) pillColor = DesktopTheme.ToneFail;
             else if (state.Handoff == ConnectionStates.HandoffState.Blocked || state.Handoff == ConnectionStates.HandoffState.PreparationRequired || state.Handoff == ConnectionStates.HandoffState.LaunchUnconfirmed) pillColor = DesktopTheme.ToneWarn;
-            RefreshTray();
+            RefreshTray(); UpdateHotspotHealth();
             statusPill.UpdateStatus(state.PillText, pillColor);
             railState.Text=state.PillText;
             railIndicator.ForeColor=pillColor;

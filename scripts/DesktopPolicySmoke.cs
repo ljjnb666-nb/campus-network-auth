@@ -167,6 +167,14 @@ internal static class DesktopPolicySmoke
         for(int i=610000;i<=1205000;i+=5000) stable.ObserveConnectivity(true,i);
         Check(stable.Attempts==0,"stable recovery allowance");
         Evidence();
+        var report=new NetworkReport();
+        Check(report.Advice(false).Contains("路由"),"route missing");
+        report.HasRoute=true;
+        Check(report.Advice(true).Contains("DNS"),"dns failure");
+        report.Resolved=true;
+        Check(report.Advice(false).Contains("待确认"),"dns cannot prove internet");
+        report.Virtual=true;
+        Check(report.Advice(true).Contains("虚拟接口"),"virtual route");
         NetworkNotifications();
         Reviews().GetAwaiter().GetResult();
         IdleChecks().GetAwaiter().GetResult();

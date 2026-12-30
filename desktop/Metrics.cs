@@ -43,7 +43,15 @@ internal static partial class Program
         private readonly Stopwatch onlineClock = new Stopwatch();
         private readonly TrafficCounters counters = new TrafficCounters(DateTime.Today);
         private long lastCounterSave;
-        private Label hotspotReading;
+        private Label hotspotReading, hotspotHealth;
+        private void UpdateHotspotHealth()
+        {
+            if(hotspotHealth==null || resourcesDisposed) return;
+            bool online=state.Network==ConnectionStates.NetworkState.InternetAvailable;
+            hotspotHealth.Text=(online ? "电脑互联网可用。" : "电脑联网待确认，请先检查校园网连接。")+
+                (hotspotSummary=="热点已关闭" ? "如需共享，请开启移动热点。" :
+                 hotspotSummary=="热点 0 台" ? "暂无设备，请核对手机连接的热点名称。" : "请核对共享来源，手机联网尚未验证。");
+        }
         private Button recoverEntry;
         private string hotspotSummary = "热点待检查";
         private static FlowLayoutPanel SupportArea()
@@ -320,7 +328,8 @@ internal static partial class Program
                 if (resourcesDisposed || hotspotReading.IsDisposed ||
                     epoch != networkEvidence.Epoch) return;
                 hotspotSummary = summary;
-                hotspotReading.Text = summary;
+                hotspotReading.Text = summary+" · "+DateTime.Now.ToString("HH:mm:ss");
+                UpdateHotspotHealth();
             }
             finally { readingHotspot = false; }
         }

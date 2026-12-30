@@ -243,31 +243,34 @@ internal static partial class Program
             }
             catch (Exception) { return "无法读取热点监控状态"; }
         }
-        private static string CheckNetworkNow()
+        private Task<NetworkReport> diagnosticWork;
+        private string lastDiagnostic;
+        private static NetworkReport CheckNetworkNow()
         {
+            var report=new NetworkReport { Adapter="未读到默认 IPv4 路由" };
             var link=ReadDefaultLink(null,true,false);
-            string lines = "未读到默认 IPv4 路由";
-            if (link != null)
+            if(link!=null)
             {
-                var type = link.Adapter.NetworkInterfaceType;
-                const int proprietaryVirtualIanaType = 53;
-                string kind = type == NetworkInterfaceType.Tunnel || (int)type == proprietaryVirtualIanaType
-                    ? "虚拟接口" : "接口";
-                lines = "默认 IPv4 路由 · " + kind + " " + link.Index + "，网关延迟 " + Latency(link.LatencyMs);
+                var type=link.Adapter.NetworkInterfaceType;
+                report.HasRoute=true;
+                report.Virtual=type==NetworkInterfaceType.Tunnel || (int)type==53;
+                report.Adapter="默认 IPv4 路由 · "+(report.Virtual ? "虚拟接口 " : "接口 ")+link.Index+
+                    " · 网关延迟 "+Latency(link.LatencyMs);
             }
             try
             {
                 var query=System.Net.Dns.GetHostAddressesAsync("www.apple.com.cn");
-                if (query.Wait(3000))
-                    lines+=query.Result.Length>0?"\r\n电脑 DNS 解析成功":"\r\n电脑 DNS 未返回地址";
-                else
+                if(query.Wait(3000))
                 {
-                    ObserveDnsAsync(query);
-                    lines+="\r\n电脑 DNS 响应超时";
+                    report.Resolved=query.Result.Length>0;
+                    report.Dns=report.Resolved ? "测试域名解析成功" : "未返回地址";
                 }
+                else { ObserveDnsAsync(query); report.Dns="响应超时"; }
             }
-            catch (Exception) { lines+="\r\n电脑 DNS 解析失败"; }
-            return lines+"\r\n"+ReadHotspot()+"\r\n"+MonitorSummary();
+            catch(Exception) { report.Dns="解析失败"; }
+            report.Hotspot=ReadHotspot();
+            report.Monitor=MonitorSummary();
+            return report;
         }
         private static async void ObserveDnsAsync(Task query)
         {
@@ -290,21 +293,43 @@ internal static partial class Program
             var dns=checks.Add("电脑 DNS","等待检测");
             var sharing=checks.Add("移动热点","等待检测");
             checks.Add("诊断报告","导出前可预览脱敏内容。",PageControls.PageButton("预览报告",delegate { ExportDiagnostics(); }));
+            var advice=overview.Add("检测建议","等待检测");
+            checks.Add("检测范围","仅检测本机与测试域名，不代表手机或平板已联网。共享来源需在 Windows 中确认。");
+            var lifetime=new System.Threading.CancellationTokenSource();
+            dialog.Disposed+=delegate { lifetime.Cancel(); lifetime.Dispose(); };
             test.Click+=async delegate {
+                if(diagnosticWork!=null && !diagnosticWork.IsCompleted)
+                { advice.Text="上次系统查询仍在结束，请稍后重试。"; return; }
                 test.Enabled=false;
+                int epoch=networkEvidence.Epoch;
                 adapter.Text=dns.Text=sharing.Text="正在检测…";
-                string result;
-                try { result=await Task.Run((Func<string>)CheckNetworkNow); }
-                catch (Exception) { result="未完成检测，请重试。"; }
-                finally { if (!resourcesDisposed && !test.IsDisposed) test.Enabled=true; }
-                if (dialog.IsDisposed || resourcesDisposed) return;
-                statusLine.Text="当前状态    "+state.PillText+"    ·    "+
-                    (state.Network==ConnectionStates.NetworkState.InternetAvailable ? "核心已确认互联网可达" :
-                     state.Network==ConnectionStates.NetworkState.AuthenticationRequired ? "网络要求认证" : "暂无有效互联网探测结果");
-                string[] parts=result.Split(new[]{"\r\n"},3,StringSplitOptions.None);
-                adapter.Text=parts[0];
-                dns.Text=parts.Length>1 ? parts[1] : "暂无结果";
-                sharing.Text=parts.Length>2 ? parts[2] : "暂无结果";
+                advice.Text="正在核对当前网络…";
+                try
+                {
+                    var work=diagnosticWork=Task.Run(() => {
+                        try { return CheckNetworkNow(); } catch(Exception) { return null; }
+                    });
+                    var ready=await Task.WhenAny(work,Task.Delay(10000,lifetime.Token));
+                    if(dialog.IsDisposed || resourcesDisposed) return;
+                    var report=ready==work ? await work : null;
+                    if(epoch!=networkEvidence.Epoch || report==null)
+                    {
+                        adapter.Text=dns.Text=sharing.Text="暂无有效结果";
+                        advice.Text=epoch!=networkEvidence.Epoch ? "检测期间网络已变化，请重测。" :
+                            ready==work ? "检测失败，请重试。" : "检测超时，系统查询结束后可重试。";
+                        return;
+                    }
+                    bool internet=state.Network==ConnectionStates.NetworkState.InternetAvailable &&
+                        networkEvidence.Current(evidenceClock.ElapsedMilliseconds);
+                    string stamp=DateTime.Now.ToString("MM-dd HH:mm:ss");
+                    statusLine.Text=stamp+" · "+state.PillText+" · "+(internet ? "互联网可用" : "互联网待确认");
+                    adapter.Text=report.Adapter;
+                    dns.Text=report.Dns;
+                    sharing.Text=report.Hotspot+"\r\n"+report.Monitor;
+                    advice.Text=report.Advice(internet);
+                    lastDiagnostic=statusLine.Text+"\r\n"+adapter.Text+"\r\n"+dns.Text+"\r\n"+sharing.Text+"\r\n"+advice.Text;
+                }
+                finally { if(!resourcesDisposed && !test.IsDisposed) test.Enabled=true; }
             };
             dialog.Shown+=delegate { if (!isSelfTest) test.PerformClick(); };
             ShowDetail(dialog,3);

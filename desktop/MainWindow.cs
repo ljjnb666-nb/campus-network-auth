@@ -378,7 +378,9 @@ internal static partial class Program
             security.Add("清除本机记录","取消勾选不会清除记录。清除后不影响当前连接。",
                 PageControls.PageButton("清除记录",ForgetCredentials));
             var sharing=new PageGroup(hotspotHelp,"",true);
-            hotspotReading=sharing.Add("Windows 移动热点",hotspotSummary);
+            hotspotReading=sharing.Add("Windows 移动热点",hotspotSummary,PageControls.PageButton("刷新状态",RefreshHotspotAsync));
+            hotspotHealth=sharing.Add("共享检查","请检查电脑网络和下游设备。",PageControls.PageButton("网络诊断",ShowNetworkPanel));
+            Activated+=delegate { if(ForegroundMetrics && !isSelfTest && !resourcesDisposed) RefreshHotspotAsync(); };
             var recovery=new PageGroup(hotspotHelp,"");
             recovery.Add("开启热点前","电脑联网后再开启共享，请遵守校园网使用规则。");
             recovery.Add("切回天翼","先关闭移动热点并停止认证，再选择上方的“恢复天翼”。");
