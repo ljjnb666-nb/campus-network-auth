@@ -159,6 +159,9 @@ internal sealed class ServiceTransactionController : IDisposable
     internal Task<string> ReadStateAsync() { return serviceReads.ReadAsync(readState); }
     internal Task<string> ReadIdentityAsync(Func<string> query) { return identityReads.ReadAsync(query); }
     internal Task<ServiceJournal> ReadJournalAsync(Task cancel) { return journalReads.ReadAsync(load,cancel); }
+    // Export cannot occupy the admission slot or change the remembered update gate.
+    private readonly ServiceReadSlot<ServiceJournal> diagnosticReads = new ServiceReadSlot<ServiceJournal>();
+    internal Task<ServiceJournal> ReadDiagnosticJournalAsync() { return diagnosticReads.ReadAsync(load); }
 
     private readonly ServiceReadSlot<IDisposable> updateLocks = new ServiceReadSlot<IDisposable>();
 

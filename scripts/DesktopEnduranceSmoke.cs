@@ -1,3 +1,4 @@
+using RetryDecision = ConnectionController.RetryDecision;
 using System;
 using Auth = ConnectionStates.AuthState;
 using Core = ConnectionStates.CoreState;
@@ -80,11 +81,15 @@ internal static class DesktopEnduranceSmoke
             Check(reconnect.Schedule(true)==ConnectionRecovery.Plan.StartTimer && reconnect.Recovery.Arm(0),"arm link outage");
             int remaining;
             int end=10000+(extended ? 300000 : 60000);
-            Check(!reconnect.TryRetry(Auth.RetryScheduled,true,end-1,false,out remaining) &&
+            reconnect.Operations.BeginStop();
+            Check(reconnect.TryRetry(Auth.RetryScheduled,false,end-1,true,out remaining)==RetryDecision.Wait &&
+                remaining>0 && reconnect.Recovery.Waiting,"manual retry during stop");
+            reconnect.Operations.FinishStop();
+            Check(reconnect.TryRetry(Auth.RetryScheduled,true,end-1,false,out remaining)==RetryDecision.Wait &&
                 reconnect.Recovery.RemainingSeconds(end-1)==1 && reconnect.Active!=null, "early outage expiry");
-            Check(!reconnect.TryRetry(Auth.RetryScheduled,true,end,false,out remaining) &&
+            Check(reconnect.TryRetry(Auth.RetryScheduled,true,end,false,out remaining)==RetryDecision.Expired &&
                 !reconnect.Recovery.Waiting && reconnect.Active==null &&
-                !reconnect.TryRetry(Auth.RetryScheduled,false,end+1,false,out remaining),"revived after outage expiry");
+                reconnect.TryRetry(Auth.RetryScheduled,false,end+1,false,out remaining)==RetryDecision.Inactive,"revived after outage expiry");
         }
         Console.WriteLine("LINK_WAIT_POLICY_PASS");
         var start = new DateTime(2025,1,1);
@@ -97,12 +102,12 @@ internal static class DesktopEnduranceSmoke
             session.Recovery.Fail(Failure.Network);
             Check(session.Schedule(true)==ConnectionRecovery.Plan.StartTimer && session.Recovery.Arm(now),"scheduled");
             int wait;
-            Check(!session.TryRetry(Auth.RetryScheduled,true,now+10000,false,out wait) && wait==1000,"link wait");
+            Check(session.TryRetry(Auth.RetryScheduled,true,now+10000,false,out wait)==RetryDecision.Wait && wait==1000,"link wait");
             Check(session.Recovery.MayWakeForLink(false,now+10001) &&
                 !session.Recovery.MayWakeForLink(true,now+10001) &&
                 !session.Recovery.MayWakeForLink(false,now+9999),"link wake gate");
-            Check(session.TryRetry(Auth.RetryScheduled,false,now+11000,false,out wait) &&
-                !session.TryRetry(Auth.RetryScheduled,false,now+11000,true,out wait),"retry admission");
+            Check(session.TryRetry(Auth.RetryScheduled,false,now+11000,false,out wait)==RetryDecision.Start &&
+                session.TryRetry(Auth.RetryScheduled,false,now+11000,true,out wait)==RetryDecision.Inactive,"retry admission");
             session.Cancel();
             Check(!session.MayLaunch(old,first) && session.Active==null && session.TryBegin(first) &&
                 !session.MayLaunch(old,first),"late completion");
@@ -205,6 +210,13 @@ internal static class DesktopEnduranceSmoke
         held.HoldForLink(true,10000,false);
         held.Cancel();
         Check(!held.MayWakeForLink(false,11000),"cancelled link wake");
+        var snapshot=new DiagnosticReport { Build="fixture", Revision="test", Dpi=144, Journal="synthetic-journal" };
+        var text=snapshot.Render(state,held,session.Operations,sample);
+        Check(text.Contains("synthetic-journal") && text.Contains("DPI: 144") && text.Contains(sample.Durations)
+            && !text.Contains("最近一次本机检测"),"diagnostic export without a fresh probe");
+        snapshot.Recent="synthetic-network";
+        Check(snapshot.Render(state,held,session.Operations,sample).Contains("synthetic-network"),"fresh probe export");
+        Console.WriteLine("DIAGNOSTIC_EXPORT_PASS");
         Console.WriteLine("RECOVERY_DIAGNOSTICS_PASS");
         Check(install.TryBegin(),"prepare before close");
         install.Dispose();

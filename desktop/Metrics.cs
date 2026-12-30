@@ -23,23 +23,15 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
-        private sealed class LinkSample
-        {
-            internal string Route;
-            internal long Timestamp, Received, Sent;
-            internal bool ProbedGateway;
-            internal long? LatencyMs, RemoteMs;
-            internal NetworkInterface Adapter;
-            internal System.Net.IPAddress Gateway;
-            internal uint Index;
-        }
-
-        [System.Runtime.InteropServices.DllImport("iphlpapi.dll")]
-        private static extern uint GetBestInterface(uint destination, out uint index);
-
         private long lastIdleSample = -30000, lastHotspotSample = -15000;
-        private readonly NetworkSampler<LinkSample> linkSampler = new NetworkSampler<LinkSample>();
-        private readonly NetworkSampler<string> hotspotSampler = new NetworkSampler<string>();
+        private static string ReadHotspot()
+        {
+            return WindowsNetworkProbe.ReadHotspot(clients=>HotspotStatusText(clients,!clients.HasValue,
+                clients.HasValue ? DirectAdapterState.Unknown : DirectAdaptersState()));
+        }
+        private readonly NetworkDiagnostics networkDiagnostics=new NetworkDiagnostics(
+            ()=>WindowsNetworkProbe.ReadDefaultLink(null,true,false), ReadHotspot, WindowsNetworkProbe.MonitorSummary,
+            ()=>System.Net.Dns.GetHostAddresses("www.apple.com.cn").Length>0);
         private long lastTrafficSuccess = -1, lastHotspotSuccess = -1;
         private readonly ThroughputGraph graph = new ThroughputGraph();
         private readonly Label totals = CreateMetricLabel("流量");
@@ -79,10 +71,6 @@ internal static partial class Program
             if (!resourcesDisposed && !isSelfTest) await RunPreConnectCheckAsync(false,true);
         }
         private bool pulseRequested;
-        private static string Latency(long? ms)
-        {
-            return !ms.HasValue ? "—" : ms.Value == 0 ? "<1 ms" : ms.Value + " ms";
-        }
         private string Bytes(long value)
         {
             return FormatRate(0, value, 1, preferences.BinaryUnits).Replace("/s","");
@@ -117,112 +105,6 @@ internal static partial class Program
                 PreferenceStore.SaveDaily(counters);
             }
             catch (Exception) { ArchiveCoreEvent("traffic_save_failed"); }
-        }
-
-        private static string ReadHotspot()
-        {
-            try
-            {
-                const string winrt = ", Windows, ContentType=WindowsRuntime";
-                Type network = Type.GetType("Windows.Networking.Connectivity.NetworkInformation" + winrt, true);
-                Type profileType = Type.GetType("Windows.Networking.Connectivity.ConnectionProfile" + winrt, true);
-                Type adapterType = Type.GetType("Windows.Networking.Connectivity.NetworkAdapter" + winrt, true);
-                Type manager = Type.GetType("Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager" + winrt, true);
-                var create = manager.GetMethods().First(m=>m.Name=="CreateFromConnectionProfile" && m.GetParameters().Length==1);
-                var getAdapter = profileType.GetProperty("NetworkAdapter");
-                var getIanaType = adapterType.GetProperty("IanaInterfaceType");
-                var getMode = manager.GetProperty("TetheringOperationalState");
-                bool upstreamOff = false, transitioning = false;
-                var profiles = (System.Collections.IEnumerable)network.GetMethod("GetConnectionProfiles").Invoke(null, null);
-                // The preferred Internet profile can be a TUN even while Windows shares Ethernet.
-                // A confirmed On wins across profiles, regardless of their Internet reachability.
-                foreach (object profile in profiles)
-                {
-                    try
-                    {
-                        object instance = create.Invoke(null, new[] { profile });
-                        string mode = getMode.GetValue(instance, null).ToString();
-                        if (mode == "On")
-                        {
-                            try
-                            {
-                                uint clients = Convert.ToUInt32(manager.GetProperty("ClientCount").GetValue(instance, null));
-                                return HotspotStatusText(clients, false, DirectAdapterState.Unknown);
-                            }
-                            catch (Exception) { return "热点已开启"; }
-                        }
-                        object adapter = getAdapter.GetValue(profile, null);
-                        if (adapter == null) continue;
-                        uint ianaType = Convert.ToUInt32(getIanaType.GetValue(adapter, null));
-                        if (mode == "Off" && (ianaType == 6 || ianaType == 71)) upstreamOff = true;
-                        if (mode == "InTransition") transitioning = true;
-                    }
-                    catch (Exception) { }
-                }
-                if (!transitioning && upstreamOff) return HotspotStatusText(null, true, DirectAdaptersState());
-            }
-            catch (Exception) { }
-            return "热点状态未知";
-        }
-
-        private static long? ProbeAddress(System.Net.IPAddress address)
-        {
-            if (address==null) return null;
-            try
-            {
-                using (var ping = new Ping())
-                {
-                    PingReply reply = ping.Send(address,650);
-                    if (reply.Status==IPStatus.Success) return reply.RoundtripTime;
-                }
-            }
-            catch (PingException) { }
-            catch (System.Net.Sockets.SocketException) { }
-            catch (InvalidOperationException) { }
-            return null;
-        }
-
-        private static LinkSample ReadDefaultLink(LinkSample previous, bool probe, bool remote)
-        {
-            try
-            {
-                uint index;
-                if (GetBestInterface(0, out index) != 0) return null;
-                if (!probe && previous!=null && previous.Index==index && previous.Adapter!=null)
-                    return ReadCounters(previous.Adapter,index,previous.Gateway,previous.Route);
-                foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
-                {
-                    try
-                    {
-                        if (adapter.OperationalStatus!=OperationalStatus.Up || !adapter.Supports(NetworkInterfaceComponent.IPv4)) continue;
-                        var props = adapter.GetIPProperties();
-                        var ipv4 = props.GetIPv4Properties();
-                        if (ipv4==null || ipv4.Index!=index) continue;
-                        var gateway = props.GatewayAddresses.Select(x=>x.Address).FirstOrDefault(address =>
-                            address.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork &&
-                            !address.Equals(System.Net.IPAddress.Any));
-                        var sample = ReadCounters(adapter,index,gateway,adapter.Id+"|"+gateway);
-                        sample.ProbedGateway = probe;
-                        if (probe)
-                        {
-                            sample.LatencyMs = ProbeAddress(gateway);
-                            if (remote) sample.RemoteMs = ProbeAddress(System.Net.IPAddress.Parse("223.5.5.5"));
-                        }
-                        return sample;
-                    }
-                    catch (NetworkInformationException) { }
-                    catch (NotSupportedException) { }
-                    catch (InvalidOperationException) { }
-                }
-            }
-            catch (Exception) { }
-            return null;
-        }
-        private static LinkSample ReadCounters(NetworkInterface adapter,uint index,System.Net.IPAddress gateway,string route)
-        {
-            var counters = adapter.GetIPStatistics();
-            return new LinkSample { Route = route, Timestamp=Stopwatch.GetTimestamp(),
-                Index=index, Adapter=adapter, Gateway=gateway, Received=counters.BytesReceived, Sent=counters.BytesSent };
         }
 
         private static string FormatRate(long before, long after, double seconds, bool binary=false)
@@ -282,7 +164,7 @@ internal static partial class Program
                 FormatRate(1000, 3000, 0) == "—" && FormatRate(1000, 3000, 6) == "—" &&
                 downloadRate.Text == "下行\r\n—" && uploadRate.Text == "上行\r\n—" &&
                 gatewayLatency.Text == "网关延迟\r\n—" && !metricsTimer.Enabled;
-            if (!ok || Latency(0)!="<1 ms" || Latency(null)!="—" || Latency(31)!="31 ms") return false;
+            if (!ok || NetworkDiagnostics.Latency(0)!="<1 ms" || NetworkDiagnostics.Latency(null)!="—" || NetworkDiagnostics.Latency(31)!="31 ms") return false;
             StartCounting();
             RecordTraffic(new LinkSample { Route="test", Received=100, Sent=200 });
             RecordTraffic(new LinkSample { Route="test", Received=350, Sent=280 });
@@ -331,7 +213,7 @@ internal static partial class Program
         private long lastTrafficPoll;
         private void InvalidateSamples()
         {
-            lastDiagnostic = null;
+            networkDiagnostics.Invalidate();
             lastHotspotSample = -15000;
             ClearTrafficSample("网络环境已变化，等待网卡采样。");
             ClearHotspotSample("热点待检查");
@@ -372,9 +254,9 @@ internal static partial class Program
             try
             {
                 int epoch=networkEvidence.Epoch;
-                var current=await linkSampler.ReadAsync(()=>ReadDefaultLink(null,false,false),epoch);
+                var current=await networkDiagnostics.Links.ReadAsync(()=>WindowsNetworkProbe.ReadDefaultLink(null,false,false),epoch);
                 if (resourcesDisposed || operations.Suspended || generation!=metricsGeneration || epoch!=networkEvidence.Epoch) return;
-                if (current==null) { ClearTrafficSample(linkSampler.TimedOut ? "网卡采样超时" : "暂无有效网卡采样"); return; }
+                if (current==null) { ClearTrafficSample(networkDiagnostics.Links.TimedOut ? "网卡采样超时" : "暂无有效网卡采样"); return; }
                 RecordTraffic(current);
             }
             finally { samplingLink=false; }
@@ -387,12 +269,12 @@ internal static partial class Program
             lastHotspotSample = evidenceClock.ElapsedMilliseconds;
             int epoch = networkEvidence.Epoch;
             try {
-                string summary = await hotspotSampler.ReadAsync(ReadHotspot,epoch);
+                string summary = await networkDiagnostics.Hotspots.ReadAsync(ReadHotspot,epoch);
                 if (resourcesDisposed || operations.Suspended || hotspotReading.IsDisposed ||
                     epoch != networkEvidence.Epoch) return;
                 if (summary == null || summary == "热点状态未知")
                 {
-                    ClearHotspotSample(hotspotSampler.TimedOut ? "热点查询超时，等待系统响应。" : "热点状态未知");
+                    ClearHotspotSample(networkDiagnostics.Hotspots.TimedOut ? "热点查询超时，等待系统响应。" : "热点状态未知");
                     return;
                 }
                 lastHotspotSuccess = evidenceClock.ElapsedMilliseconds;
@@ -410,7 +292,7 @@ internal static partial class Program
             if (resourcesDisposed || !ForegroundMetrics) return;
             RefreshSessionMetrics();
             if (evidenceClock.ElapsedMilliseconds - lastHotspotSample >= 15000) RefreshHotspotAsync();
-            if (samplingLink || (linkSampler.TimedOut && linkSampler.Busy)) return;
+            if (samplingLink || (networkDiagnostics.Links.TimedOut && networkDiagnostics.Links.Busy)) return;
             samplingLink = true;
             int generation = metricsGeneration;
             var previous = previousLinkSample;
@@ -419,9 +301,9 @@ internal static partial class Program
             try
             {
                 int epoch=networkEvidence.Epoch;
-                LinkSample current = await linkSampler.ReadAsync(() => ReadDefaultLink(previous, probe, remote),epoch);
+                LinkSample current = await networkDiagnostics.Links.ReadAsync(() => WindowsNetworkProbe.ReadDefaultLink(previous, probe, remote),epoch);
                 if (resourcesDisposed || generation != metricsGeneration || operations.Suspended || epoch!=networkEvidence.Epoch) return;
-                if (current == null) { ClearTrafficSample(linkSampler.TimedOut ? "网卡采样超时" : "暂无有效网卡采样"); return; }
+                if (current == null) { ClearTrafficSample(networkDiagnostics.Links.TimedOut ? "网卡采样超时" : "暂无有效网卡采样"); return; }
                 if (previous != null && previous.Route != current.Route && !current.ProbedGateway)
                 {
                     gatewayLatency.Text=(preferences.PublicPing ? "公网延迟" : "网关延迟")+"\r\n—";
@@ -440,8 +322,8 @@ internal static partial class Program
                 if (current.ProbedGateway)
                 {
                     lastGatewayProbe = evidenceClock.ElapsedMilliseconds;
-                    gatewayLatency.Text = (preferences.PublicPing ? "公网延迟" : "网关延迟") + "\r\n" + Latency(preferences.PublicPing ? current.RemoteMs : current.LatencyMs);
-                    tips.SetToolTip(gatewayLatency, "默认网关 " + Latency(current.LatencyMs) + (preferences.PublicPing ? "。公网测量目标为 223.5.5.5。" : "。可在设置中启用公网延迟。") + " 无响应显示 —。");
+                    gatewayLatency.Text = (preferences.PublicPing ? "公网延迟" : "网关延迟") + "\r\n" + NetworkDiagnostics.Latency(preferences.PublicPing ? current.RemoteMs : current.LatencyMs);
+                    tips.SetToolTip(gatewayLatency, "默认网关 " + NetworkDiagnostics.Latency(current.LatencyMs) + (preferences.PublicPing ? "。公网测量目标为 223.5.5.5。" : "。可在设置中启用公网延迟。") + " 无响应显示 —。");
                 }
                 previousLinkSample = current;
             }

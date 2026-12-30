@@ -99,6 +99,7 @@ internal static class CandidateTrust {
     $policyFiles=@('ConnectionStates.cs','desktop/ConnectionRecovery.cs','desktop/NetworkEvidence.cs','desktop/NetworkSampler.cs',
         'desktop/NetworkChangeMonitor.cs',
         'desktop/NetworkReport.cs',
+        'desktop/WindowsNetworkProbe.cs','desktop/NetworkDiagnostics.cs',
         'desktop/IdleEnvironmentMonitor.cs','desktop/LicenseReview.cs','licensing/AuthorizationState.cs','licensing/LicenseRenewalSchedule.cs',
         'scripts/DesktopPolicySmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     & $csc /nologo /target:exe /define:CHEZHI_LICENSED "/out:$policyProbe" $policyFiles
@@ -107,7 +108,7 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Desktop policy regression' }
     $endurance=Join-Path $temp 'endurance.exe'
     $enduranceFiles=@('ConnectionStates.cs','desktop/OperationCoordinator.cs','desktop/ConnectionRecovery.cs',
-        'desktop/SessionDiagnostics.cs','desktop/DesktopPreferences.cs','desktop/NotificationCenter.cs','desktop/ConnectionController.cs','desktop/InstallCoordinator.cs','scripts/DesktopEnduranceSmoke.cs') |
+        'desktop/SessionDiagnostics.cs','desktop/DiagnosticReport.cs','desktop/DesktopPreferences.cs','desktop/NotificationCenter.cs','desktop/ConnectionController.cs','desktop/InstallCoordinator.cs','scripts/DesktopEnduranceSmoke.cs') |
         ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     & $csc /nologo /target:exe "/out:$endurance" $enduranceFiles
     if ($LASTEXITCODE) { throw 'Desktop endurance probe failed to compile' }

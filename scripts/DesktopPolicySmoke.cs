@@ -232,8 +232,45 @@ internal static class DesktopPolicySmoke
         Console.WriteLine("NETWORK_SAMPLER_PASS");
     }
 
+    private static async Task DiagnosticLifetime()
+    {
+        var service=new NetworkDiagnostics(
+            ()=>new LinkSample { Index=7, Route="private-route", Type=System.Net.NetworkInformation.NetworkInterfaceType.Tunnel },
+            ()=>"fixture hotspot",()=>"fixture monitor",()=>true);
+        const ConnectionStates.AuthState idle=ConnectionStates.AuthState.Idle;
+        const ConnectionStates.NetworkState unknown=ConnectionStates.NetworkState.Unknown;
+        var current=new DiagnosticContext(1,2,idle,unknown,false,false);
+        foreach (var stale in new[] {
+            new DiagnosticContext(2,2,idle,unknown,false,false),
+            new DiagnosticContext(1,3,idle,unknown,false,false),
+            new DiagnosticContext(1,2,ConnectionStates.AuthState.Authenticating,unknown,false,false),
+            new DiagnosticContext(1,2,idle,ConnectionStates.NetworkState.Offline,false,false),
+            new DiagnosticContext(1,2,idle,unknown,true,false),
+            new DiagnosticContext(1,2,idle,unknown,false,true) })
+        {
+            var old=service.Start(current);
+            var report=await old;
+            Check(report.Virtual && report.Resolved && !report.Adapter.Contains("private-route"),"route disclosure");
+            Check(!service.Publish(old,stale,100,"stale"),"accepted stale probe");
+            var fresh=service.Start(current);
+            await fresh;
+            Check(!service.Publish(old,current,100,"late") && service.Publish(fresh,current,100,"fresh"),"probe ownership");
+            Check(service.Current(current,60099)=="fresh" && service.Current(stale,60099)==null &&
+                service.Current(current,60099)==null,"revived diagnostic");
+        }
+        var work=service.Start(current);
+        await work;
+        Check(service.Publish(work,current,100,"fresh") && service.Current(current,60100)==null,"diagnostic expiry");
+        work=service.Start(current);
+        service.Invalidate();
+        await work;
+        Check(!service.Publish(work,current,200,"late"),"invalidated probe");
+        Console.WriteLine("DIAGNOSTIC_LIFETIME_PASS");
+    }
+
     private static void Main()
     {
+        DiagnosticLifetime().GetAwaiter().GetResult();
         Sampling().GetAwaiter().GetResult();
         CoreTransitions();
         RetryOwnership();

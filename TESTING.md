@@ -15,6 +15,9 @@
 - `SETTINGS_CRASH_RECOVERY_PASS` 在当前用户注册表的 `Software\CheZhiTransactionTest-<GUID>` 临时子树中模拟偏好、同意记录和启动项，检查子进程未提交退出、主动取消、成功提交。父进程在 finally 中删除本次临时子树，不操作实际启动项或应用设置。
 - `ADAPTIVE_DETAILS_PASS` 检查未保存设置的三个选项和默认继续编辑、弹窗换色及窄栏长按钮文字伸缩。`UPDATE_DIALOG_LAYOUT_PASS` 使用授权版界面与模拟更新助手，检查更新说明、长短提示及主题切换。
 
+- `DIAGNOSTIC_LIFETIME_PASS` 使用模拟探针验证网络及连接代次、认证与联网状态、休眠、过期边界和迟到结果，检查报告排除原始路由标识。
+- `DIAGNOSTIC_EXPORT_PASS` 检查有无有效检测结果两种报告。`JOURNAL_DIAGNOSTIC_ISOLATION_PASS` 阻塞模拟导出读取，同时验证正常读取仍可返回、重复导出被拒绝、更新门禁保持不变。独立编译不引用主窗口或 WinForms。
+
 这些结果只说明有限轮次的隔离回归情况。真实认证、系统服务变更、长时间实机运行及正式更新安装仍需单独验收。
 
 ## 冻结基线的离线自测范围

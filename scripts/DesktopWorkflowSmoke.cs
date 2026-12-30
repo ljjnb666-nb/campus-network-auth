@@ -345,6 +345,30 @@ internal static class DesktopWorkflowSmoke
         string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"launch-"+Guid.NewGuid().ToString("N")+".json");
         Func<ServiceJournal> load=()=>ServiceJournal.Load(path);
         var journal=load();
+        using(var entered=new System.Threading.ManualResetEventSlim())
+        using(var resume=new System.Threading.ManualResetEventSlim())
+        using(var reader=new ServiceTransactionController(()=>null,()=>"Running",()=>{
+            if (!entered.IsSet)
+            {
+                entered.Set();
+                if (!resume.Wait(5000)) throw new TimeoutException();
+            }
+            return load();
+        }))
+        {
+            var export=reader.ReadDiagnosticJournalAsync();
+            try
+            {
+                Check(entered.Wait(2000),"diagnostic read not started");
+                Check((await reader.ReadJournalAsync(null)).AllowsUpdate && !reader.Pending,
+                    "diagnostic read blocked service admission");
+                try { await reader.ReadDiagnosticJournalAsync(); throw new Exception("duplicate diagnostic query"); }
+                catch (TimeoutException) { }
+            }
+            finally { resume.Set(); }
+            Check((await export).AllowsUpdate && !reader.UpdateBlocked,"diagnostic affected update gate");
+        }
+        Console.WriteLine("JOURNAL_DIAGNOSTIC_ISOLATION_PASS");
         using(var service=new ServiceTransactionController(()=>null,()=>"Running",load))
         using(var release=new System.Threading.ManualResetEventSlim())
         {

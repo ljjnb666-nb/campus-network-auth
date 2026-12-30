@@ -268,86 +268,18 @@ internal static partial class Program
             ShowDetail(view.Window,5);
         }
 
-        private static string MonitorSummary()
+        private DiagnosticContext DiagnosticState()
         {
-            try
-            {
-                using (var key=Registry.LocalMachine.OpenSubKey(@"SOFTWARE\CheZhiTech\HotspotDnsMonitor"))
-                {
-                    if (key==null) return "未检测到热点 DNS 监控配置";
-                    var outcome=key.GetValue("LastOutcome") as string;
-                    string text;
-                    switch (outcome)
-                    {
-                        case "healthy": text="已匹配，解析正常"; break;
-                        case "recovered": text="已恢复"; break;
-                        case "hotspot-not-enrolled": text="热点或上游与登记不符"; break;
-                        case "hotspot-inactive-or-unsupported": text="未开启或不支持"; break;
-                        case "upstream-unavailable": text="上游解析异常"; break;
-                        case "automatic-repair-already-attempted": case "automatic-repair-cooldown": text="已尝试恢复，等待复查"; break;
-                        case null: return "检测到监控配置，尚无新版检查记录";
-                        default: text="未确认恢复，请检查热点"; break;
-                    }
-                    DateTimeOffset time,repair;
-                    string stamp=DateTimeOffset.TryParse(key.GetValue("LastCheckUtc") as string,out time) ?
-                        time.LocalDateTime.ToString("MM-dd HH:mm") : "时间未知";
-                    return "热点 DNS 上次检查 "+stamp+" · "+text+
-                        (DateTimeOffset.TryParse(key.GetValue("LastAttemptUtc") as string,out repair) ?
-                        "\r\n上次尝试恢复 "+repair.LocalDateTime.ToString("MM-dd HH:mm") : "");
-                }
-            }
-            catch (Exception) { return "无法读取热点监控状态"; }
-        }
-        private Task<NetworkReport> diagnosticWork;
-        private string lastDiagnostic;
-        private int diagnosticEpoch;
-        private int diagnosticGeneration;
-        private ConnectionStates.AuthState diagnosticAuth;
-        private ConnectionStates.NetworkState diagnosticNetwork;
-        private bool DiagnosticOnline()
-        {
-            return state.Network==ConnectionStates.NetworkState.InternetAvailable &&
-                networkEvidence.Current(evidenceClock.ElapsedMilliseconds);
-        }
-        private bool diagnosticInternet;
-        private long diagnosticTime;
-        private readonly NetworkSampler<bool?> dnsSampler = new NetworkSampler<bool?>();
-        private readonly NetworkSampler<string> monitorSampler = new NetworkSampler<string>();
-        private bool DiagnosticFresh()
-        {
-            return lastDiagnostic != null && diagnosticEpoch==networkEvidence.Epoch &&
-                diagnosticGeneration==operations.Generation && diagnosticAuth==state.Auth &&
-                diagnosticNetwork==state.Network && diagnosticInternet==DiagnosticOnline() &&
-                !operations.Suspended && evidenceClock.ElapsedMilliseconds-diagnosticTime < 60000;
+            return new DiagnosticContext(networkEvidence.Epoch,operations.Generation,state.Auth,state.Network,
+                state.Network==ConnectionStates.NetworkState.InternetAvailable &&
+                networkEvidence.Current(evidenceClock.ElapsedMilliseconds),operations.Suspended);
         }
 
-        private async Task<NetworkReport> CheckNetworkNowAsync(int epoch)
+        private string CurrentDiagnostic()
         {
-            if (isSelfTest || operations.Suspended) return null;
-            var report=new NetworkReport { Adapter="未读到默认 IPv4 路由" };
-            var route=linkSampler.ReadAsync(()=>ReadDefaultLink(null,true,false),epoch);
-            var hotspot=hotspotSampler.ReadAsync(ReadHotspot,epoch);
-            var monitor=monitorSampler.ReadAsync(MonitorSummary,epoch);
-            var dns=dnsSampler.ReadAsync(()=>System.Net.Dns.GetHostAddresses("www.apple.com.cn").Length>0,epoch,3000);
-            var link=await route;
-            report.RouteUnknown=link==null && (linkSampler.TimedOut || linkSampler.Busy);
-            if (report.RouteUnknown) report.Adapter="网卡查询尚未完成，无法确认路由";
-            if(link!=null)
-            {
-                var type=link.Adapter.NetworkInterfaceType;
-                report.HasRoute=true;
-                report.Virtual=type==NetworkInterfaceType.Tunnel || (int)type==53;
-                report.Adapter="默认 IPv4 路由 · "+(report.Virtual ? "虚拟接口 " : "接口 ")+link.Index+
-                    (link.ProbedGateway ? " · 网关延迟 "+Latency(link.LatencyMs) : " · 本次未测网关延迟");
-            }
-            bool? resolved=await dns;
-            report.Resolved=resolved==true;
-            report.Dns=report.Resolved ? "测试域名解析成功" : resolved==false ? "未返回地址" :
-                dnsSampler.TimedOut ? "响应超时" : "解析失败";
-            report.Hotspot=await hotspot ?? "热点查询超时或尚未完成";
-            report.Monitor=await monitor ?? "热点监控查询超时或尚未完成";
-            return report;
+            return networkDiagnostics.Current(DiagnosticState(),evidenceClock.ElapsedMilliseconds);
         }
+
         private string RetrySummary()
         {
             if (operations.Cancelled) return "连接已取消，不会自动重试。";
@@ -375,19 +307,6 @@ internal static partial class Program
             if (operations.Checking) return "正在检查连接条件。";
             if (operations.ExitRequested) return "正在退出。";
             return state.PillText;
-        }
-
-        private static string SampleStatus<T>(NetworkSampler<T> slot)
-        {
-            string status=slot.Busy && slot.WaitingSeconds>0 ? (slot.TimedOut ? "超时，等待系统返回 " : "采样中 ")+slot.WaitingSeconds+" 秒" :
-                slot.TimedOut ? "超时，等待重新采样" : "空闲";
-            return status+"（累计超时 "+slot.Timeouts+" 次）";
-        }
-
-        private string SamplingSummary()
-        {
-            return "网卡 "+SampleStatus(linkSampler)+" · 热点 "+SampleStatus(hotspotSampler)+
-                "\r\nDNS "+SampleStatus(dnsSampler)+" · 热点监控 "+SampleStatus(monitorSampler);
         }
 
         private string StopSummary()
@@ -445,7 +364,7 @@ internal static partial class Program
             Action refreshSession = delegate {
                 if(dialog.IsDisposed) return;
                 activity.Text=WorkSummary();
-                samples.Text=SamplingSummary();
+                samples.Text=networkDiagnostics.SamplingSummary();
                 stopDuration.Text=StopSummary();
                 stages.Text=diagnostics.Timeline;
                 duration.Text=diagnostics.Durations;
@@ -471,7 +390,7 @@ internal static partial class Program
             bool displayed=false;
             Action refreshReport=delegate {
                 if(dialog.IsDisposed) return;
-                if (displayed && !DiagnosticFresh())
+                if (displayed && CurrentDiagnostic()==null)
                 {
                     displayed=false;
                     adapter.Text=dns.Text=sharing.Text="请重新检测";
@@ -485,23 +404,22 @@ internal static partial class Program
             var lifetime=new System.Threading.CancellationTokenSource();
             dialog.Disposed+=delegate { lifetime.Cancel(); lifetime.Dispose(); };
             test.Click+=async delegate {
-                if(diagnosticWork!=null && !diagnosticWork.IsCompleted)
+                if(networkDiagnostics.Busy)
                 { advice.Text="上次系统查询仍在结束，请稍后重试。"; return; }
                 updateTraffic(); refreshSession();
                 test.Enabled=false;
-                int epoch=networkEvidence.Epoch;
+                var context=DiagnosticState();
                 adapter.Text=dns.Text=sharing.Text="正在检测…";
                 advice.Text="正在核对当前网络…";
                 try
                 {
-                    lastDiagnostic=null;
                     displayed=false;
-                    int generation=operations.Generation;
-                    var work=diagnosticWork=CheckNetworkNowAsync(epoch);
+                    if (isSelfTest) return;
+                    var work=networkDiagnostics.Start(context);
                     var ready=await Task.WhenAny(work,Task.Delay(10000,lifetime.Token));
                     if(dialog.IsDisposed || resourcesDisposed) return;
                     var report=ready==work ? await work : null;
-                    bool changed=epoch!=networkEvidence.Epoch || generation!=operations.Generation || operations.Suspended;
+                    bool changed=!context.Matches(DiagnosticState());
                     if(changed || report==null)
                     {
                         adapter.Text=dns.Text=sharing.Text="暂无有效结果";
@@ -509,21 +427,21 @@ internal static partial class Program
                             ready==work ? "检测失败，请重试。" : "检测超时，系统查询结束后可重试。";
                         return;
                     }
-                    bool internet=DiagnosticOnline();
+                    bool internet=context.Online;
                     string stamp=DateTime.Now.ToString("MM-dd HH:mm:ss");
                     statusLine.Text=stamp+" · "+state.PillText+" · "+(internet ? "互联网可用" : "互联网待确认");
                     adapter.Text=report.Adapter;
                     dns.Text=report.Dns;
                     sharing.Text=report.Hotspot+"\r\n"+report.Monitor;
                     advice.Text=report.Advice(internet);
-                    diagnosticEpoch=epoch;
-                    diagnosticGeneration=generation;
-                    diagnosticAuth=state.Auth;
-                    diagnosticNetwork=state.Network;
-                    diagnosticInternet=internet;
-                    diagnosticTime=evidenceClock.ElapsedMilliseconds;
-                    displayed=true;
-                    lastDiagnostic=statusLine.Text+"\r\n"+adapter.Text+"\r\n"+dns.Text+"\r\n"+sharing.Text+"\r\n"+advice.Text;
+                    displayed=networkDiagnostics.Publish(work,DiagnosticState(),evidenceClock.ElapsedMilliseconds,
+                        statusLine.Text+"\r\n"+adapter.Text+"\r\n"+dns.Text+"\r\n"+sharing.Text+"\r\n"+advice.Text);
+                    if (!displayed)
+                    {
+                        adapter.Text=dns.Text=sharing.Text="请重新检测";
+                        advice.Text="检测期间网络已变化，请重测。";
+                        statusLine.Text=state.PillText;
+                    }
                 }
                 finally { if(!resourcesDisposed && !test.IsDisposed) test.Enabled=true; }
             };

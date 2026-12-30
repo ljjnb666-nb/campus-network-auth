@@ -30,12 +30,13 @@ internal static partial class Program
         {
             if (!retryTimer.Enabled || isSelfTest || resourcesDisposed) return;
             int wait;
-            if (!connection.TryRetry(state.Auth,networkChanges.LinkDown,evidenceClock.ElapsedMilliseconds,immediate,out wait))
+            var decision=connection.TryRetry(state.Auth,networkChanges.LinkDown,evidenceClock.ElapsedMilliseconds,immediate,out wait);
+            if (decision!=ConnectionController.RetryDecision.Start)
             {
-                if (!recovery.Waiting || activeTask==null)
+                if (decision!=ConnectionController.RetryDecision.Wait)
                 {
                     retryTimer.Stop();
-                    if (!operations.Cancelled && state.Auth==ConnectionStates.AuthState.RetryScheduled)
+                    if (decision==ConnectionController.RetryDecision.Expired)
                     {
                         const string expired="网络仍不可用，已停止自动重试。请恢复网线或 Wi-Fi 后手动连接。";
                         SetAuthState(ConnectionStates.AuthState.Failed,expired,DesktopTheme.ToneWarn);
@@ -44,7 +45,7 @@ internal static partial class Program
                     RefreshOperationPermissions();
                     return;
                 }
-                retryTimer.Interval=wait>0 ? wait : 1000;
+                retryTimer.Interval=wait;
                 if (recovery.WaitingForLink) RefreshHomeMessage();
                 return;
             }
@@ -188,51 +189,33 @@ internal static partial class Program
             try
             {
                 string dir = Path.Combine(Path.GetTempPath(), "CheZhiDiag");
-                string file = Path.Combine(dir, "chezhi-diagnostics-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt");
-                var sb = new StringBuilder();
-                sb.AppendLine("澈知科技诊断信息（脱敏，不含凭据）");
-                sb.AppendLine("生成时间(UTC): " + DateTime.UtcNow.ToString("o"));
-                sb.AppendLine("程序版本: " + BuildLabel + " · 提交 " + SourceRevision);
-                sb.AppendLine("认证状态: " + state.Auth + "  核心进程: " + state.Core + "  网络: " + state.Network + "  服务: " + state.Service + "  切换: " + state.Handoff);
-#if CHEZHI_LICENSED
-                sb.AppendLine(licenseGate.DiagnosticSummary);
-#endif
-                sb.AppendLine("自动恢复: 重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit + ", 用户已停止=" + operations.Cancelled + ", 本轮曾见网络=" + recovery.SawProgress);
-                sb.AppendLine();
-                sb.AppendLine("== 非法状态迁移记录（应恒为空） ==");
-                foreach (string r in state.RejectedTransitions) sb.AppendLine(r);
-                sb.AppendLine();
-                sb.AppendLine(diagnostics.Timeline);
-                sb.AppendLine(diagnostics.Durations);
-                sb.AppendLine("自动重试后恢复联网 " + diagnostics.Recoveries + " 次，最近一次 " + (diagnostics.LastRecovery ?? "—"));
-                sb.AppendLine("最近更新失败 " + RecentUpdateFailure());
-                sb.AppendLine("当前操作 " + WorkSummary());
-                sb.AppendLine(SamplingSummary());
-                sb.AppendLine("网卡来源 " + trafficSource);
-                sb.AppendLine(StopSummary());
-                sb.AppendLine(RetrySummary());
-                sb.AppendLine("服务操作 " + operations.Service);
-                sb.AppendLine("== 最近中断（本次启动） ==");
-                sb.AppendLine(diagnostics.IncidentHistory);
-                if (diagnostics.Advice != null) sb.AppendLine(diagnostics.Advice);
-                sb.AppendLine("== 核心事件归档（最近 " + diagnostics.Count + " 条） ==");
-                foreach (string ev in diagnostics.Events) sb.AppendLine(ev);
-                sb.AppendLine();
+                // Export is read-only. A diagnostic read must never change service admission.
+                string journal=null;
+                int generation=operations.Generation;
                 try
                 {
-                    var j = await ReadJournalAsync();
-                    sb.AppendLine("== 服务事务记录 ==");
-                    sb.AppendLine("action=" + (j.Action ?? "无") + " state=" + (j.StateBefore ?? "?") + " result=" + (j.Result ?? "无"));
+                    var j=isSelfTest ? null : await services.ReadDiagnosticJournalAsync();
+                    if (j!=null)
+                        journal=j.Invalid ? "记录无效，请核对服务状态。" :
+                            "action="+(j.Action ?? "无")+" state="+(j.StateBefore ?? "?")+" result="+(j.Result ?? "无")+
+                            " uncertain="+j.Uncertain+" recovery="+j.NeedsRecovery;
                 }
-                catch { sb.AppendLine("== 服务事务记录：读取失败 =="); }
-                sb.AppendLine();
+                catch (Exception) { journal=null; }
                 if (resourcesDisposed || IsDisposed || Disposing) return;
-                if(DiagnosticFresh()) { sb.AppendLine("== 最近一次本机检测 =="); sb.AppendLine(lastDiagnostic); }
-                sb.AppendLine("== 环境 ==");
-                sb.AppendLine("OS: " + Environment.OSVersion.VersionString);
-                using (var g = CreateGraphics()) { sb.AppendLine("DPI: " + g.DpiX); }
-                if (DialogUI.Document(this,"诊断预览 · 仅保存到本机",sb.ToString(),true)!=DialogResult.OK) return;
-                string report = sb.ToString();
+                if (generation!=operations.Generation || operations.ServiceBusy)
+                    journal="操作状态变化或仍在执行，请结束后重新导出。";
+                var snapshot=new DiagnosticReport {
+                    Build=BuildLabel, Revision=SourceRevision, Journal=journal, Recent=CurrentDiagnostic(),
+#if CHEZHI_LICENSED
+                    License=licenseGate.DiagnosticSummary,
+#endif
+                    UpdateFailure=RecentUpdateFailure(), Work=WorkSummary(), Samples=networkDiagnostics.SamplingSummary(),
+                    Traffic=trafficSource, Stop=StopSummary(), Retry=RetrySummary()
+                };
+                using (var g=CreateGraphics()) snapshot.Dpi=g.DpiX;
+                string report=snapshot.Render(state,recovery,operations,diagnostics);
+                if (DialogUI.Document(this,"诊断预览 · 仅保存到本机",report,true)!=DialogResult.OK) return;
+                string file=Path.Combine(dir,"chezhi-diagnostics-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".txt");
                 await Task.Run(() => {
                     Directory.CreateDirectory(dir);
                     using (var output = new StreamWriter(new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None), Encoding.UTF8))

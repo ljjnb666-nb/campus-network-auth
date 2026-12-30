@@ -43,9 +43,9 @@
 | 核心进程和事件 | desktop/CoreProcess.cs、CoreEvents.cs |
 | 服务和恢复 | desktop/ServiceTransactionController.cs、ServiceProcessMonitor.cs、ServiceOperations.cs、ServiceRecovery.cs |
 | 账号与授权 | desktop/Credentials.cs、Authorization.cs、LicenseReview.cs、licensing/ |
-| 采样和流量 | desktop/Metrics.cs、NetworkSampler.cs、TrafficCounters.cs |
+| 采样和流量 | desktop/Metrics.cs、WindowsNetworkProbe.cs、NetworkSampler.cs、TrafficCounters.cs |
 | 更新 | desktop/UpdateCoordinator.cs、InstallCoordinator.cs、Updates.cs、updater/desktop/UpdatePanel.cs、updater/ |
-| 通知和诊断 | desktop/NotificationCenter.cs、SessionDiagnostics.cs、TrayStatus.cs |
+| 通知和诊断 | desktop/NotificationCenter.cs、SessionDiagnostics.cs、NetworkDiagnostics.cs、NetworkReport.cs、DiagnosticReport.cs、TrayStatus.cs |
 | 自测 | desktop/CoreSelfTests.cs、WindowSelfTests.cs 及各模块的局部测试 |
 
 桌面编排代码沿用 Program 和 MainWindow 的 partial 类，仍共享实例状态。改动异步处理时须核对退出、代次变化、授权复核及服务恢复。TrafficCounters 独立于 WinForms、网卡和注册表，由调用方传入日期和计数。跨日区间只计入持续中的会话，无法确定归属的字节不计入当天。
@@ -53,6 +53,9 @@
 ### 主窗口与业务模块的边界
 
 - 连接和操作权限由 ConnectionController 与 OperationCoordinator 管理。SessionDiagnostics 按尝试记录分段耗时，忽略旧代次的异步结果。NotificationCenter 负责连接、断线、恢复提醒和去重，TrayStatus 负责托盘显示。
+- ConnectionController.TryRetry 返回 Inactive、Wait、Expired 或 Start。仅 Expired 显示等待网络超时，只有 Start 可以进入连接检查。窗口负责定时器、提示与调用原有授权检查。
+- WindowsNetworkProbe 封装默认路由、网卡计数、延迟、热点及监控记录的读取。NetworkDiagnostics 接受可替换的查询函数，与主页共享网卡及热点采样。发布与读取结果时校验网络代次、连接代次、认证与网络状态、可达性及休眠状态，缓存最长 60 秒。
+- 导出通过 ServiceTransactionController 的独立只读任务取得服务记录，不更新服务操作准入状态。DiagnosticReport 在读取后生成一次文本，预览与保存复用同一份内容。报告只使用状态摘要，不传入认证任务、原始网卡标识或服务日志文件路径。
 - ThemeManager 管理主题预览、系统变更合并和标题栏配色。窗口转交系统消息，WindowThemePalette 按控件角色应用颜色。
 - ConnectionPreflight 在连接取消时结束前台授权等待。DesktopLicenseGate 继续独占已发出的请求，保留原有结果记录与清理流程。迟到结果只触发按钮状态刷新，不能恢复旧连接、并行核验或触发服务切换。
 - ServiceTransactionController 持有查询、管理员启动任务和子进程监控器。管理员启动等待 30 秒，取得进程后等待退出最多 60 秒，事务写入和服务读取各等待 5 秒。超时后继续跟踪原任务，禁止重复执行。启动期间仍须由 Windows 决定是否授予权限。
