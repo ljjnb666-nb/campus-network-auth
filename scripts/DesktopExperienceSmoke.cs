@@ -34,6 +34,32 @@ internal static class DesktopExperienceSmoke
             while ((line = Console.ReadLine()) != null && line != "STOP") { }
             return 0;
         }
+        if (args.Length == 2 && args[1] == "--service-recovery-fixture")
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using (var recovery = new Program.MainWindow(args[0],true))
+            {
+                recovery.ShowInTaskbar=false;
+                recovery.Opacity=0;
+                // Keep the WinForms synchronization context alive across every
+                // await in the locked-journal recovery fixture.
+                using (var loop = new ApplicationContext())
+                {
+                    bool recovered=false;
+                    recovery.Shown += delegate {
+                        recovery.BeginInvoke((Action)delegate {
+                            try { recovered=recovery.CheckServiceRecoveryForTest(System.IO.Path.GetDirectoryName(Application.ExecutablePath)); }
+                            finally { loop.ExitThread(); }
+                        });
+                    };
+                    recovery.Show();
+                    Application.Run(loop);
+                    if (!recovered) return 26;
+                }
+            }
+            return 0;
+        }
         if (args.Length == 2)
         {
             string nonce = DesktopUpdateHealth.GetNonce(args);
@@ -51,6 +77,13 @@ internal static class DesktopExperienceSmoke
         Console.WriteLine("UPDATE_DISPLAY_HANDSHAKE_PASS");
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        var themes = new ThemeManager();
+        themes.Preview = ThemeMode.Dark;
+        if (!themes.Resolve(ThemeMode.Light,()=>false,false) ||
+            themes.Resolve(ThemeMode.Light,()=>true,true)) return 24;
+        themes.Preview = null;
+        if (!themes.Resolve(ThemeMode.SystemDefault,()=>true,false) ||
+            themes.Resolve(ThemeMode.Light,()=>true,false)) return 25;
         foreach (bool dark in new[] { false, true })
         {
             DesktopTheme.Dark = dark;

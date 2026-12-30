@@ -70,9 +70,7 @@ internal static partial class Program
                 }
                 if (token == "network_retry_exhausted" || (token == "test_crash" && isSelfTest))
                 {
-                    wasOffline=true;
-                    if(preferences.NotifyOffline && preferences.Reconnect && recovery.Attempts<ConnectionRecovery.Limit)
-                        Notice("网络探测失败，等待认证进程退出后重试。",true);
+                    Notice(notices.Disconnected(preferences, recovery.Attempts), true);
                     recovery.Fail(ConnectionStates.FailureKind.Network);
                     state.Failure = ConnectionStates.FailureKind.Network;
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown);
@@ -82,7 +80,6 @@ internal static partial class Program
                 if (token == "network_online")
                 {
                     StartCounting(); ConfirmOnline();
-                    if (measureFirstOnline) { MarkStage("首次可达"); measureFirstOnline = false; }
                     bool recovered = state.Network != ConnectionStates.NetworkState.InternetAvailable;
                     state.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
                     UpdateConnectionPill();
@@ -133,7 +130,7 @@ internal static partial class Program
                     connect.Text = "运行中…"; recovery.Progress();
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown); // authentication is not a reachability probe
                     SetAuthState(ConnectionStates.AuthState.Authenticated, "校园网认证成功，正在检测互联网连接。", DesktopTheme.ToneInfo);
-                    MarkStage("认证成功");
+                    diagnostics.MarkStage("认证成功");
                     SaveAfterAuth();
                 }
                 else if (token == "auth_failed")
@@ -151,7 +148,6 @@ internal static partial class Program
                 else if (token == "online")
                 {
                     StartCounting(); ConfirmOnline();
-                    if (measureFirstOnline) { MarkStage("首次可达"); measureFirstOnline = false; }
                     recovery.Progress(); connect.Text = "运行中…";
                     state.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
                     UpdateConnectionPill();

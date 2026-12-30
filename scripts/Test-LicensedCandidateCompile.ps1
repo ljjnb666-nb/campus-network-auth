@@ -74,12 +74,14 @@ internal static class CandidateTrust {
         ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     & $csc /nologo /target:exe /platform:x64 /main:DesktopExperienceSmoke "/out:$uxProbe" $refs $uxSources
     if ($LASTEXITCODE) { throw 'Desktop experience probe compilation failed' }
+    & $uxProbe (Join-Path $temp 'isolated-empty-account') --service-recovery-fixture
+    if ($LASTEXITCODE) { throw "Service recovery fixture failed ($LASTEXITCODE)" }
     & $uxProbe (Join-Path $temp 'isolated-empty-account')
     if ($LASTEXITCODE) { throw "Desktop experience probe failed ($LASTEXITCODE)" }
 
     $sources=(@('Program.cs') + $inputsManifest.Shared + $inputsManifest.Licensed) | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     # The reusable UI must compile without Program, the license gate or the updater.
-    $uiFiles=@('DesktopTheme','ControlDrawing','ButtonLayout','ResponsiveLayout','Controls',
+    $uiFiles=@('ThemeManager','WindowThemePalette','DesktopTheme','ControlDrawing','ButtonLayout','ResponsiveLayout','Controls',
         'WorkspaceControls','ThroughputGraph','PageControls','DialogUI','DesktopPreferences','PreferencesPage') |
         ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root ("desktop/$_.cs"))).Path }
     $uiLibrary=Join-Path $temp 'desktop-ui.dll'
@@ -103,7 +105,7 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Desktop policy regression' }
     $endurance=Join-Path $temp 'endurance.exe'
     $enduranceFiles=@('ConnectionStates.cs','desktop/OperationCoordinator.cs','desktop/ConnectionRecovery.cs',
-        'desktop/SessionDiagnostics.cs','desktop/ConnectionController.cs','desktop/InstallCoordinator.cs','scripts/DesktopEnduranceSmoke.cs') |
+        'desktop/SessionDiagnostics.cs','desktop/DesktopPreferences.cs','desktop/NotificationCenter.cs','desktop/ConnectionController.cs','desktop/InstallCoordinator.cs','scripts/DesktopEnduranceSmoke.cs') |
         ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     & $csc /nologo /target:exe "/out:$endurance" $enduranceFiles
     if ($LASTEXITCODE) { throw 'Desktop endurance probe failed to compile' }
@@ -124,7 +126,7 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Update retention fixture compile failed' }
     & $panelProbe
     if ($LASTEXITCODE) { throw 'Update retention regression' }
-    $settingsFiles=@('ConnectionStates.cs','desktop/DesktopPreferences.cs','desktop/PreferenceStore.cs',
+    $settingsFiles=@('ConnectionStates.cs','desktop/DesktopPreferences.cs','desktop/SettingsController.cs','desktop/PreferenceStore.cs',
         'desktop/TrafficCounters.cs','desktop/OperationView.cs','desktop/WindowLifetime.cs',
         'scripts/DesktopSettingsSmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     foreach ($flavor in @('STANDARD','CHEZHI_PUBLIC_FIRST_INSTALL')) {
@@ -163,11 +165,11 @@ internal static class CandidateTrust {
     $releaseSmoke=Join-Path $temp 'release-smoke.exe'
     $releaseSources=@('licensing/AuthorizationState.cs','licensing/LicenseDisplay.cs',
         'updater/desktop/ManualInstallPolicy.cs','updater/desktop/ManualTransaction.cs',
-        'desktop/UpdateHistory.cs','desktop/PreferenceStore.cs','desktop/DesktopPreferences.cs','desktop/TrafficCounters.cs',
+        'desktop/UpdateCoordinator.cs','desktop/InstallCoordinator.cs','desktop/UpdateHistory.cs','desktop/SettingsController.cs','desktop/PreferenceStore.cs','desktop/DesktopPreferences.cs','desktop/TrafficCounters.cs',
         'scripts/DesktopReleaseSmoke.cs') |
         ForEach-Object { Join-Path $root $_ }
     $updateCore=$updateSource | Where-Object { (Split-Path $_ -Leaf) -ne 'UpdatePanel.cs' }
-    & $csc /nologo /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW "/out:$releaseSmoke" /r:System.Web.Extensions.dll $releaseSources $updateCore $previewTrust $handoffFixture
+    & $csc /nologo /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF "/out:$releaseSmoke" /r:System.Web.Extensions.dll $releaseSources $updateCore $previewTrust $handoffFixture
     if ($LASTEXITCODE) { throw 'Independent release modules failed to compile' }
     & $releaseSmoke
     if ($LASTEXITCODE) { throw 'Release module regression' }

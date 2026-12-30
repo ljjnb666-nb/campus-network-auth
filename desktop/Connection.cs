@@ -143,24 +143,10 @@ internal static partial class Program
             await ConnectCommandAsync();
         }
 
-        private readonly Stopwatch connectionClock = new Stopwatch();
-        private bool measureFirstOnline;
-        private async Task<T> MeasureConnectionStep<T>(SessionDiagnostics.Stage phase, Func<Task<T>> work)
+        private Task<T> MeasureConnectionStep<T>(SessionDiagnostics.Stage phase, Func<Task<T>> work)
         {
             int generation = operations.Generation;
-            long start = connectionClock.ElapsedMilliseconds;
-            try { return await work(); }
-            finally
-            {
-                if (generation == operations.Generation && !resourcesDisposed)
-                    diagnostics.AddDuration(phase, connectionClock.ElapsedMilliseconds-start);
-            }
-        }
-
-        private void MarkStage(string phase)
-        {
-            if (!connectionClock.IsRunning || !measureFirstOnline) return;
-            diagnostics.Mark(phase, connectionClock.ElapsedMilliseconds, DateTime.Now);
+            return diagnostics.MeasureAsync(phase, work, () => generation == operations.Generation && !resourcesDisposed);
         }
 
         private async Task ConnectCommandAsync(bool startup=false)
@@ -178,7 +164,7 @@ internal static partial class Program
             retryTimer.Stop();
             if (!connection.TryBegin(new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, remember.Checked))) return;
             hideAfterStartup=startup && preferences.QuietStart;
-            notifiedConnection=false; wasOffline=false; lastRecovery=null;
+            notices.BeginConnection();
             rememberRevoked = false;
             await CheckAndStartAsync(operations.Generation);
         }
@@ -190,7 +176,7 @@ internal static partial class Program
             {
                 await PollTimedOutServiceAsync();
                 if (!IsDisposed && operations.CanReviewPending)
-                    SetStatus(serviceProcess.PendingMessage, DesktopTheme.ToneWarn);
+                    SetStatus(services.PendingMessage, DesktopTheme.ToneWarn);
                 return;
             }
             if (!CurrentPermissions().CanRecover) return;
@@ -201,14 +187,14 @@ internal static partial class Program
             {
                 var journal = await ReadJournalAsync();
                 if (HandoffCancelled(generation, false)) return;
-                RememberJournal(journal);
+                services.RememberJournal(journal);
                 if (journal.Invalid || !journal.HasPending)
                 {
                     SetStatus(journal.Invalid ? "事务记录损坏，不能自动修复；请导出诊断。" : "没有未完成的服务事务。", DesktopTheme.ToneInfo);
                     return;
                 }
-                BootEvidence boot = await bootReads.ReadAsync(ReadBootEvidence);
-                string actual = await serviceReads.ReadAsync(readServiceState);
+                BootEvidence boot = await services.ReadBootAsync();
+                string actual = await services.ReadStateAsync();
                 if (HandoffCancelled(generation, false)) return;
                 if (boot == null || !journal.CanResolveAfterRestart(boot.Ticks, boot.Sequence, actual))
                 {
@@ -220,19 +206,19 @@ internal static partial class Program
                 if (DialogUI.Show(this, "已检测到新的 Windows 启动代次，当前天翼服务状态为 " + actual +
                     "。是否将上次事务记录为结果未知的中断？不会启动/停止服务或自动连接；若服务原本运行，将保留恢复责任。",
                     "核对遗留事务", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-                BootEvidence latestBoot = await bootReads.ReadAsync(ReadBootEvidence);
-                string latestState = await serviceReads.ReadAsync(readServiceState);
+                BootEvidence latestBoot = await services.ReadBootAsync();
+                string latestState = await services.ReadStateAsync();
                 if (HandoffCancelled(generation, false)) return;
                 if (latestBoot == null || latestBoot.Ticks != boot.Ticks || latestBoot.Sequence != boot.Sequence || latestState != actual)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, "核对期间状态变化，未修改记录。", DesktopTheme.ToneWarn); return; }
                 if (!operations.BeginMutation(generation)) return;
-                if (!await serviceProcess.WriteAsync(() => journal.ResolveAfterRestart(latestBoot.Ticks, latestBoot.Sequence, latestState)))
+                if (!await services.WriteAsync(() => journal.ResolveAfterRestart(latestBoot.Ticks, latestBoot.Sequence, latestState)))
                 {
-                    if (!IsDisposed) SetStatus(serviceProcess.PendingMessage, DesktopTheme.ToneWarn);
+                    if (!IsDisposed) SetStatus(services.PendingMessage, DesktopTheme.ToneWarn);
                     return;
                 }
                 if (HandoffCancelled(generation, false)) return;
-                RememberJournal(journal);
+                services.RememberJournal(journal);
                 state.SetService(ServiceProcessMonitor.MapServiceState(latestState));
                 SetHandoff(ConnectionStates.HandoffState.None, "遗留事务已记录为中断；请重新选择连接或恢复，未自动执行任何网络操作。", DesktopTheme.ToneInfo);
             }
@@ -240,32 +226,17 @@ internal static partial class Program
             catch { if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked, "遗留事务核对失败，记录保持原状，请导出诊断。", DesktopTheme.ToneWarn); }
             finally
             {
-                operations.FinishService(serviceProcess.Pending);
+                operations.FinishService(services.Pending);
                 RefreshOperationPermissions();
             }
-        }
-
-        private readonly ServiceReadSlot<ServiceJournal> journalReads = new ServiceReadSlot<ServiceJournal>();
-        private readonly ServiceReadSlot<BootEvidence> bootReads = new ServiceReadSlot<BootEvidence>();
-        private readonly ServiceReadSlot<string> serviceReads = new ServiceReadSlot<string>();
-        private readonly ServiceReadSlot<string> identityReads = new ServiceReadSlot<string>();
-
-        private string journalSummary = "尚未读取服务事务记录。";
-        private void RememberJournal(ServiceJournal journal)
-        {
-            journalSummary = journal.Invalid ? "事务记录损坏，请导出诊断。" :
-                journal.HasPending ? "有未完成事务，请在移动热点页核对操作。" :
-                journal.NeedsRecovery ? "上次操作可能停止了天翼服务，请核对是否需要恢复。" :
-                journal.Uncertain ? "上次服务切换结果待确认。" : "没有待处理的服务事务。";
         }
 
         private async Task<ServiceJournal> ReadJournalAsync(bool forConnection = false)
         {
             if (isSelfTest) return null;
             int generation = operations.Generation;
-            var journal = await journalReads.ReadAsync(() => ServiceJournal.Load(ServiceJournal.DefaultPath()),
-                forConnection ? operations.ObservationCancelled : null);
-            if (generation == operations.Generation && !operations.ServiceBusy) RememberJournal(journal);
+            var journal = await services.ReadJournalAsync(forConnection ? operations.ObservationCancelled : null);
+            if (generation == operations.Generation && !operations.ServiceBusy) services.RememberJournal(journal);
             return journal;
         }
 
@@ -298,9 +269,7 @@ internal static partial class Program
                 bool automaticRetry = recovery.Checking;
                 diagnostics.BeginAttempt(automaticRetry && automaticAttempt);
                 lastNetworkChange=-1;
-                connectionClock.Restart();
-                measureFirstOnline = true;
-                MarkStage("开始");
+                diagnostics.MarkStage("开始");
                 RefreshOperationPermissions();
                 state.TrySetAuth(ConnectionStates.AuthState.Idle, "new preflight");
                 SetHandoff(ConnectionStates.HandoffState.Checking, "正在检查天翼服务和残留进程……", DesktopTheme.ToneInfo, true);
@@ -352,7 +321,7 @@ internal static partial class Program
         Task<bool> IConnectionSteps.VerifyAsync(bool final, bool interactive)
         {
             SetStatus(final ? "启动前正在复核授权和网络环境…" : "正在核验软件授权…", DesktopTheme.ToneBusy, true);
-            MarkStage(final ? "启动前复核" : "授权核验");
+            diagnostics.MarkStage(final ? "启动前复核" : "授权核验");
             return MeasureConnectionStep(SessionDiagnostics.Stage.Authorization, () => licenseGate.VerifyAsync(this, interactive));
         }
 
@@ -371,7 +340,7 @@ internal static partial class Program
 #endif
         Task<HandoffObservation> IConnectionSteps.WaitAsync(int generation)
         {
-            MarkStage("环境检查");
+            diagnostics.MarkStage("环境检查");
             SetStatus("正在检查天翼服务和残留进程…", DesktopTheme.ToneBusy, true);
             return MeasureConnectionStep(SessionDiagnostics.Stage.Environment,
                 () => WaitForHandoffAsync(ConnectionStates.HandoffIntent.Connect, generation, true));
@@ -393,14 +362,14 @@ internal static partial class Program
 
         Task<bool> IConnectionSteps.PrepareAsync()
         {
-            MarkStage("请求切换服务");
+            diagnostics.MarkStage("请求切换服务");
             return RunServiceAction(true, true);
         }
 
         Task<bool> IConnectionSteps.LaunchAsync()
         {
             state.SetHandoff(ConnectionStates.HandoffState.None);
-            MarkStage("启动认证核心");
+            diagnostics.MarkStage("启动认证核心");
             return MeasureConnectionStep(SessionDiagnostics.Stage.Core, () =>
                 StartAuthProcess(isSelfTest && offlineLifecycleProbe ? "--ephemeral-probe" : "--ephemeral-auth"));
         }

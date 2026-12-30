@@ -108,8 +108,42 @@ internal static class DesktopReleaseSmoke
         Console.WriteLine("PASS fresh and repair journal compatibility, destination and volume mismatch");
     }
 
+    private sealed class RefusedSession : IUpdateSession
+    {
+        public System.Diagnostics.Process Owner { get { return null; } }
+        public int Generation { get { return 2; } }
+        public bool ServicePending { get; set; }
+        public bool Connecting { get; set; }
+        public bool Idle { get { return true; } }
+        public bool CanPrepare(System.Diagnostics.Process owner,int generation) { return generation==2; }
+        public bool Left;
+        public bool LeaveSettings() { Left=true; return true; }
+        public Task<bool> StopAsync(System.Diagnostics.Process owner,int generation,Func<bool> ready)
+        { throw new Exception("unexpected session stop"); }
+    }
+
+    private static void CheckInstallAdmission()
+    {
+        using(var coordinator = new UpdateCoordinator())
+        {
+            var session = new RefusedSession { ServicePending=true };
+            Check(!coordinator.PrepareAsync(session,null,null).GetAwaiter().GetResult() &&
+                coordinator.FailureKind==UpdateActivity.ServicePending && !session.Left, "pending service");
+            session.ServicePending=false;
+            session.Connecting=true;
+            Check(!coordinator.PrepareAsync(session,null,null).GetAwaiter().GetResult() &&
+                coordinator.FailureKind==UpdateActivity.Busy && !session.Left, "busy session");
+            session.Connecting=false;
+            Check(!coordinator.PrepareAsync(session,null,()=>!session.Left).GetAwaiter().GetResult() &&
+                session.Left && !coordinator.Ready && coordinator.FailureKind==UpdateActivity.Busy,
+                "consent revoked during settings confirmation");
+        }
+        Console.WriteLine("UPDATE_COORDINATOR_PASS cases=3");
+    }
+
     private static void Main()
     {
+        CheckInstallAdmission();
         var stamp=new DateTime(2026,12,30,1,2,3);
         string hint = UpdateBuildInfo.Version + "|9.0.0|" + new string('a',64);
         Check(UpdateHistory.ParseHint(hint) != null && UpdateHistory.ParseHint(hint+"x") == null &&

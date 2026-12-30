@@ -156,10 +156,10 @@ internal static partial class Program
                 startupNote ?? (loadedCredential ? "已保存账号，启动时将核验授权及网络环境。" : "尚未保存账号。"),
                 delegate { Navigate(Workspace.Account); });
             if (checkLayout) { using(view.Window) CheckSettingsLayout(view.Window,view.Body,view.Apply); return; }
-            Action endPreview = delegate { previewTheme=null; RefreshTheme(); };
+            Action endPreview = delegate { themes.Preview=null; RefreshTheme(); };
             view.Theme.SelectedIndexChanged += delegate {
                 if (view.Theme.SelectedIndex < 0 || view.Window.Disposing) return;
-                previewTheme=(ThemeMode)view.Theme.SelectedIndex;
+                themes.Preview=(ThemeMode)view.Theme.SelectedIndex;
                 RefreshTheme();
             };
             Func<bool> saveDraft=delegate {
@@ -184,7 +184,7 @@ internal static partial class Program
                     bool updatesChanged=updatesConfigured && view.Updates.Checked!=initialUpdates;
                     if (updatesChanged) { consent=view.Updates.Checked; previousConsent=initialUpdates; }
 #endif
-                    bool saved = PreferenceStore.SaveSettings(requested, preferences, Application.ExecutablePath,
+                    bool saved = SettingsController.SaveSettings(requested, preferences, Application.ExecutablePath,
                         startup, view.Login.Checked, consent, previousConsent);
                     if (!saved)
                     {
@@ -197,7 +197,7 @@ internal static partial class Program
                     if (updatesChanged) UpdateConsentSaved();
 #endif
                     startup=view.Login.Checked;
-                    previewTheme=null;
+                    themes.Preview=null;
                     ApplyPreferences(requested);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                     initialUpdates=view.Updates.Checked=PublicUpdatesEnabled;
@@ -210,7 +210,7 @@ internal static partial class Program
                 {
                     endPreview();
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                    if (error is PreferenceStore.RollbackException) UpdateConsentSaved();
+                    if (error is SettingsController.RollbackException) UpdateConsentSaved();
 #endif
                     bool reloaded = false;
                     try
@@ -226,7 +226,7 @@ internal static partial class Program
                         reloaded = true;
                     }
                     catch (Exception) { ArchiveCoreEvent("preferences_reload_failed"); }
-                    DialogUI.Show(this, error is PreferenceStore.RollbackException ?
+                    DialogUI.Show(this, error is SettingsController.RollbackException ?
                         "保存失败，未能确认全部恢复。请重新打开设置，核对登录启动、自动更新和其他选项。" :
                         reloaded ? "部分设置未能保存，已重新读取当前值，请核对。" :
                         "部分设置未能保存或读取，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
@@ -335,17 +335,6 @@ internal static partial class Program
 #endif
         }
 
-        private string ServiceSummary()
-        {
-            switch (operations.Service)
-            {
-                case OperationCoordinator.ServicePhase.Inspecting: return "正在检查天翼服务环境。";
-                case OperationCoordinator.ServicePhase.Executing: return "正在执行服务操作或保存结果，请稍候。";
-                case OperationCoordinator.ServicePhase.Pending: return serviceProcess.PendingMessage;
-                default: return journalSummary;
-            }
-        }
-
         private void ShowNetworkPanel()
         {
             if(!MayLeavePreferences()) return;
@@ -384,7 +373,7 @@ internal static partial class Program
                 if(dialog.IsDisposed) return;
                 stages.Text=diagnostics.Timeline;
                 duration.Text=diagnostics.Durations;
-                service.Text=ServiceSummary();
+                service.Text=services.Summary(operations.Service);
                 reviewService.Enabled = activeTask == null && (operations.CanReviewPending || CurrentPermissions().CanRecover);
                 updateIssue.Text=RecentUpdateFailure();
                 incidents.Text=diagnostics.IncidentHistory;
@@ -394,7 +383,7 @@ internal static partial class Program
                 retries.Text="本轮已安排重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit +
                     "  ·  本次启动自动重试后恢复联网 " + diagnostics.Recoveries + " 次" +
                     (diagnostics.LastRecovery == null ? "" : "  ·  最近自动恢复 " + diagnostics.LastRecovery) +
-                    (String.IsNullOrEmpty(lastRecovery) ? "" : "  ·  " + lastRecovery);
+                    (String.IsNullOrEmpty(notices.LastRecovery) ? "" : "  ·  " + notices.LastRecovery);
             };
             refreshSession();
             var combined=refreshTraffic=updateTraffic+refreshSession;

@@ -317,12 +317,6 @@ internal static partial class Program
         catch { return 0; }
     }
 
-    private sealed class BootEvidence
-    {
-        internal readonly long Ticks, Sequence;
-        internal BootEvidence(long ticks, long sequence) { Ticks = ticks; Sequence = sequence; }
-    }
-
     private static BootEvidence ReadBootEvidence()
     {
         long sequence = ReadBootSequence();

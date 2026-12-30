@@ -142,6 +142,8 @@ internal static partial class Program
 #endif
             networkChanges = new NetworkChangeMonitor(networkEvidence, action => BeginInvoke(action), ApplyNetworkChange);
             isSelfTest = selfTest;
+            services = new ServiceTransactionController(ReadBootEvidence, () => readServiceState(),
+                () => ServiceJournal.Load(ServiceJournal.DefaultPath()));
             this.skipStartupAutoConnect = skipStartupAutoConnect;
             ReadPreferences();
             if(!isSelfTest) DesktopTheme.Dark=WantsDarkTheme();

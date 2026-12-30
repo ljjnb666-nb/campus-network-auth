@@ -47,20 +47,15 @@ internal static partial class Program
             catch(Exception) { ArchiveCoreEvent("window_bounds_load_failed"); }
         }
 
-        private ThemeMode? previewTheme;
-
+        private readonly ThemeManager themes = new ThemeManager();
         private bool WantsDarkTheme()
         {
-            var theme = previewTheme ?? preferences.Theme;
-            return DesktopPreferences.ResolveDark(theme, theme == ThemeMode.SystemDefault && PreferenceStore.SystemDark(), SystemInformation.HighContrast);
+            return themes.Resolve(preferences.Theme, PreferenceStore.SystemDark, SystemInformation.HighContrast);
         }
 
-        private bool themeQueued;
         private void QueueThemeRefresh()
         {
-            if (isSelfTest || themeQueued || !IsHandleCreated || resourcesDisposed || Disposing) return;
-            themeQueued = true;
-            BeginInvoke((Action)delegate { themeQueued = false; RefreshTheme(); });
+            if (!isSelfTest && !resourcesDisposed) themes.Queue(this, RefreshTheme);
         }
 
         private void RefreshTheme()
@@ -69,16 +64,9 @@ internal static partial class Program
                 SetWindowTheme(WantsDarkTheme());
         }
 
-        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-
         private void ApplyCaptionTheme()
         {
-            if (!IsHandleCreated || isSelfTest) return;
-            int dark = DesktopTheme.Dark ? 1 : 0;
-            try { DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); }
-            catch (DllNotFoundException) { }
-            catch (EntryPointNotFoundException) { }
+            if (!isSelfTest) themes.ApplyCaption(this);
         }
 
         private void SetWindowTheme(bool dark)
@@ -99,7 +87,6 @@ internal static partial class Program
             UpdateConnectionPill();
         }
 
-        private readonly WindowThemePalette palette = new WindowThemePalette();
-        private void ApplyWindowTheme(Control control) { palette.Apply(control, rail, connectionCard); }
+        private void ApplyWindowTheme(Control control) { themes.Apply(control, rail, connectionCard); }
     }
 }

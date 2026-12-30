@@ -390,7 +390,7 @@ internal static partial class Program
         private ModernButton nextStep;
         private readonly Timer presentationTimer=new Timer { Interval=1000 };
         private long feedbackUntil;
-        private string feedback, lastRecovery;
+        private string feedback;
 
         private void Feedback(string message)
         {
@@ -436,7 +436,7 @@ internal static partial class Program
                 retry ? (diagnostics.LastFailure ?? "网络中断")+"，"+seconds+" 秒后重试（"+
                 recovery.Attempts+"/"+ConnectionRecovery.Limit+"）。" : status.Text;
             if(activeTask!=null) message+="\r\n任务账号 "+MaskAccount(activeTask.Username);
-            if(lastRecovery!=null && counters.InSession) message+=" · "+lastRecovery;
+            if(notices.LastRecovery!=null && counters.InSession) message+=" · "+notices.LastRecovery;
             if(feedback!=null) message+="\r\n"+feedback;
             bool changed = connectionDetail.Text != message;
             if(changed) connectionDetail.Text=message;

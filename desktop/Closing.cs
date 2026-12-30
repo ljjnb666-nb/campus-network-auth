@@ -120,7 +120,7 @@ internal static partial class Program
             if (IsDisposed || Disposing || resourcesDisposed) return;
             if (ForegroundMetrics && refreshLicensePage != null) refreshLicensePage();
 #endif
-            if (serviceProcess.Pending) await PollTimedOutServiceAsync();
+            if (services.Pending) await PollTimedOutServiceAsync();
             else if (!isSelfTest && !operations.ServiceBusy && !operations.Checking && !retryTimer.Enabled && activeTask == null)
             {
                 if (WindowLifetime.ShouldObserveIdle(ForegroundMetrics, evidenceClock.ElapsedMilliseconds-lastIdleSample))
@@ -199,7 +199,7 @@ internal static partial class Program
             // A confirmed child exit with only a read outstanding may leave the durable
             // pending journal for recovery. Never detach a live helper or write.
             bool blockExit = operations.ServiceBusy && !(operations.Service == OperationCoordinator.ServicePhase.Pending &&
-                serviceProcess.CanLeavePending && activeTask == null && !operations.Checking);
+                services.CanLeavePending && activeTask == null && !operations.Checking);
             bool inspectCore = !systemExit && (!userClose || operations.ExitRequested) && !blockExit;
             var action = WindowLifetime.Decide(systemExit, userClose, operations.ExitRequested, blockExit,
                 inspectCore && target != null && !target.HasExited, operations.Stopping);
@@ -217,7 +217,7 @@ internal static partial class Program
                     e.Cancel = true;
                     operations.WithdrawExit();
                     RefreshOperationPermissions();
-                    SetStatus(serviceProcess.Pending ? serviceProcess.PendingMessage : "正在处理服务操作，请稍候……", DesktopTheme.ToneWarn, true);
+                    SetStatus(services.Pending ? services.PendingMessage : "正在处理服务操作，请稍候……", DesktopTheme.ToneWarn, true);
                     return;
                 case WindowLifetime.CloseAction.Exit:
                     CancelConnectionWork();
@@ -295,7 +295,7 @@ internal static partial class Program
                     metricsTimer.Dispose(); SaveCounters();
                     password.Clear(); tray.Visible = false; tray.Dispose(); if(stateIcon!=null) stateIcon.Dispose(); trayMenu.Dispose(); tips.Dispose();
                     if (running != null) DisposeCoreProcess(running);
-                    serviceProcess.Dispose();
+                    services.Dispose();
                     if (appIcon != null) { appIcon.Dispose(); appIcon = null; }
                 }
             }

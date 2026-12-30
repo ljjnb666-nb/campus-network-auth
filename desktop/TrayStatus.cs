@@ -10,8 +10,8 @@ internal static partial class Program
         private ToolStripItem traySummary, trayConnect;
         private Icon stateIcon;
         private Color lastBadge;
-        private readonly NoticePolicy notices = new NoticePolicy();
-        private bool wasOffline, notifiedConnection, hideAfterStartup;
+        private readonly NotificationCenter notices = new NotificationCenter();
+        private bool hideAfterStartup;
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool DestroyIcon(IntPtr handle);
@@ -72,11 +72,9 @@ internal static partial class Program
 
         private void ConfirmOnline()
         {
-            diagnostics.Online(DateTime.Now);
-            if(wasOffline) lastRecovery="最近恢复 "+DateTime.Now.ToString("HH:mm");
-            if (wasOffline && preferences.NotifyRestored) Notice("网络已恢复，互联网可用。");
-            else if (!wasOffline && !notifiedConnection && preferences.NotifyConnected) Notice("互联网连接正常。");
-            wasOffline=false; notifiedConnection=true;
+            var now = DateTime.Now;
+            diagnostics.Online(now);
+            Notice(notices.Online(preferences, now));
             if(hideAfterStartup && preferences.QuietStart && Visible && workspace==Workspace.Home &&
                 !detail.Visible && !isSelfTest && tray.Visible && !operations.ExitRequested) HideToTray();
             hideAfterStartup=false;

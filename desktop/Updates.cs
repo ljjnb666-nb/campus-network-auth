@@ -22,6 +22,9 @@ using System.Windows.Forms;
 internal static partial class Program
 {
     internal sealed partial class MainWindow
+#if CHEZHI_DESKTOP_HANDOFF
+        : IUpdateSession
+#endif
     {
 #if CHEZHI_UPDATE_PREVIEW
         private Label historyLabel;
@@ -70,11 +73,11 @@ internal static partial class Program
             if (!UpdateBuildInfo.PublicUpdatesConfigured) return false;
             try
             {
-                PreferenceStore.SetAutomaticUpdates(enabled);
+                SettingsController.SetAutomaticUpdates(enabled);
             }
             catch (UnauthorizedAccessException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
             catch (System.Security.SecurityException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
-            catch (PreferenceStore.RollbackException)
+            catch (SettingsController.RollbackException)
             {
                 UpdateConsentSaved();
                 SetStatus("自动更新设置无法确认，请重新打开设置核对。", DesktopTheme.ToneWarn);
@@ -194,7 +197,7 @@ internal static partial class Program
         private bool CanPrepareInstall(Process owner, int generation)
         {
             if (resourcesDisposed || IsDisposed || Disposing || !Object.ReferenceEquals(owner, running) ||
-                !operations.CanPrepareUpdate(generation, serviceProcess.Pending, retryTimer.Enabled)) return false;
+                !operations.CanPrepareUpdate(generation, services.Pending, retryTimer.Enabled)) return false;
 #if CHEZHI_LICENSED
             if (licenseManagementPending) return false;
 #endif
@@ -231,34 +234,25 @@ internal static partial class Program
         private bool IsIdleForUpdate()
         {
             if (resourcesDisposed || IsDisposed || Disposing ||
-                !operations.CanFinishUpdate(serviceProcess.Pending, retryTimer.Enabled, activeTask != null, state.Auth)) return false;
+                !operations.CanFinishUpdate(services.Pending, retryTimer.Enabled, activeTask != null, state.Auth)) return false;
             try { return running == null || running.HasExited; }
             catch (InvalidOperationException) { return false; }
             catch (System.ComponentModel.Win32Exception) { return false; }
         }
 
 #if CHEZHI_DESKTOP_HANDOFF
-        private readonly InstallCoordinator<DesktopInstallHandoff> installation =
-            new InstallCoordinator<DesktopInstallHandoff>();
-        private string installFailure;
-        private UpdateActivity failureKind;
+        private readonly UpdateCoordinator installation = new UpdateCoordinator();
         private UpdatePanel installPanel;
 
         private void BindInstallPanel(UpdatePanel panel, bool installed)
         {
             installPanel = panel;
             panel.Disposed += delegate { if (installPanel == panel) installPanel = null; };
-            panel.InstallFailure = () => installFailure;
-            panel.FailureKind = () => failureKind;
+            panel.InstallFailure = () => installation.Failure;
+            panel.FailureKind = () => installation.FailureKind;
             if (!installed || isSelfTest) return;
             panel.SaveDownload = UpdateHistory.RememberDownload;
             panel.RestoreDownload(UpdateHistory.DownloadHint());
-        }
-
-        private void InstallError(UpdateActivity kind, string message)
-        {
-            failureKind = kind;
-            installFailure = message;
         }
 
 #if CHEZHI_LICENSED_TEST
@@ -314,58 +308,21 @@ internal static partial class Program
 #endif
 #endif
 
-        private async Task<bool> PrepareUpdateHandoffAsync(UpdateOffer offer, Func<bool> allowed = null)
+        Process IUpdateSession.Owner { get { return running; } }
+        int IUpdateSession.Generation { get { return operations.Generation; } }
+        bool IUpdateSession.ServicePending { get { return operations.ServiceBusy || services.Pending; } }
+        bool IUpdateSession.Connecting { get { return operations.Stopping || operations.Checking || retryTimer.Enabled; } }
+        bool IUpdateSession.CanPrepare(Process owner, int generation) { return CanPrepareInstall(owner,generation); }
+        bool IUpdateSession.LeaveSettings() { return MayLeavePreferences(); }
+        bool IUpdateSession.Idle { get { return IsIdleForUpdate(); } }
+        Task<bool> IUpdateSession.StopAsync(Process owner, int generation, Func<bool> ready)
         {
-            InstallError(UpdateActivity.Busy, "有其他操作尚未结束，请稍后重试。");
-            if (!installation.TryBegin()) return false;
-            DesktopInstallHandoff handoff = null;
-            try
-            {
-                var owner = running;
-                int generation = operations.Generation;
-                if (operations.ServiceBusy || serviceProcess.Pending)
-                    InstallError(UpdateActivity.ServicePending, "服务切换尚未确认，请等待操作结束或核对服务状态。");
-                else if (operations.Stopping || operations.Checking || retryTimer.Enabled)
-                    installFailure = "正在连接、重试或停止认证，请等待操作结束。";
-                if (!CanPrepareInstall(owner, generation) || (allowed != null && !allowed()) ||
-                    !MayLeavePreferences() || !CanPrepareInstall(owner, generation) ||
-                    (allowed != null && !allowed())) return false;
-                InstallError(UpdateActivity.WorkerFailed, "更新器未能启动或准备失败，请检查更新器文件和安装目录权限。");
-                handoff = await DesktopInstallHandoff.PrepareAsync(offer.offer_sha256);
-                InstallError(UpdateActivity.StopFailed, "未能在安全时限内确认认证正常退出，已取消安装。请联网后重试。");
-                if (!await StopAfterInstallReadyAsync(owner, generation,
-                    () => handoff.WithinStopBudget && handoff.IsWaiting && (allowed == null || allowed()))) return false;
-                if (!Object.ReferenceEquals(owner, running) || !IsIdleForUpdate() ||
-                    !handoff.IsWaiting || (allowed != null && !allowed()) ||
-                    !installation.TryRetain(handoff, owner, operations.Generation)) return false;
-                handoff = null;
-                return true;
-            }
-            catch (InstallPreparationException error)
-            {
-                switch (error.Code)
-                {
-                    case "TIMEOUT": InstallError(UpdateActivity.PrepareTimeout, "安装准备超时，请检查网络后重试。"); break;
-                    case "SHORT": InstallError(UpdateActivity.ShortWindow, "更新清单即将过期，未停止认证。请稍后重新检查。"); break;
-                    case "STALE": InstallError(UpdateActivity.Changed, "更新已撤回、变更或不再适用，请重新检查。"); break;
-                    case "BADPK": InstallError(UpdateActivity.InvalidPackage, "更新文件缺失或校验失败。请重试下载，仍失败请联系支持核对缓存。"); break;
-                    case "CHECK": InstallError(UpdateActivity.ReviewFailed, "联网复核未通过，请检查网络和系统时间后重试。"); break;
-                }
-                return false;
-            }
-            catch (DesktopUpdateSpaceException) { throw; }
-            catch (DesktopUpdatePermissionsException) { throw; }
-            catch (Exception e)
-            {
-                if (e is IOException || e is InvalidOperationException || e is UnauthorizedAccessException ||
-                    e is System.ComponentModel.Win32Exception || e is System.Security.SecurityException) return false;
-                throw;
-            }
-            finally
-            {
-                installation.AbortPreparation();
-                if (handoff != null) handoff.Dispose();
-            }
+            return StopAfterInstallReadyAsync(owner,generation,ready);
+        }
+
+        private Task<bool> PrepareUpdateHandoffAsync(UpdateOffer offer, Func<bool> allowed = null)
+        {
+            return installation.PrepareAsync(this,offer.offer_sha256,allowed);
         }
 
         private void CloseForUpdate()

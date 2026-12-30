@@ -130,6 +130,13 @@ internal sealed class ServiceJournal
         return j;
     }
 
+    internal void VerifyCurrent()
+    {
+        var latest = Load(filePath);
+        if (latest.Invalid || !String.Equals(latest.expectedSnapshot, expectedSnapshot, StringComparison.Ordinal))
+            throw new IOException("Service journal changed since it was read.");
+    }
+
     private string Snapshot()
     {
         return new JavaScriptSerializer().Serialize(new { Action, StateBefore, Result, TimeUtc, OperationId, BootTicks, BootSequence, NeedsRecovery, Uncertain, PriorUncertain });
@@ -146,9 +153,7 @@ internal sealed class ServiceJournal
         // All cooperating writers serialize the compare-and-replace operation.
         using (var writerLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
-        var latest = Load(filePath);
-        if (latest.Invalid || !String.Equals(latest.expectedSnapshot, expectedSnapshot, StringComparison.Ordinal))
-            throw new IOException("Service journal changed since it was read.");
+        VerifyCurrent();
         if (File.Exists(filePath)) RejectReparsePoint(filePath);
         if (OperationId == null) OperationId = Guid.NewGuid().ToString("N");
         TimeUtc = DateTime.UtcNow.ToString("o");

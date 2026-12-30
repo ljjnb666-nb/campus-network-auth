@@ -28,26 +28,34 @@
 
 ## 桌面模块与构建清单
 
-`desktop/Sources.psd1` 显式列出 Shared 和 Licensed 两组源码。新增文件时按用途登记。各构建入口单独传入原始或合成的 `Program.cs`，保留核心哈希校验。限定于特定构建的安装交接、更新和测试文件由对应脚本显式加入。
+`desktop/Sources.psd1` 显式列出 Shared、Licensed、ManualInstaller 和 Updater 四组源码。新增文件时按用途登记。各构建入口单独传入原始或合成的 `Program.cs`，保留核心哈希校验。限定于特定构建的安装交接、更新和测试文件由对应脚本显式加入。
 
 | 修改内容 | 从哪里开始 |
 |---|---|
 | 主窗体与托盘 | desktop/MainWindow.cs、Layout.cs、Closing.cs |
 | 公共控件与弹窗 | desktop/Controls.cs、WorkspaceControls.cs、ThroughputGraph.cs、DialogUI.cs |
-| 主题和绘制 | desktop/DesktopTheme.cs、ControlDrawing.cs、ButtonLayout.cs |
+| 主题和绘制 | desktop/ThemeManager.cs、WindowThemePalette.cs、DesktopTheme.cs、ControlDrawing.cs、ButtonLayout.cs |
 | 页面和布局 | desktop/PageControls.cs、PreferencesPage.cs、ResponsiveLayout.cs |
-| 连接和退出 | desktop/Connection.cs、ConnectionRecovery.cs、Closing.cs、WindowLifetime.cs |
-| 设置读写 | desktop/DesktopPreferences.cs、PreferenceStore.cs、Settings.cs |
+| 连接和退出 | desktop/ConnectionController.cs、Connection.cs、ConnectionRecovery.cs、Closing.cs、WindowLifetime.cs |
+| 设置读写 | desktop/SettingsController.cs、DesktopPreferences.cs、PreferenceStore.cs、Settings.cs |
 | 网络变化和空闲检查 | desktop/NetworkEvents.cs、NetworkEvidence.cs、IdleEnvironmentMonitor.cs |
-| 状态提示和操作按钮 | desktop/OperationStatus.cs、OperationView.cs |
+| 状态提示和操作按钮 | desktop/OperationCoordinator.cs、OperationStatus.cs、OperationView.cs |
 | 核心进程和事件 | desktop/CoreProcess.cs、CoreEvents.cs |
-| 服务和恢复 | desktop/ServiceOperations.cs、ServiceRecovery.cs |
+| 服务和恢复 | desktop/ServiceTransactionController.cs、ServiceProcessMonitor.cs、ServiceOperations.cs、ServiceRecovery.cs |
 | 账号与授权 | desktop/Credentials.cs、Authorization.cs、LicenseReview.cs、licensing/ |
 | 采样和流量 | desktop/Metrics.cs、TrafficCounters.cs |
-| 更新 | desktop/Updates.cs、updater/desktop/UpdatePanel.cs、updater/ |
+| 更新 | desktop/UpdateCoordinator.cs、InstallCoordinator.cs、Updates.cs、updater/desktop/UpdatePanel.cs、updater/ |
+| 通知和诊断 | desktop/NotificationCenter.cs、SessionDiagnostics.cs、TrayStatus.cs |
 | 自测 | desktop/CoreSelfTests.cs、WindowSelfTests.cs 及各模块的局部测试 |
 
 桌面编排代码沿用 Program 和 MainWindow 的 partial 类，仍共享实例状态。改动异步处理时须核对退出、代次变化、授权复核及服务恢复。TrafficCounters 独立于 WinForms、网卡和注册表，由调用方传入日期和计数。跨日区间只计入持续中的会话，无法确定归属的字节不计入当天。
+
+### 主窗口与业务模块的边界
+
+- 连接和操作权限由 ConnectionController 与 OperationCoordinator 管理。SessionDiagnostics 按尝试记录分段耗时，忽略旧代次的异步结果。NotificationCenter 负责连接、断线、恢复提醒和去重，TrayStatus 负责托盘显示。
+- ThemeManager 管理主题预览、系统变更合并和标题栏配色。窗口转交系统消息，WindowThemePalette 按控件角色应用颜色。
+- ServiceTransactionController 持有查询和子进程监控器。ServiceJournal 对原日志文件的完整快照执行写前检查和完成后核对。ServiceRecovery 仍负责交互确认、授权复核和启动管理员进程。
+- UpdateCoordinator 通过 IUpdateSession 获取当前进程、代次和退出条件。检查和下载沿用 UpdateChecks 和 UpdatePanel。准备成功后由 InstallCoordinator 保管一次性交接，窗口关闭前再次核对。后台更新器保留原有验签和恢复责任。
 
 ### 第二阶段的独立逻辑与测试
 
@@ -62,8 +70,8 @@
 
 ### 第三阶段的设置、操作状态与窗口生命周期
 
-- DesktopPreferences 保存已应用的四个偏好项，并解析已有的每日流量格式。PreferenceStore 单独处理当前用户的注册表读写。公开版与标准版保留各自的设置路径和登录启动项。自动更新同意状态仍单独读取，不从普通偏好设置推断。
-- 多项写入不具备事务性。保存失败后重新读取并显示实际值，读取也失败时明确提示用户核对。删除登录启动项前只匹配当前可执行文件的完整带引号命令。
+- DesktopPreferences 保存已应用的偏好项，并解析已有的每日流量格式。PreferenceStore 单独处理当前用户的注册表读写。公开版与标准版保留各自的设置路径和登录启动项。自动更新同意状态仍单独读取，不从普通偏好设置推断。
+- SettingsController 对偏好项与更新同意状态执行快照、读回和补偿，并核对启动项归属。跨注册表项的写入仍无法保证进程崩溃时的原子性。保存失败后重新读取并显示实际值，读取也失败时明确提示用户核对。删除登录启动项前只匹配当前可执行文件的完整带引号命令。
 - OperationView 从操作权限和授权状态产生按钮状态。OperationStatus 将结果应用到控件。按钮文字不参与授权判断，所有受保护操作仍使用原有准入检查。
 - WindowLifetime 决定关闭方式、启动偏好、后台检查间隔和停止等待时间。Closing 负责订阅窗口事件、托盘隐藏、确认退出、系统结束与资源释放。退出确认后再次核对原进程及服务状态。安装交接仍独立核验。
 - scripts/DesktopSettingsSmoke.cs 通过内存模拟保存和读取，在标准版与公开版两个编译分支中覆盖 16 种偏好组合、部分写入失败、异常流量值、启动项归属、按钮权限和关闭方式。该测试不读写真实注册表。
@@ -72,7 +80,7 @@
 
 - DesktopTheme 管理通用色、按钮交互色和状态卡配色。ControlDrawing 提供圆角、单行测量和换行测量。ButtonLayout 根据控件字体和最长候选文案判断是否需要纵向排列。
 - Controls、WorkspaceControls、ThroughputGraph、PageControls 和 DialogUI 可脱离 Program 与 MainWindow 编译。授权与更新弹窗直接使用 DialogUI。控件不持有授权、认证进程或注册表对象。
-- PreferencesPage 负责展示和编辑草稿。Settings 负责载入、保存、冲突检查和错误恢复。关闭页面时解除页面分组的尺寸变更订阅。主窗口仍负责导航、控件挂载、窗口还原及 DPI 事件。
+- PreferencesPage 负责展示和编辑草稿。Settings 负责载入、调用 SettingsController 保存和向用户反馈冲突或恢复结果。关闭页面时解除页面分组的尺寸变更订阅。主窗口仍负责导航、控件挂载、窗口还原及 DPI 事件。
 - ResponsiveLayout 只接收像素测量值。scripts/Test-LicensedCandidateCompile.ps1 单独编译公共界面及偏好页，并运行 scripts/DesktopLayoutSmoke.cs。在 96、120、144、168、192、240、288 DPI 下计算导航布局、页脚边界、长操作按钮和双列切换。此项不启动窗口，实际字体、缩放和绘制需另行手测。
 
 ### 第五阶段的授权、更新与安装

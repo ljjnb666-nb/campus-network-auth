@@ -1,10 +1,30 @@
 using System;
+using System.Diagnostics;
+using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Globalization;
 
 // Receives allowlisted event names and phase names only. Never retain task credentials.
 internal sealed class SessionDiagnostics
 {
+    private readonly Stopwatch attempt = new Stopwatch();
+    private int revision;
+    internal async Task<T> MeasureAsync<T>(Stage stage, Func<Task<T>> work, Func<bool> current)
+    {
+        int started = revision;
+        long start = attempt.ElapsedMilliseconds;
+        try { return await work(); }
+        finally
+        {
+            if (started == revision && current()) AddDuration(stage,attempt.ElapsedMilliseconds-start);
+        }
+    }
+
+    internal void MarkStage(string name)
+    {
+        if (attempt.IsRunning && !online) Mark(name,attempt.ElapsedMilliseconds,DateTime.Now);
+    }
+
     internal enum Stage { Authorization, Environment, Core }
     private readonly long?[] durations = new long?[3];
     private bool automatic, online;
@@ -25,6 +45,7 @@ internal sealed class SessionDiagnostics
     internal void Online(DateTime time)
     {
         if (online) return;
+        if (attempt.IsRunning) Mark("首次可达",attempt.ElapsedMilliseconds,time);
         online = true;
         if (!automatic) return;
         Recoveries++;
@@ -78,6 +99,8 @@ internal sealed class SessionDiagnostics
 
     internal void BeginAttempt(bool automaticRetry = false)
     {
+        revision++;
+        attempt.Restart();
         automatic = automaticRetry;
         online = false;
         Array.Clear(durations,0,durations.Length);
@@ -111,18 +134,5 @@ internal sealed class SessionDiagnostics
         heartbeatCount = 1;
         if (events.Count == 200) events.RemoveAt(0);
         events.Add(stamp + " " + line);
-    }
-}
-
-internal sealed class NoticePolicy
-{
-    private string last;
-    private long lastAt;
-    internal bool Admit(string text, long now)
-    {
-        if (String.IsNullOrEmpty(text) || (last == text && now >= lastAt && now-lastAt < 30000)) return false;
-        last = text;
-        lastAt = now;
-        return true;
     }
 }

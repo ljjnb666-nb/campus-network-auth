@@ -1084,7 +1084,7 @@ internal static partial class Program
             OnPowerModeChanged(this, new PowerModeChangedEventArgs(PowerModes.Resume));
             await FlushUiEventsForTest();
             if (await Task.WhenAny(serviceWork, Task.Delay(5000)) != serviceWork || await serviceWork) return false;
-            if (operations.ServiceBusy || activeTask != null || !connect.Enabled || serviceProcess.Pending) return false;
+            if (operations.ServiceBusy || activeTask != null || !connect.Enabled || services.Pending) return false;
             Process previous = running;
             OnPowerModeChanged(this, new PowerModeChangedEventArgs(PowerModes.Suspend));
             await FlushUiEventsForTest();
@@ -1224,7 +1224,7 @@ internal static partial class Program
                 journal.Begin("prepare", "Running");
                 // Inject the same ownership transfer state as a timed-out helper.
                 if (!operations.TryBeginService(false)) return false;
-                serviceProcess.Track(stub, (exitCode, observedState) => journal.Complete(exitCode, observedState, false));
+                services.Track(stub,journal);
                 RefreshOperationPermissions();
                 readServiceState = delegate { return "StopPending"; };
                 if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000) || !operations.ServiceBusy) return false;
@@ -1238,7 +1238,7 @@ internal static partial class Program
                     if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000) || !operations.ServiceBusy || !journal.HasPending) return false;
                 }
                 if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000)) return false;
-                bool ok = !operations.ServiceBusy && !serviceProcess.Pending && !ServiceJournal.Load(path).HasPending &&
+                bool ok = !operations.ServiceBusy && !services.Pending && !ServiceJournal.Load(path).HasPending &&
                     connect.Enabled && prepare.Enabled && restore.Enabled && running == null && activeTask == null &&
                     ServiceJournal.Load(path).Result == "failed:unknown" && !ServiceJournal.Load(path).HasConfirmedOutcome;
                 Console.WriteLine(ok ? "SERVICE_RECOVERY_PASS" : "SERVICE_RECOVERY_FAIL");
@@ -1246,11 +1246,11 @@ internal static partial class Program
             }
             finally
             {
-                if (serviceProcess.Pending)
+                if (services.Pending)
                 {
                     operations.FinishService(false);
                     try { if (!stub.HasExited) { RequestStop(stub); if (!stub.WaitForExit(5000)) stub.Kill(); } } catch { }
-                    serviceProcess.Dispose();
+                    services.Dispose();
                 }
                 readServiceState = CurrentServiceState;
                 try { File.Delete(path); File.Delete(path + ".lock"); } catch { }

@@ -23,7 +23,7 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
-        private readonly ServiceProcessMonitor serviceProcess = new ServiceProcessMonitor();
+        private readonly ServiceTransactionController services;
         private Func<string> readServiceState = CurrentServiceState;
 
         private void SetHandoff(ConnectionStates.HandoffState phase, string message, Color tone, bool pulse = false)
@@ -101,9 +101,9 @@ internal static partial class Program
                     return;
                 }
                 if (!journal.NeedsRecovery && !journal.Uncertain) return;
-                string actual = await serviceReads.ReadAsync(readServiceState);
+                string actual = await services.ReadStateAsync();
                 if (HandoffCancelled(generation, false) || operations.ServiceBusy || operations.Checking || activeTask != null) return;
-                if (actual == "Running") { await Task.Run(() => journal.ReconcileRunning()); if (!HandoffCancelled(generation,false)) RememberJournal(journal); return; }
+                if (actual == "Running") { await Task.Run(() => journal.ReconcileRunning()); if (!HandoffCancelled(generation,false)) services.RememberJournal(journal); return; }
                 if (actual != "Stopped" || (!journal.NeedsRecovery && journal.StateBefore != "Running"))
                 {
                     SetStatus("上次服务切换结果不确定，请手动核对当前服务状态。", DesktopTheme.ToneWarn);
@@ -139,8 +139,8 @@ internal static partial class Program
         {
             if (HandoffCancelled(generation, false)) return false;
             SetHandoff(ConnectionStates.HandoffState.Launching, "正在定位并验证官方天翼客户端……", DesktopTheme.ToneBusy, true);
-            string client = await identityReads.ReadAsync(FindOfficialClient);
-            string reason = await identityReads.ReadAsync(() => ServiceIdentity.VerificationReason(client));
+            string client = await services.ReadIdentityAsync(FindOfficialClient);
+            string reason = await services.ReadIdentityAsync(() => ServiceIdentity.VerificationReason(client));
             if (HandoffCancelled(generation, false)) return false;
             if (reason != "verified")
             {
@@ -241,7 +241,7 @@ internal static partial class Program
                 if (HandoffCancelled(generation, fromConnect) || journal == null) return false;
                 if (journal.Invalid)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, "服务事务记录损坏，需先人工核对，未执行切换。", DesktopTheme.ToneWarn); return false; }
-                BootEvidence boot = await bootReads.ReadAsync(ReadBootEvidence, fromConnect ? operations.ObservationCancelled : null);
+                BootEvidence boot = await services.ReadBootAsync(fromConnect ? operations.ObservationCancelled : null);
                 if (HandoffCancelled(generation, fromConnect)) return false;
                 if (boot == null)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, "无法读取 Windows 启动代次，未执行服务切换。", DesktopTheme.ToneWarn); return false; }
@@ -268,13 +268,10 @@ internal static partial class Program
                 }
 #endif
                 if (!operations.BeginMutation(generation)) return false;
-                journalSummary="请重新核对最近的服务事务。";
                 RefreshOperationPermissions();
-                if (!await serviceProcess.WriteAsync(
-                    () => journal.Begin(forPrepare ? "prepare" : "restore", before, boot.Ticks, boot.Sequence),
-                    () => journal.Complete(null, "unknown", true)))
+                if (!await services.BeginAsync(journal,forPrepare,before,boot))
                 {
-                    if (!IsDisposed) SetStatus(serviceProcess.PendingMessage, DesktopTheme.ToneWarn);
+                    if (!IsDisposed) SetStatus(services.PendingMessage, DesktopTheme.ToneWarn);
                     return false;
                 }
                 if (HandoffCancelled(generation, fromConnect)
@@ -283,7 +280,7 @@ internal static partial class Program
 #endif
                     )
                 {
-                    await serviceProcess.WriteAsync(() => journal.Complete(null, "unknown", true));
+                    await services.WriteAsync(() => journal.Complete(null, "unknown", true));
                     return false;
                 }
                 state.SetService(ConnectionStates.ServiceState.Transitioning);
@@ -322,27 +319,15 @@ internal static partial class Program
                     SetHandoff(ConnectionStates.HandoffState.Blocked, "未启动管理员操作，请重新检查环境和授权。", DesktopTheme.ToneWarn);
                     return false;
                 }
-                try
-                {
-                    serviceProcess.Track(child, (exitCode, observedState) => {
-                        // If read-back fails, retry only the read, never a completed write.
-                        if (journal.HasPending) journal.Complete(exitCode, observedState, false);
-                        var saved = ServiceJournal.Load(ServiceJournal.DefaultPath());
-                        if (saved.Invalid || saved.HasPending || saved.OperationId != journal.OperationId ||
-                            saved.Result != journal.Result || saved.NeedsRecovery != journal.NeedsRecovery ||
-                            saved.Uncertain != journal.Uncertain) throw new IOException("Service journal confirmation failed.");
-                    });
-                }
-                catch { child.Dispose(); throw; }
+                services.Track(child,journal);
                 SetStatus("正在等待服务操作完成，最多等待 60 秒，随后核对服务状态。", DesktopTheme.ToneBusy);
-                var outcome = await serviceProcess.ObserveAsync(readServiceState, true);
+                var outcome = await services.ObserveAsync(true);
                 if (outcome == null || outcome.State == null)
                 {
                     if (!IsDisposed && !Disposing) SetHandoff(ConnectionStates.HandoffState.Blocked,
-                        serviceProcess.PendingMessage, DesktopTheme.ToneWarn);
+                        services.PendingMessage, DesktopTheme.ToneWarn);
                     return false;
                 }
-                RememberJournal(journal);
                 code = outcome.Code;
                 string actual = outcome.State;
                 if (HandoffCancelled(generation, fromConnect)) return false;
@@ -357,7 +342,7 @@ internal static partial class Program
                 string failure = code == 0 || code == 10 ? "服务操作返回成功，但事务结果或实际状态未得到确认，请核对后重新选择操作。" : ServiceError(code ?? 25);
                 if (code == 21)
                 {
-                    string reason = await identityReads.ReadAsync(ServiceVerificationReason);
+                    string reason = await services.ReadIdentityAsync(ServiceVerificationReason);
                     if (HandoffCancelled(generation, fromConnect)) return false;
                     failure += " 当前只读检查：" + IdentityReasonText(reason) + "。";
                 }
@@ -384,7 +369,7 @@ internal static partial class Program
             }
             finally
             {
-                operations.FinishService(serviceProcess.Pending);
+                operations.FinishService(services.Pending);
                 if (!operations.ServiceBusy && !IsDisposed && !Disposing && !operations.ExitRequested && generation != operations.Generation && !(fromConnect && operations.Cancelled))
                     SetHandoff(ConnectionStates.HandoffState.Blocked, "系统状态已变化，服务操作后续步骤已取消；请重新检查。", DesktopTheme.ToneWarn);
                 RefreshOperationPermissions();
@@ -393,14 +378,14 @@ internal static partial class Program
 
         private async Task PollTimedOutServiceAsync()
         {
-            if (!serviceProcess.Pending || IsDisposed || Disposing || operations.Service == OperationCoordinator.ServicePhase.Executing) return;
+            if (!services.Pending || IsDisposed || Disposing || operations.Service == OperationCoordinator.ServicePhase.Executing) return;
             try
             {
-                var outcome = await serviceProcess.ObserveAsync(readServiceState, false);
+                var outcome = await services.ObserveAsync(false);
                 if (IsDisposed || Disposing) return;
                 if (outcome == null || outcome.State == null)
                 {
-                    if (!serviceProcess.Pending)
+                    if (!services.Pending)
                         SetStatus("事务写入已结束，请重新核对服务状态。未自动执行后续操作。", DesktopTheme.ToneInfo);
                     return;
                 }
@@ -416,7 +401,7 @@ internal static partial class Program
             }
             finally
             {
-                if (!serviceProcess.Pending && !IsDisposed && !Disposing)
+                if (!services.Pending && !IsDisposed && !Disposing)
                 {
                     operations.FinishService(false);
                     RefreshOperationPermissions();

@@ -73,11 +73,11 @@ internal static class DesktopSettingsSmoke
         values.Remove("DarkTheme");
         Check(DesktopPreferences.Read(get).FollowTheme,"legacy system theme");
         bool loginFixture=false, wroteFixture=false;
-        Check(!PreferenceStore.Commit(false,true,value=>false,()=>wroteFixture=true) && !wroteFixture,
+        Check(!SettingsController.Commit(false,true,value=>false,()=>wroteFixture=true) && !wroteFixture,
             "foreign login prevented commit");
         try
         {
-            PreferenceStore.Commit(false,true,value=>{loginFixture=value;return true;},
+            SettingsController.Commit(false,true,value=>{loginFixture=value;return true;},
                 ()=>{throw new System.IO.IOException("fixture");});
             throw new Exception("save failure swallowed");
         }
@@ -87,7 +87,7 @@ internal static class DesktopSettingsSmoke
         bool rolledBack=false;
         try
         {
-            PreferenceStore.SaveValues(DesktopPreferences.Defaults,
+            SettingsController.SaveValues(DesktopPreferences.Defaults,
                 key => mock.ContainsKey(key) ? mock[key] : null,
                 (key,value) => { if (value==null) mock.Remove(key); else mock[key]=value; },
                 () => { throw new System.IO.IOException("fixture"); });
@@ -101,8 +101,8 @@ internal static class DesktopSettingsSmoke
         loginFixture=false;
         try
         {
-            PreferenceStore.Commit(false,true,value=>{loginFixture=value;return true;},
-                ()=>PreferenceStore.SaveValues(DesktopPreferences.Defaults,read,write,
+            SettingsController.Commit(false,true,value=>{loginFixture=value;return true;},
+                ()=>SettingsController.SaveValues(DesktopPreferences.Defaults,read,write,
                     ()=>{ Check(Object.Equals(read("AutomaticUpdates"),1),"consent missing"); throw new System.IO.IOException(); },
                     true,false),()=>loginFixture);
             throw new Exception("failed save accepted");
@@ -111,37 +111,37 @@ internal static class DesktopSettingsSmoke
         Check(!loginFixture && mock.Count==1 && Object.Equals(read("AutomaticUpdates"),0),"full compensation");
         try
         {
-            PreferenceStore.SaveValues(DesktopPreferences.Defaults,read,write,
+            SettingsController.SaveValues(DesktopPreferences.Defaults,read,write,
                 ()=>mock["AutomaticUpdates"]=42,true,false);
             throw new Exception("external change accepted");
         }
-        catch (PreferenceStore.RollbackException) { }
+        catch (SettingsController.RollbackException) { }
         Check(mock.Count==1 && Object.Equals(read("AutomaticUpdates"),42),"external edit overwritten");
         mock.Clear();
         try
         {
-            PreferenceStore.SaveValues(DesktopPreferences.Defaults,read,write,delegate {},false,true);
+            SettingsController.SaveValues(DesktopPreferences.Defaults,read,write,delegate {},false,true);
             throw new Exception("stale consent accepted");
         }
         catch (System.IO.IOException) { Check(mock.Count==0,"snapshot mutated"); }
         try
         {
-            PreferenceStore.Commit(false,true,value=>true,()=>{throw new Exception("unchecked login");},()=>false);
+            SettingsController.Commit(false,true,value=>true,()=>{throw new Exception("unchecked login");},()=>false);
             throw new Exception("login mismatch accepted");
         }
         catch (System.IO.IOException) { }
         try
         {
-            PreferenceStore.Commit(false,true,value=>value,()=>{throw new System.IO.IOException();});
+            SettingsController.Commit(false,true,value=>value,()=>{throw new System.IO.IOException();});
             throw new Exception("login rollback failure hidden");
         }
-        catch (PreferenceStore.RollbackException) { }
-        PreferenceStore.SaveValues(DesktopPreferences.Defaults,read,write,delegate {},true,false);
+        catch (SettingsController.RollbackException) { }
+        SettingsController.SaveValues(DesktopPreferences.Defaults,read,write,delegate {},true,false);
         Check(Object.Equals(read("AutomaticUpdates"),1) && mock.ContainsKey("Chart"),"combined save");
         mock["Chart"]=0;
         try
         {
-            PreferenceStore.SaveValues(DesktopPreferences.Defaults,read,write,delegate {},false,true,DesktopPreferences.Defaults);
+            SettingsController.SaveValues(DesktopPreferences.Defaults,read,write,delegate {},false,true,DesktopPreferences.Defaults);
             throw new Exception("stale page accepted");
         }
         catch (System.IO.IOException) { Check(Object.Equals(read("Chart"),0) && Object.Equals(read("AutomaticUpdates"),1),"stale preferences overwritten"); }

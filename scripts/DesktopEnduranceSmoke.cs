@@ -42,7 +42,23 @@ internal static class DesktopEnduranceSmoke
         var state = new ConnectionState();
         var retry = new ConnectionRecovery();
         var history = new SessionDiagnostics();
-        var notices = new NoticePolicy();
+        var notices = new NotificationCenter();
+        var settings = new DesktopPreferences(false,true,true,false,notifyConnected:true);
+        var stamp = new DateTime(2026,1,1,10,20,0);
+        notices.BeginConnection();
+        Check(notices.Online(settings,stamp)!=null && notices.Online(settings,stamp)==null,"single notification");
+        Check(notices.Disconnected(settings,0)!=null && notices.Online(settings,stamp)!=null &&
+            notices.LastRecovery!=null,"recovery notification");
+        notices.BeginConnection();
+        Check(notices.LastRecovery==null && notices.Disconnected(settings,ConnectionRecovery.Limit)==null,
+            "notification reset and retry limit");
+        var pending = new System.Threading.Tasks.TaskCompletionSource<bool>();
+        history.BeginAttempt();
+        var late = history.MeasureAsync(SessionDiagnostics.Stage.Core,()=>pending.Task,()=>true);
+        history.BeginAttempt();
+        pending.SetResult(true);
+        Check(late.GetAwaiter().GetResult() && !history.Durations.Contains("ms"), "previous attempt timing leaked");
+        Console.WriteLine("NOTIFICATION_TIMING_PASS");
         var install = new InstallCoordinator<Lease>();
         var owner = new object();
         var session = new ConnectionController();
