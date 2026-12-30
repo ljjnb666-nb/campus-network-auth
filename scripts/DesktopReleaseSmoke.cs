@@ -111,6 +111,10 @@ internal static class DesktopReleaseSmoke
     private static void Main()
     {
         var stamp=new DateTime(2026,12,30,1,2,3);
+        string hint = UpdateBuildInfo.Version + "|9.0.0|" + new string('a',64);
+        Check(UpdateHistory.ParseHint(hint) != null && UpdateHistory.ParseHint(hint+"x") == null &&
+            UpdateHistory.ParseHint(hint.Replace("9.0.0","0.0.1")) == null &&
+            UpdateHistory.ParseHint("0"+hint) == null, "download hint scope");
         var entry=UpdateHistory.Encode(UpdateActivity.Restored,"1.0.4",stamp);
         Check(UpdateHistory.Decode(entry).Contains("1.0.4") && UpdateHistory.Decode(entry+"x")==null &&
             UpdateHistory.Decode("20261230010203|Unknown|1.0.4")==null &&
@@ -124,7 +128,10 @@ internal static class DesktopReleaseSmoke
         CheckReply(new StringReader("READY"), typeof(IOException));
         CheckReply(new StringReader("OTHER\n"), typeof(IOException));
         var stalled = new PendingReply();
-        CheckReply(stalled, typeof(IOException));
+        foreach (var reply in new[] { "CHECK", "SHORT", "STALE", "BADPK", "ERROR" })
+            CheckReply(new StringReader(reply + "\n"), typeof(InstallPreparationException));
+        CheckReply(stalled, typeof(InstallPreparationException));
+        Check(DesktopInstallHandoff.StopBudgetSeconds == 50, "shutdown budget");
         stalled.Pending.SetException(new IOException("late pipe failure"));
         Console.WriteLine("PASS install handoff replies, short read and timeout");
 

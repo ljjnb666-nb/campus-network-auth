@@ -8,12 +8,22 @@ using System.Threading.Tasks;
 internal sealed class DesktopUpdateSpaceException : IOException { }
 internal sealed class DesktopUpdatePermissionsException : IOException { }
 
+internal sealed class InstallPreparationException : IOException
+{
+    internal readonly string Code;
+    internal InstallPreparationException(string code) { Code = code; }
+}
+
 internal sealed class DesktopInstallHandoff : IDisposable
 {
     private const string Helper = "CheZhi.Update.exe";
     private readonly Process worker;
     internal bool IsWaiting { get { return !approved && !worker.HasExited; } }
     private bool approved;
+    // The worker reserves 5s for lease acquisition and we reserve 5s for desktop exit.
+    internal const int StopBudgetSeconds = 50;
+    private readonly Stopwatch readyClock = new Stopwatch();
+    internal bool WithinStopBudget { get { return readyClock.IsRunning && readyClock.Elapsed.TotalSeconds < StopBudgetSeconds; } }
 
     private DesktopInstallHandoff(Process worker) { this.worker = worker; }
 
@@ -120,6 +130,7 @@ internal sealed class DesktopInstallHandoff : IDisposable
         try
         {
             await ReadReplyAsync(worker.StandardOutput, timeout).ConfigureAwait(false);
+            handoff.readyClock.Start();
             return handoff;
         }
         catch
@@ -142,7 +153,7 @@ internal sealed class DesktopInstallHandoff : IDisposable
                 var observed = read.ContinueWith(task => { var ignored = task.Exception; },
                     System.Threading.CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted |
                     TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                throw new IOException("Update worker did not accept the handoff.");
+                throw new InstallPreparationException("TIMEOUT");
             }
             deadline.Cancel();
             if (await read.ConfigureAwait(false) != response.Length)
@@ -151,6 +162,9 @@ internal sealed class DesktopInstallHandoff : IDisposable
         string reply = new String(response);
         if (reply == "SPACE\n") throw new DesktopUpdateSpaceException();
         if (reply == "ACLNO\n") throw new DesktopUpdatePermissionsException();
+        if (reply == "SHORT\n" || reply == "STALE\n" || reply == "BADPK\n" ||
+            reply == "CHECK\n" || reply == "ERROR\n")
+            throw new InstallPreparationException(reply.Substring(0, 5));
         if (reply != "READY\n")
             throw new IOException("Update worker did not accept the handoff.");
     }

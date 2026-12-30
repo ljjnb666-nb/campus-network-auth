@@ -64,6 +64,7 @@ internal sealed class UpdatePanel : Form
         check.Enabled = download.Enabled = false;
 #if CHEZHI_DESKTOP_HANDOFF
         install.Enabled = false;
+        ForgetDownload();
 #endif
         state.Text = "更新设置已变更，请关闭后重新检查。";
     }
@@ -76,6 +77,28 @@ internal sealed class UpdatePanel : Form
     private readonly Func<UpdateOffer, Task<bool>> onInstall;
     private bool preparingInstall;
     internal Func<string> InstallFailure { get; set; }
+    internal Func<UpdateActivity> FailureKind { get; set; }
+    internal Action<UpdateOffer> SaveDownload { get; set; }
+    private UpdateOffer downloadHint;
+
+    internal void ShowStopping()
+    {
+        if (preparingInstall && !IsDisposed)
+            state.Text = "更新已核验，正在停止认证。正常退出后将自动安装，最多等待 50 秒。";
+    }
+
+    internal void RestoreDownload(UpdateOffer hint)
+    {
+        if (checkOnly || onInstall == null || hint == null) return;
+        downloadHint = hint;
+        notes.Text = "上次下载版本 " + hint.version + "。需联网确认发布状态，安装前会重新校验文件。";
+    }
+
+    private void ForgetDownload()
+    {
+        downloadHint = null;
+        if (SaveDownload != null) SaveDownload(null);
+    }
 #endif
     private static readonly Regex ReleaseNoteLinks = new Regex(
         @"(?ix)(?:(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>\u3000-\u9fff]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\:[0-9]+)?(?:/[^\s<>\u3000-\u9fff]*)?)",
@@ -235,7 +258,7 @@ internal sealed class UpdatePanel : Form
 #if CHEZHI_DESKTOP_HANDOFF
             // Keep the verified download while checking. A successful query
             // supersedes it unless the exact signed offer is still current.
-            var retained = install.Enabled ? selectedOffer : null;
+            var retained = install.Enabled ? selectedOffer : downloadHint;
             install.Enabled = false;
             bool received = false;
 #endif
@@ -259,16 +282,27 @@ internal sealed class UpdatePanel : Form
                 if (!canUpdate()) { RevokeConsent(); return; }
 #if CHEZHI_DESKTOP_HANDOFF
                 received = true;
+                check.Text = "检查更新";
                 if (retained != null && offer != null && !String.IsNullOrEmpty(retained.offer_sha256) &&
+                    retained.version == offer.version &&
                     String.Equals(retained.offer_sha256, offer.offer_sha256, StringComparison.Ordinal))
                 {
-                    selectedOffer = offer;
-                    install.Enabled = true;
-                    state.Text = "已下载并核验版本 " + offer.version;
+                    bool restored = downloadHint != null;
+                    downloadHint = null;
+                    SetOffer(offer);
+                    download.Enabled = download.Visible = false;
+                    install.Visible = install.Enabled = true;
+                    state.Text = "已有版本 " + offer.version + " 的下载记录，安装前将复核文件。";
+                    if (restored) notes.Text += "\r\n\r\n如文件已被清理，可在校验失败后重新下载。";
                 }
                 else
-#endif
+                {
+                    if (retained != null) ForgetDownload();
+                    SetOffer(offer);
+                }
+#else
                 SetOffer(offer);
+#endif
                 if (offer == null) {
                     state.Text = result.result == "no-release" ? "检查完成：当前没有已发布版本。" :
                         result.result == "no-applicable-update" ? "检查完成：当前没有适用的更新。" : "检查完成：当前已是最新版。";
@@ -298,8 +332,9 @@ internal sealed class UpdatePanel : Form
 #if CHEZHI_DESKTOP_HANDOFF
                         if (!received && retained != null)
                         {
-                            install.Enabled = true;
-                            state.Text += " 已保留下载，安装前仍需联网复核。";
+                            install.Enabled = downloadHint == null;
+                            if (downloadHint != null) check.Text = "联网复核";
+                            state.Text += " 已保留下载记录，安装前仍需联网复核。";
                         }
                         else if (!received)
 #endif
@@ -330,6 +365,9 @@ internal sealed class UpdatePanel : Form
             if (!canUpdate()) { RevokeConsent(); return; }
             if (dialog.OfferChanged) {
                 Report(UpdateActivity.Changed);
+#if CHEZHI_DESKTOP_HANDOFF
+                ForgetDownload();
+#endif
                 SetOffer(null);
                 state.Text = "更新发布已变更，请重新检查。";
                 return;
@@ -346,6 +384,7 @@ internal sealed class UpdatePanel : Form
             state.Text = "已下载并核验版本 " + verified.version;
             download.Visible = download.Enabled = false;
 #if CHEZHI_DESKTOP_HANDOFF
+            if (canInstall && SaveDownload != null) SaveDownload(verified);
             install.Visible = install.Enabled = canInstall;
             if (choice == DialogResult.OK) await ConfirmInstall();
 #else
@@ -507,9 +546,15 @@ internal sealed class UpdatePanel : Form
                 Close();
                 return;
             }
-            Report(UpdateActivity.Busy,offer.version);
+            var reason = FailureKind == null ? UpdateActivity.Busy : FailureKind();
+            Report(reason,offer.version);
+            if (!IsDisposed && (reason == UpdateActivity.InvalidPackage || reason == UpdateActivity.Changed))
+            {
+                ForgetDownload();
+                SetOffer(reason == UpdateActivity.Changed ? null : offer);
+            }
             if (!IsDisposed) state.Text = (InstallFailure == null ? null : InstallFailure()) ??
-                "安装准备未完成，已保留下载。请检查网络或稍后重试。";
+                "暂时无法交接安装，已保留下载。请检查网络或稍后重试。";
         }
         catch (DesktopUpdateSpaceException) {
             Report(UpdateActivity.Space,offer.version);
@@ -526,10 +571,9 @@ internal sealed class UpdatePanel : Form
                 cancel.Enabled = true;
                 if (!canUpdate()) RevokeConsent();
                 else {
-                    check.Enabled = install.Enabled = true;
-#if !CHEZHI_PUBLIC_FIRST_INSTALL
-                    download.Enabled = true;
-#endif
+                    check.Enabled = true;
+                    install.Enabled = selectedOffer != null && install.Visible;
+                    download.Enabled = selectedOffer != null && download.Visible;
                 }
             }
         }

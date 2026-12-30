@@ -45,3 +45,29 @@ func TestFinalCheckBeforeDisconnect(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallWindowAndReplies(t *testing.T) {
+	refresh := func() (updatefeed.Catalog, error) { return updatefeed.Catalog{}, nil }
+	if err := executeUpdate("install", "withdrawn", "", nil, refresh, nil, nil); !errors.Is(err, errOfferChanged) {
+		t.Fatal("missing release must refuse install", err)
+	}
+	for err, want := range map[error]string{errShortWindow: "SHORT", errOfferChanged: "STALE", errPackageIntegrity: "BADPK", errInstallReview: "CHECK", errors.New("unknown"): "ERROR"} {
+		if got := installReply(err); got != want {
+			t.Fatal(got, want)
+		}
+	}
+	clock := time.Now()
+	release := updatefeed.Release{Version: "1.2.3", RolloutPercent: 100}
+	catalog := updatefeed.Catalog{Release: &release, Expires: clock.Add(time.Minute)}
+	started := false
+	stop := func() error { started = true; clock = clock.Add(49 * time.Second); return nil }
+	lock := func() error { clock = clock.Add(6 * time.Second); return nil }
+	now := func() time.Time { return clock }
+	if err := finishHandoff("", release, catalog, stop, lock, now); !errors.Is(err, errShortWindow) || started {
+		t.Fatal("unsafe shutdown", err)
+	}
+	catalog.Expires = clock.Add(time.Hour)
+	if err := finishHandoff("", release, catalog, stop, lock, now); err != nil || !started {
+		t.Fatal("slow shutdown", err)
+	}
+}

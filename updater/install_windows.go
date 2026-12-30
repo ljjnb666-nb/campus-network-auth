@@ -309,7 +309,7 @@ func handoffFromExecutable(pid uint32, expectedPath string, input, output *os.Fi
 		return err
 	}
 	defer windows.CloseHandle(handle)
-	return waitForApprovedExit(handle, input, output, 30*time.Second)
+	return waitForApprovedExit(handle, input, output, approvalWindow-5*time.Second)
 }
 
 func openDesktopProcess(pid uint32, expectedPath string) (windows.Handle, error) {
@@ -333,6 +333,7 @@ func openDesktopProcess(pid uint32, expectedPath string) (windows.Handle, error)
 }
 
 func waitForApprovedExit(handle windows.Handle, input io.Reader, output io.Writer, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	var err error
 	if _, err = io.WriteString(output, "READY\n"); err != nil {
 		return err
@@ -348,10 +349,14 @@ func waitForApprovedExit(handle windows.Handle, input io.Reader, output io.Write
 		if !ok {
 			return errors.New("desktop did not approve the installation")
 		}
-	case <-time.After(timeout):
+	case <-time.After(time.Until(deadline)):
 		return errors.New("desktop installation approval timed out")
 	}
-	status, err := windows.WaitForSingleObject(handle, uint32(timeout.Milliseconds()))
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return errors.New("desktop exit budget exhausted")
+	}
+	status, err := windows.WaitForSingleObject(handle, uint32(remaining.Milliseconds()))
 	if err != nil || status != windows.WAIT_OBJECT_0 {
 		return errors.New("desktop did not exit normally within the maintenance window")
 	}
@@ -489,6 +494,11 @@ func (t *desktopTransaction) applyApprovedOffer(cache string, release updatefeed
 	})
 }
 
+// One budget covers approval, exit and reacquiring the installation lease.
+const approvalWindow = time.Minute
+
+var errShortWindow = errors.New("catalog expires during shutdown window")
+
 // This approval is confined to one verified payload and one synchronous
 // desktop shutdown. Never persist it or reuse it on a later click.
 func authorizeHandoff(cache string, release updatefeed.Release, refresh func() (updatefeed.Catalog, error), handoff, acquire func() error) error {
@@ -504,6 +514,9 @@ func finishHandoff(cache string, release updatefeed.Release, catalog updatefeed.
 	if err := validateInstallCatalog(cache, release, catalog, start); err != nil {
 		return err
 	}
+	if !catalog.Expires.After(start.Add(approvalWindow)) {
+		return errShortWindow
+	}
 	if err := handoff(); err != nil {
 		return err
 	}
@@ -511,7 +524,7 @@ func finishHandoff(cache string, release updatefeed.Release, catalog updatefeed.
 		return err
 	}
 	end := now()
-	if end.Before(start) || end.Sub(start) > time.Minute {
+	if end.Before(start) || end.Sub(start) > approvalWindow {
 		return errors.New("desktop installation approval expired")
 	}
 	return validateInstallCatalog(cache, release, catalog, end)

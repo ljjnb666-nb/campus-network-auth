@@ -503,7 +503,7 @@ func run(operation, approved string, desktopPID uint32) error {
 		return exportOutcomes(root, channel, os.Stdout)
 	}
 	timeout := 4 * time.Minute
-	if operation == "stage" || operation == "check" && channel == updatefeed.PublicStable {
+	if operation == "install" || operation == "stage" || operation == "check" && channel == updatefeed.PublicStable {
 		timeout = 10 * time.Second
 	}
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -512,6 +512,16 @@ func run(operation, approved string, desktopPID uint32) error {
 	refresh, err := catalogSessionWithContext(ctx, root, client, keys, channel, floor, scope, publishers, packages)
 	if err != nil {
 		return err
+	}
+	if operation == "install" {
+		query := refresh
+		refresh = func() (updatefeed.Catalog, error) {
+			catalog, err := query()
+			if err != nil {
+				return catalog, errors.Join(errInstallReview, err)
+			}
+			return catalog, nil
+		}
 	}
 	install := func(release updatefeed.Release) error { return installStaged(root, release, refresh, desktopPID) }
 	var report func(transferEvent)
@@ -582,6 +592,9 @@ func executeUpdateWithProgress(ctx context.Context, operation, approved, root st
 	}
 	if operation != "check" && !matchesOffer(catalog.Release, approved) {
 		outcome = "state_changed"
+		if operation == "install" {
+			return errOfferChanged
+		}
 		fmt.Println("offer-changed")
 		return nil
 	}
@@ -603,6 +616,9 @@ func executeUpdateWithProgress(ctx context.Context, operation, approved, root st
 		return err
 	}
 	if !policy.Eligible {
+		if operation == "install" {
+			return errOfferChanged
+		}
 		outcome = "no_offer"
 		if operation == "check" && channel == updatefeed.PublicStable {
 			fmt.Println("no-applicable-update")
@@ -637,6 +653,26 @@ func executeUpdateWithProgress(ctx context.Context, operation, approved, root st
 		Required         bool   `json:"required"`
 		PolicyValidUntil int64  `json:"policy_valid_until"`
 	}{&visibleRelease, offerDigest(*catalog.Release), policy.Required, catalog.Expires.Unix()})
+}
+
+var errInstallReview = errors.New("installation publication review failed")
+
+func installReply(err error) string {
+	switch {
+	case errors.Is(err, wintransaction.ErrInsufficientSpace):
+		return "SPACE"
+	case errors.Is(err, wintransaction.ErrUnsafeInstallACL):
+		return "ACLNO"
+	case errors.Is(err, errShortWindow):
+		return "SHORT"
+	case errors.Is(err, errOfferChanged):
+		return "STALE"
+	case errors.Is(err, errPackageIntegrity):
+		return "BADPK"
+	case errors.Is(err, errInstallReview), errors.Is(err, errCatalogVerification), errors.Is(err, errUntrustedPublisher):
+		return "CHECK"
+	}
+	return "ERROR"
 }
 
 func main() {
@@ -684,11 +720,8 @@ func main() {
 		desktopPID = uint32(pid)
 	}
 	if err := run(os.Args[1], approved, desktopPID); err != nil {
-		if os.Args[1] == "install" && errors.Is(err, wintransaction.ErrInsufficientSpace) {
-			fmt.Fprintln(os.Stdout, "SPACE")
-		}
-		if os.Args[1] == "install" && errors.Is(err, wintransaction.ErrUnsafeInstallACL) {
-			fmt.Fprintln(os.Stdout, "ACLNO")
+		if os.Args[1] == "install" {
+			fmt.Fprintln(os.Stdout, installReply(err))
 		}
 		if os.Args[1] == "stage" || os.Args[1] == "stage-desktop" {
 			code := "stage-failed"

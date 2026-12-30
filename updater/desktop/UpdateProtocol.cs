@@ -5,7 +5,8 @@ using System.Web.Script.Serialization;
 internal enum UpdateActivity
 {
     Checked, Timeout, CheckFailed, Changed, Cancelled, TransferFailed, Downloaded,
-    Busy, Space, Permissions, Handoff, HandoffCancelled, Installed, Restored, Unchanged, Confirmed
+    Busy, Space, Permissions, Handoff, HandoffCancelled, Installed, Restored, Unchanged, Confirmed,
+    ReviewFailed, InvalidPackage, ShortWindow, WorkerFailed, PrepareTimeout, StopFailed, ServicePending
 }
 
 internal static class UpdateProtocol

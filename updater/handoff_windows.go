@@ -32,22 +32,25 @@ func withInstallPayload(root string, approved updatefeed.Release, identity velop
 	outerPath := filepath.Join(root, approved.PackageSHA256+".verified.exe")
 	outer, err := wintransaction.OpenReadLocked(outerPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.Join(errPackageIntegrity, err)
+		}
 		return err
 	}
 	defer outer.Close()
 	if err := approved.VerifyPackage(outer); err != nil {
-		return err
+		return errors.Join(errPackageIntegrity, err)
 	}
 	if err := verifyReleaseProof(outerPath, approved); err != nil {
-		return err
+		return errors.Join(errPackageIntegrity, err)
 	}
 	payload, err := velopackbundle.Payload(outer, approved.Bytes)
 	if err != nil {
-		return err
+		return errors.Join(errPackageIntegrity, err)
 	}
 	identity.Version = approved.Version
 	if err := velopackbundle.ValidateArchive(payload, payload.Size(), identity); err != nil {
-		return err
+		return errors.Join(errPackageIntegrity, err)
 	}
 	if err := wintransaction.RequireFreeBytes(root, uint64(payload.Size())); err != nil {
 		return err
@@ -75,7 +78,7 @@ func withInstallPayload(root string, approved updatefeed.Release, identity velop
 		return err
 	}
 	if !bytes.Equal(digest.Sum(nil), asOpened.Sum(nil)) {
-		return errors.New("extracted package changed before handoff")
+		return fmt.Errorf("extracted package changed before handoff: %w", errPackageIntegrity)
 	}
 
 	if err := revalidateInstallOffer(root, approved, refresh); err != nil {
