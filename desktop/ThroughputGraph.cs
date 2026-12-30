@@ -32,6 +32,14 @@ internal sealed class ThroughputGraph : Control
         DoubleBuffered = true; Dock = DockStyle.Fill; Margin = new Padding(16, 0, 16, 0);
         AccessibleName = "最近 60 秒的下载和上传速率";
     }
+    internal void RefreshPalette()
+    {
+        BackColor = DesktopTheme.CardBgColor;
+        grid.Color = DesktopTheme.Divider;
+        download.Color = DesktopTheme.StatusInk(DesktopTheme.ToneBusy);
+        upload.Color = DesktopTheme.Upload;
+        Invalidate();
+    }
     internal void ResetGraph() { samples.Clear(); Invalidate(); }
     internal void Push(double down, double up)
     {
@@ -78,7 +86,7 @@ internal sealed class ThroughputGraph : Control
                 for(int row=1;row<=3;row++) e.Graphics.DrawLine(grid,0,Height*row/4,Width,Height*row/4);
                 using(var background=new SolidBrush(BackColor))
                     e.Graphics.FillRectangle(background,Width/2-85,Height/2-17,170,34);
-                TextRenderer.DrawText(e.Graphics,"等待网速采样…",Font,ClientRectangle,DesktopTheme.ToneInfo,
+                TextRenderer.DrawText(e.Graphics,"等待网速采样…",Font,ClientRectangle,DesktopTheme.Secondary,
                     TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
             }
             return;

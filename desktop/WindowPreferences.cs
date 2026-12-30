@@ -93,14 +93,13 @@ internal static partial class Program
 
         private void RefreshThemeColors()
         {
-            bool dark = DesktopTheme.Dark;
             statusCard.RefreshTone();
             received.ForeColor = DesktopTheme.StatusInk(DesktopTheme.ToneBusy);
-            sent.ForeColor = dark ? Color.FromArgb(202,161,255) : Color.FromArgb(135,75,240);
+            sent.ForeColor = DesktopTheme.Upload;
             UpdateConnectionPill();
         }
 
         private readonly WindowThemePalette palette = new WindowThemePalette();
-        private void ApplyWindowTheme(Control control) { palette.Apply(control); }
+        private void ApplyWindowTheme(Control control) { palette.Apply(control, rail, connectionCard); }
     }
 }

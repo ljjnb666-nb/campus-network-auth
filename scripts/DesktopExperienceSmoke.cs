@@ -90,6 +90,8 @@ internal static class DesktopExperienceSmoke
                 Console.WriteLine("INITIAL_FRAME_PASS");
                 if (!window.CheckThemeForTest()) return 22;
                 Console.WriteLine("THEME_SWITCH_PASS");
+                if (!window.CheckHomeLayoutForTest()) return 23;
+                Console.WriteLine("HOME_LAYOUT_PASS requests=50 layouts=1 repeat_measurements=0");
                 if (!window.CheckPageScrollForTest()) return 17;
                 if (!window.CheckSlowEnvironmentForTest()) return 20;
                 Console.WriteLine("SLOW_ENVIRONMENT_PASS");

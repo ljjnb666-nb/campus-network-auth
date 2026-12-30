@@ -1,48 +1,36 @@
 using System.Drawing;
 using System.Windows.Forms;
 
+internal sealed class ThemeDivider : Panel { }
+
+// Resolve the current role every time. A child uses its live parent's surface,
+// including when a new detail page is constructed while dark mode is active.
 internal sealed class WindowThemePalette
 {
-    // Detail pages are replaced on navigation. Keep their original colors only
-    // while their controls are live, including pages first created in dark mode.
-    private sealed class LightColors
+    internal void Apply(Control control, Control navigation, Control featured)
     {
-        internal Color Back, Fore, Link;
-    }
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, LightColors> lightColors =
-        new System.Runtime.CompilerServices.ConditionalWeakTable<Control, LightColors>();
+        var group = control as PageGroup;
+        var graph = control as ThroughputGraph;
+        if (group != null) group.RefreshSurface();
+        else if (graph != null) graph.RefreshPalette();
+        else if (control == navigation) control.BackColor = DesktopTheme.Navigation;
+        else if (control == featured) control.BackColor = DesktopTheme.AccentSurface;
+        else if (control is ThemeDivider) control.BackColor = DesktopTheme.Divider;
+        else if (control is Form || control is WorkspaceSurface || control is DetailHost)
+            control.BackColor = DesktopTheme.FormBgColor;
+        else if (control is ModernCard || control is InputContainer || control is TextBoxBase || control is ComboBox)
+            control.BackColor = DesktopTheme.CardBgColor;
+        else if (control.Parent != null && !(control is Button))
+            control.BackColor = control.Parent.BackColor;
 
-    internal void Apply(Control control)
-    {
-        // Capture inherited colors before changing the parent.
-        foreach (Control child in control.Controls) Apply(child);
         var link = control as LinkLabel;
-        LightColors original;
-        if (!DesktopTheme.Dark)
+        if (link != null)
         {
-            if (!lightColors.TryGetValue(control, out original)) return;
-            control.BackColor = original.Back;
-            control.ForeColor = original.Fore;
-            if (link != null) link.LinkColor = original.Link;
-            lightColors.Remove(control);
-            return;
+            link.LinkColor = DesktopTheme.StatusInk(DesktopTheme.ToneBusy);
+            link.ActiveLinkColor = DesktopTheme.StatusInk(DesktopTheme.ToneFail);
+            link.VisitedLinkColor = DesktopTheme.Upload;
         }
-        if (lightColors.TryGetValue(control, out original)) return;
-        var back = control.BackColor;
-        var fore = control.ForeColor;
-        original = new LightColors {
-            Back = back == DesktopTheme.FormBgColor ? Color.FromArgb(247,248,255) :
-                back == DesktopTheme.CardBgColor ? Color.White :
-                back == DesktopTheme.AccentSurface ? Color.FromArgb(237,244,255) : back,
-            Fore = fore == DesktopTheme.Ink ? Color.FromArgb(23,30,54) : fore,
-            Link = link == null ? Color.Empty : link.LinkColor
-        };
-        lightColors.Add(control, original);
-        if (control is ThroughputGraph) control.BackColor = DesktopTheme.CardBgColor;
-        else if (back.A != 0 && back.GetBrightness() > 0.65f)
-            control.BackColor = back == Color.FromArgb(247,248,255) ? DesktopTheme.FormBgColor :
-                back.B - back.R > 14 ? DesktopTheme.AccentSurface : DesktopTheme.CardBgColor;
-        if (fore.GetBrightness() < 0.57f) control.ForeColor = DesktopTheme.Ink;
-        if (link != null) link.LinkColor = Color.LightSkyBlue;
+        control.ForeColor = control is Label && !control.Font.Bold ? DesktopTheme.Secondary : DesktopTheme.Ink;
+        foreach (Control child in control.Controls) Apply(child, navigation, featured);
     }
 }

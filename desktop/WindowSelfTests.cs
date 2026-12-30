@@ -580,17 +580,71 @@ internal static partial class Program
         {
             if (!isSelfTest) return false;
             bool initial = DesktopTheme.Dark;
+            SetWindowTheme(false);
+            statusCard.SetTone(DesktopTheme.ToneWarn);
+            SetWindowTheme(true);
+            statusCard.SetTone(DesktopTheme.ToneOk);
+            SetWindowTheme(false);
+            foreach (Control child in Descendants(statusCard))
+                if (child.BackColor != DesktopTheme.StatusBackground(DesktopTheme.ToneOk)) return false;
+            SetWindowTheme(initial);
             foreach (bool dark in new[] { !initial, initial })
             {
                 statusCard.SetTone(DesktopTheme.ToneFail);
                 SetWindowTheme(dark);
                 if (statusCard.Controls[0].BackColor != statusCard.GetBgColor() ||
                     received.ForeColor == sent.ForeColor) return false;
+                if (connectionCard.BackColor != DesktopTheme.AccentSurface ||
+                    connectionDetail.BackColor != connectionCard.BackColor ||
+                    connectionDetail.ForeColor != DesktopTheme.Secondary ||
+                    account.BackColor != DesktopTheme.CardBgColor || account.ForeColor != DesktopTheme.Ink ||
+                    railRule.BackColor != DesktopTheme.Divider) return false;
                 statusCard.SetTone(DesktopTheme.ToneInfo);
                 if (BackColor != DesktopTheme.FormBgColor || speedCard.BackColor != DesktopTheme.CardBgColor ||
                     (rail.BackColor.GetBrightness() > 0.5f) == dark) return false;
             }
             return true;
+        }
+
+        internal bool CheckHomeLayoutForTest()
+        {
+            if (!isSelfTest || !home.Visible) return false;
+            Application.DoEvents();
+            PlaceHome();
+            int count = homeLayoutCount, measured = homeMeasureCount;
+            for (int i=0;i<50;i++) QueueHomeLayout();
+            if (homeLayoutCount != count) return false;
+            Application.DoEvents();
+            if (homeLayoutCount != count+1 || homeMeasureCount != measured) return false;
+            using (var sample = new Bitmap(32,32))
+            {
+                foreach (float dpi in new[] { 96f,144f,192f })
+                {
+                    sample.SetResolution(dpi,dpi);
+                    using (var g = Graphics.FromImage(sample))
+                    {
+                        int width = 181;
+                        int expected = ControlDrawing.MeasureWrapped(g, connectionDetail.Text, connectionDetail.Font, width);
+                        int before = homeMeasureCount;
+                        if (MeasureHome(g,connectionDetail,width) != expected ||
+                            MeasureHome(g,connectionDetail,width) != expected || homeMeasureCount != before+1) return false;
+                    }
+                }
+            }
+            measured=homeMeasureCount;
+            string original = connectionDetail.Text;
+            connectionDetail.Text = "布局测量";
+            PlaceHome();
+            if (homeMeasureCount <= measured) return false;
+            connectionDetail.Text = original;
+            PlaceHome();
+            Navigate(Workspace.Account);
+            count = homeLayoutCount;
+            QueueHomeLayout();
+            Application.DoEvents();
+            if (count != homeLayoutCount) return false;
+            Navigate(Workspace.Home);
+            return homeLayoutCount > count;
         }
 
         internal bool CheckSlowEnvironmentForTest()

@@ -28,13 +28,15 @@ internal sealed class PageGroup : Panel
         owner=body;
         hero=featured; pair=pairColumns;
         Margin=new Padding(2,1,2,10);
-        BackColor=featured ? Color.FromArgb(235,242,255) : Color.White;
+        RefreshSurface();
         heading=PageControls.HomeLabel(title,featured ? 16 : 11,true);
         Controls.Add(heading);
         body.Controls.Add(this);
         body.ClientSizeChanged+=ResizeToBody;
         ResizeToBody(body,EventArgs.Empty);
     }
+
+    internal void RefreshSurface() { BackColor=hero ? DesktopTheme.AccentSurface : DesktopTheme.CardBgColor; }
 
     protected override void Dispose(bool disposing)
     {
@@ -153,7 +155,7 @@ internal static class PageControls
     internal static Label HomeLabel(string text, float size, bool bold)
     {
         return new Label { Text=text, AutoSize=false, UseMnemonic=false, TextAlign=ContentAlignment.MiddleLeft,
-            ForeColor=bold ? Color.FromArgb(23,30,54) : Color.FromArgb(85,99,125),
+            ForeColor=bold ? DesktopTheme.Ink : DesktopTheme.Secondary,
             Font=new Font("Microsoft YaHei UI",size,bold ? FontStyle.Bold : FontStyle.Regular) };
     }
 

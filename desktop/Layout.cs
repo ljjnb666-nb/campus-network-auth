@@ -43,7 +43,7 @@ internal static partial class Program
         private Workspace workspace;
         private readonly Panel home = new WorkspaceSurface { Dock=DockStyle.Fill, AutoScroll=true, BackColor=DesktopTheme.FormBgColor };
         private readonly Panel detail=new DetailHost {Dock=DockStyle.Fill,Visible=false,BackColor=DesktopTheme.FormBgColor};
-        private readonly Panel rail = new Panel { Dock=DockStyle.Left, AutoScroll=false, BackColor=Color.FromArgb(218,224,255) };
+        private readonly Panel rail = new Panel { Dock=DockStyle.Left, AutoScroll=false, BackColor=DesktopTheme.Navigation };
         private readonly ModernButton mainAction = new ModernButton { CornerRadius=18 };
         private readonly Label connectionTitle = PageControls.HomeLabel("",17,true);
         private readonly Label connectionDetail = PageControls.HomeLabel("",10,false);
@@ -64,7 +64,7 @@ internal static partial class Program
         private readonly Label railState=PageControls.HomeLabel("未连接",10,true);
         private readonly Label railVersion=PageControls.HomeLabel("",9,false);
         private readonly Label railIndicator=PageControls.HomeLabel("●",12,true);
-        private readonly Panel railRule=new Panel {BackColor=Color.FromArgb(189,200,232)};
+        private readonly Panel railRule=new ThemeDivider();
         private readonly NavigationButton[] navigation = new NavigationButton[7];
         private TableLayoutPanel graphHost;
         private ModernCard speedCard, connectionCard;
@@ -106,16 +106,16 @@ internal static partial class Program
                 navigation[i]=button; rail.Controls.Add(button); tips.SetToolTip(button,names[i]);
             }
             trayMenu.Items.Insert(trayMenu.Items.Count-1,new ToolStripMenuItem("全部操作",null,delegate {ShowFromTray(); Navigate(Workspace.All);}));
-            connectionCard=new ModernCard {BackColor=Color.FromArgb(237,244,255)};
-            speedCard=new ModernCard {BackColor=Color.White};
-            var flowRule=new Panel {BackColor=Color.FromArgb(232,235,245)};
+            connectionCard=new ModernCard {BackColor=DesktopTheme.AccentSurface};
+            speedCard=new ModernCard {BackColor=DesktopTheme.CardBgColor};
+            var flowRule=new ThemeDivider();
             speedCard.Controls.Add(flowRule);
             var duration=PageControls.HomeLabel("在线时长",9,false);
             var hotspotTitle=PageControls.HomeLabel("移动热点",9,false);
-            var splitOne=new Panel {BackColor=Color.FromArgb(217,226,243)};
-            var splitTwo=new Panel {BackColor=splitOne.BackColor};
+            var splitOne=new ThemeDivider();
+            var splitTwo=new ThemeDivider();
             connectionCard.Controls.AddRange(new Control[]{splitOne,splitTwo});
-            var rule=new Panel {BackColor=Color.FromArgb(215,227,247)};
+            var rule=new ThemeDivider();
             mainAction.Click+=delegate {
                 if(stop.Enabled) { StopClicked(stop,EventArgs.Empty); return; }
                 if(!connect.Enabled) return;
@@ -143,7 +143,7 @@ internal static partial class Program
             }
             nextStep=PageControls.PageButton("网络诊断",NextStep);
             connectionCard.Controls.Add(nextStep);
-            presentationTimer.Tick+=delegate { RefreshHomeMessage(); };
+            presentationTimer.Tick+=delegate { RefreshHomeMessage(true); };
             status.TextChanged+=delegate { RefreshHomeMessage(); };
             RefreshHomeMessage();
             gatewayLatency.TextChanged+=delegate {
@@ -157,9 +157,9 @@ internal static partial class Program
                 int pad=px(compact ? 14 : 24), gap=px(compact ? 9 : 14), inner=w-2*pad;
                 int left=pad;
                 bool narrow=inner<px(410);
-                int action=Math.Max(px(110),ControlDrawing.MeasureLine(graphics,mainAction.Text,mainAction.Font).Width+px(40)), textWidth=w-left-pad-(narrow ? 0 : action+gap);
-                int titleHeight=Math.Max(px(35),ControlDrawing.MeasureWrapped(graphics,connectionTitle.Text,connectionTitle.Font,Math.Max(1,textWidth))+px(3));
-                int detailHeight=Math.Max(px(22),ControlDrawing.MeasureWrapped(graphics,connectionDetail.Text,connectionDetail.Font,Math.Max(1,textWidth))+px(4));
+                int action=Math.Max(px(110),MeasureHome(graphics,mainAction,0)+px(40)), textWidth=w-left-pad-(narrow ? 0 : action+gap);
+                int titleHeight=Math.Max(px(35),MeasureHome(graphics,connectionTitle,Math.Max(1,textWidth))+px(3));
+                int detailHeight=Math.Max(px(22),MeasureHome(graphics,connectionDetail,Math.Max(1,textWidth))+px(4));
                 int extra=narrow ? 0 : Math.Max(0,Math.Min(px(10),(home.ClientSize.Height-px(640))/6));
                 int start=pad+extra;
                 int top=start+titleHeight+detailHeight;
@@ -206,7 +206,7 @@ internal static partial class Program
                 received.SetBounds(pad,topBand,narrow ? inner : inner/2,narrow ? rates/2 : rates);
                 sent.SetBounds(narrow ? pad : pad+inner/2,topBand+(narrow ? rates/2 : 0),narrow ? inner : inner/2,narrow ? rates/2 : rates);
                 rates+=topBand-px(10);
-                int footer=Math.Max(px(32),ControlDrawing.MeasureWrapped(graphics,daily.Text,daily.Font,inner)+px(6));
+                int footer=Math.Max(px(32),MeasureHome(graphics,daily,inner)+px(6));
                 // Share the same bottom inset as the sidebar and the detail pages.
                 int insetBottom=px(8);
                 int reserved=header+px(14)+connectionCard.Height+rates+gap*2+footer+px(6)+insetBottom;
@@ -220,8 +220,21 @@ internal static partial class Program
 
             };
             Resize+=delegate { if(!restoringWindow) LayoutRail(); };
-            home.ClientSizeChanged+=delegate { if(!restoringWindow && !iconic) PlaceHome(); };
-            home.VisibleChanged+=delegate { if(!restoringWindow) PlaceHome(); };
+            daily.TextChanged+=delegate {
+                if (workspace!=Workspace.Home || !home.Visible || iconic || restoringWindow || placingHome ||
+                    resourcesDisposed || !home.IsHandleCreated || daily.Width<=0) return;
+                // Daily totals change frequently. Reflow only when wrapping changes.
+                using (var g=home.CreateGraphics())
+                {
+                    int height=Math.Max((int)Math.Ceiling(32*g.DpiX/96f),
+                        MeasureHome(g,daily,daily.Width)+(int)Math.Ceiling(6*g.DpiX/96f));
+                    if (height!=daily.Height) QueueHomeLayout();
+                }
+            };
+            home.ClientSizeChanged+=delegate { QueueHomeLayout(); };
+            home.VisibleChanged+=delegate { if(home.Visible) RefreshHomeMessage(); QueueHomeLayout(); };
+            foreach (Control item in new Control[]{connectionTitle,connectionDetail,mainAction,daily})
+                item.FontChanged+=delegate { QueueHomeLayout(); };
             LayoutRail(); Navigate(Workspace.Home); UpdateConnectionPill();
         }
 
@@ -300,9 +313,52 @@ internal static partial class Program
             }
         }
         private Action<Graphics,Func<int,int>,int,int> arrangeCards;
+        // One entry per measured control. No history of account or status text.
+        private sealed class HomeMeasurement
+        {
+            internal string Text;
+            internal Font Font;
+            internal float DpiX, DpiY;
+            internal int Width, Value;
+        }
+        private readonly Dictionary<Control,HomeMeasurement> homeMeasurements = new Dictionary<Control,HomeMeasurement>();
+        private int homeLayoutCount, homeMeasureCount;
+        private int MeasureHome(Graphics g, Control item, int width)
+        {
+            HomeMeasurement last;
+            if (homeMeasurements.TryGetValue(item, out last) && last.Width == width &&
+                last.DpiX == g.DpiX && last.DpiY == g.DpiY && last.Font == item.Font &&
+                last.Text == item.Text) return last.Value;
+            int value = item == mainAction ? ControlDrawing.MeasureLine(g,item.Text,item.Font).Width :
+                ControlDrawing.MeasureWrapped(g,item.Text,item.Font,width);
+            homeMeasurements[item] = new HomeMeasurement { Text=item.Text, Font=item.Font,
+                DpiX=g.DpiX, DpiY=g.DpiY, Width=width, Value=value };
+            homeMeasureCount++;
+            return value;
+        }
+
+        private bool homeLayoutQueued;
+        private void QueueHomeLayout()
+        {
+            if (homeLayoutQueued || placingHome || restoringWindow || iconic || resourcesDisposed ||
+                !IsHandleCreated || Disposing || IsDisposed || workspace!=Workspace.Home || !home.Visible) return;
+            homeLayoutQueued=true;
+            try
+            {
+                BeginInvoke((Action)delegate {
+                    if (!homeLayoutQueued) return;
+                    homeLayoutQueued=false;
+                    if (!restoringWindow && !IsDisposed && !Disposing) PlaceHome();
+                });
+            }
+            catch (InvalidOperationException) { homeLayoutQueued=false; }
+        }
+
         private void PlaceHome(bool beforeShow=false)
         {
             if(iconic || placingHome || arrangeCards==null || workspace!=Workspace.Home || resourcesDisposed || (!beforeShow && !home.Visible)) return;
+            homeLayoutQueued=false;
+            homeLayoutCount++;
             placingHome=true;
             try
             {
@@ -357,18 +413,27 @@ internal static partial class Program
             else ShowNetworkPanel();
         }
 
-        private void RefreshHomeMessage()
+        private long shownRetrySeconds = -1;
+        private bool shownLinkWait;
+        private void RefreshHomeMessage(bool timerTick=false)
         {
             if(resourcesDisposed || nextStep==null) return;
             long now=evidenceClock.ElapsedMilliseconds;
-            if(feedback!=null && now>=feedbackUntil) { feedback=null; RefreshAccount(); }
+            bool expired = feedback!=null && now>=feedbackUntil;
+            if(expired) { feedback=null; RefreshAccount(); }
             bool retry=retryTimer.Enabled && state.Auth==ConnectionStates.AuthState.RetryScheduled;
             if(feedback==null && !retry) presentationTimer.Stop();
             else if(!presentationTimer.Enabled) presentationTimer.Start();
-            string message=retry && recovery.WaitingForLink ?
+            bool linkWait=retry && recovery.WaitingForLink;
+            long seconds=retry ? Math.Max(0,(recovery.Deadline+(linkWait ? 60000 : 0)-now+999)/1000) : -1;
+            if(timerTick && !expired && (workspace!=Workspace.Home || !home.Visible || iconic ||
+                (shownRetrySeconds==seconds && shownLinkWait==linkWait))) return;
+            shownRetrySeconds=seconds;
+            shownLinkWait=linkWait;
+            string message=linkWait ?
                 "网络暂不可用，正在等待网线或 Wi-Fi 恢复（最多再等 " +
-                Math.Max(0,(recovery.Deadline+60000-now+999)/1000)+" 秒）。" :
-                retry ? "网络中断，"+Math.Max(0,(recovery.Deadline-now+999)/1000)+" 秒后重试（"+
+                seconds+" 秒）。" :
+                retry ? "网络中断，"+seconds+" 秒后重试（"+
                 recovery.Attempts+"/"+ConnectionRecovery.Limit+"）。" : status.Text;
             if(activeTask!=null) message+="\r\n任务账号 "+MaskAccount(activeTask.Username);
             if(lastRecovery!=null && counters.InSession) message+=" · "+lastRecovery;
@@ -389,17 +454,17 @@ internal static partial class Program
                 changed=true;
             }
             nextStep.Visible=action!=null;
-            if(changed) PlaceHome();
+            if(changed) QueueHomeLayout();
         }
 
         private void SyncMainAction()
         {
             var source=stop.Enabled ? stop : connect;
             bool resized=mainAction.Text!=source.Text;
-            mainAction.Text=source.Text;
+            if(resized) mainAction.Text=source.Text;
             mainAction.Enabled=source.Enabled;
             mainAction.Kind=source==stop && source.Kind==ButtonKind.Danger ? ButtonKind.Normal : source.Kind;
-            if(resized) PlaceHome();
+            if(resized) QueueHomeLayout();
         }
 
         private bool Navigate(Workspace page)
@@ -668,7 +733,7 @@ internal static partial class Program
             // Visible includes ancestor visibility. While hidden, the existing
             // detail children identify the page without rebuilding its controls.
             if(detail.Controls.Count!=0) SizeDetail(null,EventArgs.Empty);
-            else if(workspace==Workspace.Home) PlaceHome(true);
+            else if(workspace==Workspace.Home) { RefreshHomeMessage(); PlaceHome(true); }
             else RefreshAdaptiveLayout();
         }
 

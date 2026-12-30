@@ -6,6 +6,9 @@ internal static class DesktopTheme
 {
     internal static bool Dark { get; set; }
     internal static Color Ink { get { return Dark ? Color.FromArgb(227,234,248) : Color.FromArgb(23,30,54); } }
+    internal static Color Secondary { get { return Dark ? Color.FromArgb(184,199,222) : Color.FromArgb(79,93,119); } }
+    internal static Color Navigation { get { return Dark ? Color.FromArgb(28,38,59) : Color.FromArgb(218,224,255); } }
+    internal static Color Upload { get { return Dark ? Color.FromArgb(202,161,255) : Color.FromArgb(116,55,211); } }
     internal static Color AccentSurface { get { return Dark ? Color.FromArgb(39,54,82) : Color.FromArgb(237,244,255); } }
     internal static Color FormBgColor { get { return Dark ? Color.FromArgb(21,26,37) : Color.FromArgb(247,248,255); } }
     internal static Color CardBgColor { get { return Dark ? Color.FromArgb(32,39,54) : Color.White; } }
@@ -18,7 +21,15 @@ internal static class DesktopTheme
 
     internal static Color StatusInk(Color tone)
     {
-        if (!Dark) return tone;
+        if (!Dark)
+        {
+            if (tone == ToneBusy) return Color.FromArgb(24,87,199);
+            if (tone == ToneOk) return Color.FromArgb(12,112,55);
+            if (tone == ToneWarn) return Color.FromArgb(146,76,0);
+            if (tone == ToneFail) return Color.FromArgb(181,28,38);
+            if (tone == ToneInfo) return Secondary;
+            return tone;
+        }
         if (tone == ToneBusy) return Color.FromArgb(138,186,255);
         if (tone == ToneOk) return Color.FromArgb(90,214,149);
         if (tone == ToneWarn) return Color.FromArgb(255,196,101);
@@ -89,18 +100,29 @@ internal static class DesktopTheme
             }
         }
 
-        if(Dark && back.GetBrightness()>0.72f)
+        if (Dark && enabled && kind == ButtonKind.Inline)
         {
-            back=isHovered ? Color.FromArgb(64,79,102) : Color.FromArgb(46,58,78);
+            back = isPressed ? Color.FromArgb(51,72,106) : isHovered || focusCue ? AccentSurface : parentColor;
+            text = StatusInk(ToneBusy);
+        }
+        else if (Dark && (!enabled || kind == ButtonKind.Normal || kind == ButtonKind.Danger))
+        {
+            back=enabled && isPressed ? AccentSurface : enabled && isHovered ? Color.FromArgb(64,79,102) : Color.FromArgb(46,58,78);
             border=Color.FromArgb(99,117,143);
-            text=!enabled ? Color.Silver : kind==ButtonKind.Danger ? Color.LightSalmon : Ink;
+            text=!enabled ? Color.Silver : kind==ButtonKind.Danger ? StatusInk(ToneFail) : Ink;
         }
         return new ButtonColors(back, border, text, drawBorder);
     }
 
     internal static Color StatusBackground(Color currentTone)
     {
-        if(Dark) return AccentSurface;
+        if (Dark)
+        {
+            if (currentTone == ToneOk) return Color.FromArgb(24,57,47);
+            if (currentTone == ToneWarn) return Color.FromArgb(66,49,28);
+            if (currentTone == ToneFail) return Color.FromArgb(69,36,46);
+            return currentTone == ToneBusy ? AccentSurface : CardBgColor;
+        }
         if (currentTone == ToneOk) return Color.FromArgb(240, 253, 244);
         if (currentTone == ToneBusy) return Color.FromArgb(239, 246, 255);
         if (currentTone == ToneWarn) return Color.FromArgb(255, 251, 235);
@@ -110,6 +132,7 @@ internal static class DesktopTheme
 
     internal static Color StatusBorder(Color currentTone)
     {
+        if (Dark) return Color.FromArgb(120, StatusInk(currentTone));
         if (currentTone == ToneOk) return Color.FromArgb(187, 247, 208);
         if (currentTone == ToneBusy) return Color.FromArgb(191, 219, 254);
         if (currentTone == ToneWarn) return Color.FromArgb(253, 230, 138);

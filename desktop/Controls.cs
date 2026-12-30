@@ -21,7 +21,7 @@ internal sealed class ModernButton : Button
     public ButtonKind Kind
     {
         get { return kind; }
-        set { kind = value; Invalidate(); }
+        set { if (kind != value) { kind = value; Invalidate(); } }
     }
 
     public int CornerRadius
@@ -135,7 +135,7 @@ internal sealed class AdaptiveDeviceCombo : ComboBox
             TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float x=Width-9*scale, y=Height/2f, dy=(DroppedDown ? -2 : 2)*scale;
-        using (var pen = new Pen(Focused ? DesktopTheme.ToneBusy : Color.FromArgb(90,106,134),1.6f*scale))
+        using (var pen = new Pen(Focused ? DesktopTheme.StatusInk(DesktopTheme.ToneBusy) : DesktopTheme.Secondary,1.6f*scale))
         {
             pen.StartCap=pen.EndCap=LineCap.Round;
             pen.LineJoin=LineJoin.Round;
@@ -147,12 +147,12 @@ internal sealed class AdaptiveDeviceCombo : ComboBox
     {
         if (e.Index < 0 || e.Index >= Items.Count) return;
         bool selected=(e.State & DrawItemState.Selected)!=0;
-        using(var fill=new SolidBrush(selected ? Color.FromArgb(230,239,255) : DesktopTheme.CardBgColor))
+        using(var fill=new SolidBrush(selected ? DesktopTheme.AccentSurface : DesktopTheme.CardBgColor))
             e.Graphics.FillRectangle(fill,e.Bounds);
         Rectangle area=e.Bounds;
         area.Inflate(-(int)Math.Ceiling(8*e.Graphics.DpiX/96),0);
         TextRenderer.DrawText(e.Graphics,GetItemText(Items[e.Index]),Font,area,
-            selected ? DesktopTheme.ToneBusy : ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+            selected ? DesktopTheme.StatusInk(DesktopTheme.ToneBusy) : ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
         base.OnDrawItem(e);
     }
 }
@@ -214,9 +214,9 @@ internal sealed class InputContainer : Panel
 
             Color border;
             float penWidth = 1f;
-            if (isFocused) { border = Color.FromArgb(30, 96, 213); penWidth = 1.5f; }
+            if (isFocused) { border = DesktopTheme.StatusInk(DesktopTheme.ToneBusy); penWidth = 1.5f; }
             else if (isHovered) { border = Color.FromArgb(148, 163, 184); }
-            else { border = Color.FromArgb(216, 225, 242); }
+            else { border = DesktopTheme.Divider; }
 
             using (var pen = new Pen(border, penWidth)) e.Graphics.DrawPath(pen, path);
         }
@@ -242,12 +242,17 @@ internal sealed class StatusCard : Panel
     {
         currentTone = tone;
         Color bg = GetBgColor();
-        foreach (Control c in Controls)
-        {
-            c.BackColor = bg;
-            foreach (Control sub in c.Controls) sub.BackColor = bg;
-        }
+        ApplySurface(this, bg);
         Invalidate();
+    }
+
+    private static void ApplySurface(Control parent, Color background)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            if (child.BackColor != background) child.BackColor = background;
+            if (child.HasChildren) ApplySurface(child, background);
+        }
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -267,7 +272,7 @@ internal sealed class StatusCard : Panel
 
 internal sealed class StatusPill : Control
 {
-    private Color color = DesktopTheme.ToneInfo;
+    private Color tone = DesktopTheme.ToneInfo;
     private string text = "未连接";
 
     public StatusPill()
@@ -279,9 +284,10 @@ internal sealed class StatusPill : Control
 
     public void UpdateStatus(string pillText, Color pillColor)
     {
+        if (text == pillText && tone == pillColor && AccessibleName == pillText) return;
         text = pillText;
         AccessibleName=pillText;
-        color = pillColor;
+        tone = pillColor;
         Invalidate();
     }
 
@@ -290,6 +296,7 @@ internal sealed class StatusPill : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Color parentColor = Parent != null && Parent.BackColor != Color.Transparent ? Parent.BackColor : DesktopTheme.FormBgColor;
         e.Graphics.Clear(parentColor);
+        Color color = DesktopTheme.StatusInk(tone);
         Rectangle capsule=BadgeBounds(e.Graphics,text);
         if(capsule.Width<2 || capsule.Height<2) return;
         using(var path=ControlDrawing.CreateRoundedPath(capsule,capsule.Height/2))
@@ -359,7 +366,7 @@ internal sealed class HeaderPanel : Panel
 // 状态指示点: 底色圆点 + 进行中的呼吸脉冲外环
 internal sealed class StatusDot : Control
 {
-    private Color color = DesktopTheme.ToneInfo;
+    private Color tone = DesktopTheme.ToneInfo;
     private float pulse;
 
     public StatusDot()
@@ -368,14 +375,15 @@ internal sealed class StatusDot : Control
         Size = new Size(18, 18);
     }
 
-    public void Set(Color value) { color = value; Invalidate(); }
-    public void SetPulse(float value) { pulse = value; Invalidate(); }
+    public void Set(Color value) { if (tone != value) { tone = value; Invalidate(); } }
+    public void SetPulse(float value) { if (pulse != value) { pulse = value; Invalidate(); } }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Color parentColor = Parent != null && Parent.BackColor != Color.Transparent ? Parent.BackColor : DesktopTheme.FormBgColor;
         e.Graphics.Clear(parentColor);
+        Color color = DesktopTheme.StatusInk(tone);
         int cx = Width / 2;
         int cy = Height / 2;
         if (pulse > 0f)
@@ -411,7 +419,7 @@ internal sealed class PreferenceSwitch : CheckBox
                 Enabled ? ForeColor : SystemColors.GrayText,TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix);
         }
         using(var track=ControlDrawing.CreateRoundedPath(new Rectangle(x,y,w,h),h/2))
-        using(var fill=new SolidBrush(Checked ? Color.FromArgb(46,201,95) : Color.FromArgb(205,212,226)))
+        using(var fill=new SolidBrush(Checked ? Color.FromArgb(27,167,88) : DesktopTheme.Dark ? DesktopTheme.Divider : Color.FromArgb(205,212,226)))
             g.FillPath(fill,track);
         g.FillEllipse(Brushes.White,Checked ? x+w-h+2 : x+2,y+2,h-4,h-4);
 

@@ -41,7 +41,7 @@ internal static partial class Program
             connectionTitle.Text=state.Auth==ConnectionStates.AuthState.Authenticated ?
                 (state.Network==ConnectionStates.NetworkState.InternetAvailable ? "已认证 · 互联网可用" : "已认证 · 网络待确认") : state.PillText;
             RefreshHomeMessage();
-            if (previousTitle!=connectionTitle.Text) PlaceHome();
+            if (previousTitle!=connectionTitle.Text) QueueHomeLayout();
             connectionTitle.ForeColor=pillColor==DesktopTheme.ToneFail || pillColor==DesktopTheme.ToneWarn ? DesktopTheme.StatusInk(pillColor) : DesktopTheme.Ink;
         }
 

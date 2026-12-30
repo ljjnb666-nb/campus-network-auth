@@ -40,6 +40,12 @@ internal static class DesktopLayoutSmoke
         Check(new ResponsiveLayout.PageRow(cell, 0, px(11), dpi).TextWidth == cell, "text only");
     }
 
+    private static double Luminance(Color c)
+    {
+        Func<double,double> linear = v => v <= 0.04045 ? v/12.92 : Math.Pow((v+0.055)/1.055,2.4);
+        return 0.2126*linear(c.R/255.0)+0.7152*linear(c.G/255.0)+0.0722*linear(c.B/255.0);
+    }
+
     private static void Main()
     {
         foreach (float dpi in new float[] {96, 120, 144, 168, 192, 240, 288}) CheckScale(dpi);
@@ -57,6 +63,24 @@ internal static class DesktopLayoutSmoke
         }
         Check(DesktopTheme.StatusBackground(DesktopTheme.ToneFail) != DesktopTheme.StatusBackground(DesktopTheme.ToneOk),
             "failure and success tones");
+        foreach (bool dark in new[] { false,true })
+        {
+            DesktopTheme.Dark = dark;
+            foreach (Color tone in new[] { DesktopTheme.ToneInfo, DesktopTheme.ToneBusy, DesktopTheme.ToneOk,
+                DesktopTheme.ToneWarn, DesktopTheme.ToneFail })
+            {
+                double ink = Luminance(DesktopTheme.StatusInk(tone));
+                foreach (Color surface in new[] { DesktopTheme.Navigation, DesktopTheme.AccentSurface,
+                    DesktopTheme.StatusBackground(tone), DesktopTheme.CardBgColor })
+                {
+                    double bg = Luminance(surface);
+                    Check((Math.Max(ink,bg)+0.05)/(Math.Min(ink,bg)+0.05) >= 4.5, "status contrast "+tone+" "+surface);
+                }
+            }
+            Check(DesktopTheme.StatusBackground(DesktopTheme.ToneOk)!=DesktopTheme.StatusBackground(DesktopTheme.ToneFail),
+                "status surfaces");
+        }
+        Console.WriteLine("STATUS_CONTRAST_PASS cases=40 minimum=4.5");
         Console.WriteLine("PASS layout thresholds at seven scales, rail bounds, long actions and palette");
     }
 }
