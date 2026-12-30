@@ -576,6 +576,19 @@ internal static partial class Program
             return task.Status == TaskStatus.RanToCompletion;
         }
 
+        internal bool CheckThemeForTest()
+        {
+            if (!isSelfTest) return false;
+            bool initial = DesktopTheme.Dark;
+            foreach (bool dark in new[] { !initial, initial })
+            {
+                SetWindowTheme(dark);
+                if (BackColor != DesktopTheme.FormBgColor || speedCard.BackColor != DesktopTheme.CardBgColor ||
+                    (rail.BackColor.GetBrightness() > 0.5f) == dark) return false;
+            }
+            return true;
+        }
+
         internal bool CheckSlowEnvironmentForTest()
         {
             if (!isSelfTest || running != null || InvokeRequired) return false;

@@ -62,6 +62,9 @@ internal static class DesktopExperienceSmoke
             using (page.Window)
             {
                 if (page.Changed(saved, false, true)) return 6;
+                page.Theme.SelectedIndex = (int)ThemeMode.Dark;
+                if (!page.Changed(saved,false,true) || page.Selection().Theme != ThemeMode.Dark) return 21;
+                page.Reload(saved);
                 page.Login.Checked = true;
                 if (!page.Changed(saved, false, true)) return 7;
                 page.Login.Checked = false;
@@ -85,6 +88,8 @@ internal static class DesktopExperienceSmoke
                 Application.DoEvents();
                 if (!window.CheckInitialFrameForTest()) return 16;
                 Console.WriteLine("INITIAL_FRAME_PASS");
+                if (!window.CheckThemeForTest()) return 22;
+                Console.WriteLine("THEME_SWITCH_PASS");
                 if (!window.CheckPageScrollForTest()) return 17;
                 if (!window.CheckSlowEnvironmentForTest()) return 20;
                 Console.WriteLine("SLOW_ENVIRONMENT_PASS");

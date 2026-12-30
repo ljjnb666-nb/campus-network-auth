@@ -17,12 +17,14 @@ internal static class DialogUI
 
     internal static CheckBox RememberSwitch()
     {
-        return new PreferenceSwitch { Dock=DockStyle.Top, Height=40, BackColor=Color.White };
+        return new PreferenceSwitch { Dock=DockStyle.Top, Height=40, BackColor=DesktopTheme.CardBgColor };
     }
 
     internal static Control CardField(TextBox input)
     {
         input.BorderStyle=BorderStyle.None;
+        input.BackColor=DesktopTheme.CardBgColor;
+        input.ForeColor=DesktopTheme.Ink;
         input.Font=new Font("Microsoft YaHei UI",11F);
         input.AccessibleName="授权卡密";
         return new InputContainer(input) {
@@ -35,7 +37,7 @@ internal static class DialogUI
     {
         return new RichTextBox {
             DetectUrls=false, ReadOnly=true, Multiline=true, BorderStyle=BorderStyle.None,
-            BackColor=Color.White, ForeColor=Color.FromArgb(50,62,90), Dock=DockStyle.Fill,
+            BackColor=DesktopTheme.CardBgColor, ForeColor=DesktopTheme.Dark ? DesktopTheme.Ink : Color.FromArgb(50,62,90), Dock=DockStyle.Fill,
             ScrollBars=RichTextBoxScrollBars.Vertical, WordWrap=true, TabStop=false,
             Margin=Padding.Empty, Text=value ?? "" };
     }
@@ -52,8 +54,8 @@ internal static class DialogUI
         form.MinimizeBox=form.MaximizeBox=false;
         form.StartPosition=FormStartPosition.CenterParent;
         form.Font=new Font("Microsoft YaHei UI",10F);
-        form.BackColor=Color.FromArgb(247,248,255);
-        form.ForeColor=Color.FromArgb(23,30,54);
+        form.BackColor=DesktopTheme.FormBgColor;
+        form.ForeColor=DesktopTheme.Ink;
         form.ClientSize=new Size(width,height);
         form.Padding=new Padding(20,12,20,16);
         var title=new Label { Text=heading, Dock=DockStyle.Top, Height=46, TextAlign=ContentAlignment.MiddleLeft,
@@ -61,7 +63,7 @@ internal static class DialogUI
         var footer=new FlowLayoutPanel { Dock=DockStyle.Bottom, FlowDirection=FlowDirection.RightToLeft,
             AutoSize=true, AutoSizeMode=AutoSizeMode.GrowAndShrink, Padding=new Padding(0,14,0,0) };
         foreach(Button button in actions) footer.Controls.Add(button);
-        var card=new ModernCard { Dock=DockStyle.Fill, Padding=new Padding(18), BackColor=Color.White };
+        var card=new ModernCard { Dock=DockStyle.Fill, Padding=new Padding(18), BackColor=DesktopTheme.CardBgColor };
         content.Dock=DockStyle.Fill;
         card.Controls.Add(content);
         form.Controls.Add(card);

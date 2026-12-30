@@ -56,7 +56,7 @@ internal sealed class ActivationDialog : Form
 #endif
     internal ActivationDialog(bool identityOnly=false,bool offlineImported=false,string reason=null,bool firstUse=false)
     {
-        var panel=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=Color.White,ColumnCount=1,RowCount=5};
+        var panel=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=DesktopTheme.CardBgColor,ColumnCount=1,RowCount=5};
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         for(int i=0;i<4;i++)panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         panel.RowStyles.Add(new RowStyle(SizeType.Percent,100));

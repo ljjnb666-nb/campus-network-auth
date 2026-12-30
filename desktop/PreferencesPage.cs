@@ -10,7 +10,8 @@ internal sealed class PreferencesPage
     internal readonly Button Apply, Cancel;
     internal readonly CheckBox Login, Updates;
     private readonly CheckBox QuietStart, CloseToTray, TrayHint, NotifyConnected, NotifyOffline, NotifyFailed, NotifyRestored;
-    private readonly CheckBox rememberWindow, followTheme, binaryUnits, latency, chart, retry, auto;
+    internal readonly ComboBox Theme;
+    private readonly CheckBox rememberWindow, binaryUnits, latency, chart, retry, auto;
 
     internal PreferencesPage(DesktopPreferences preferences, bool startup,
         bool? updateSelection, bool updatesConfigured, string summary, string startupStatus, Action openAccount)
@@ -21,10 +22,13 @@ internal sealed class PreferencesPage
         auto = PageControls.Option(connection, "自动连接", "启动后使用已保存的账号。切换服务仍需确认。", preferences.AutoConnect);
         retry = PageControls.Option(connection, "断线重试", "网络探测失败后最多重试两次。", preferences.Reconnect);
         connection.Add("启动检查",startupStatus,PageControls.PageButton("账号设置",openAccount));
-        var display = new PageGroup(Body, "网络显示");
+        var display = new PageGroup(Body, "外观与网络显示");
+        Theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "界面主题" };
+        Theme.Items.AddRange(new object[] { "明亮", "暗夜", "跟随系统" });
+        Theme.SelectedIndex = (int)preferences.Theme;
+        display.Add("界面主题", "保存后立即生效。跟随系统时，配色随 Windows 应用模式切换。", Theme);
         chart = PageControls.Option(display, "实时网速", "在主页显示最近 60 秒的上传和下载曲线。", preferences.Chart);
         rememberWindow=PageControls.Option(display,"记住窗口位置","在可用显示器上恢复上次窗口大小和位置。",preferences.RememberWindow);
-        followTheme=PageControls.Option(display,"跟随系统深色模式","下次启动时根据 Windows 应用模式设置主窗口配色。",preferences.FollowTheme);
         binaryUnits = PageControls.Option(display,"二进制流量单位","开启使用 KiB、MiB，关闭使用 KB、MB。",preferences.BinaryUnits);
         latency = PageControls.Option(display, "公网延迟", "联网时每 5 秒探测 223.5.5.5，关闭后显示网关延迟。", preferences.PublicPing);
         if (updateSelection.HasValue)
@@ -65,7 +69,7 @@ internal sealed class PreferencesPage
             saved.NotifyConnected!=draft.NotifyConnected || saved.NotifyOffline!=draft.NotifyOffline ||
             saved.NotifyFailed!=draft.NotifyFailed || saved.NotifyRestored!=draft.NotifyRestored ||
             saved.TrayHint!=draft.TrayHint || saved.BinaryUnits!=draft.BinaryUnits ||
-            saved.RememberWindow!=draft.RememberWindow || saved.FollowTheme!=draft.FollowTheme;
+            saved.RememberWindow!=draft.RememberWindow || saved.Theme!=draft.Theme;
     }
 
     internal DesktopPreferences Selection()
@@ -74,7 +78,7 @@ internal sealed class PreferencesPage
             quietStart:QuietStart.Checked, closeToTray:CloseToTray.Checked, trayHint:TrayHint.Checked,
             notifyConnected:NotifyConnected.Checked, notifyOffline:NotifyOffline.Checked,
             notifyFailed:NotifyFailed.Checked, notifyRestored:NotifyRestored.Checked, binaryUnits:binaryUnits.Checked,
-            rememberWindow:rememberWindow.Checked, followTheme:followTheme.Checked);
+            rememberWindow:rememberWindow.Checked, theme:(ThemeMode)Theme.SelectedIndex);
     }
 
     internal void Reload(DesktopPreferences preferences)
@@ -87,7 +91,7 @@ internal sealed class PreferencesPage
         NotifyFailed.Checked = preferences.NotifyFailed;
         NotifyRestored.Checked = preferences.NotifyRestored;
         rememberWindow.Checked = preferences.RememberWindow;
-        followTheme.Checked = preferences.FollowTheme;
+        Theme.SelectedIndex = (int)preferences.Theme;
         binaryUnits.Checked = preferences.BinaryUnits;
         latency.Checked = preferences.PublicPing;
         chart.Checked = preferences.Chart;

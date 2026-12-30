@@ -98,7 +98,7 @@ internal sealed class PageGroup : Panel
                     int right=left+cell;
                     var button=row.Action;
                     int actionWidth=button==null ? 0 : button is CheckBox ? px(52) :
-                        Math.Min(width,Math.Max(px(88),ControlDrawing.MeasureLine(g,button.Text,button.Font).Width+px(28)));
+                        Math.Min(width,Math.Max(px(88),ControlDrawing.MeasureLine(g,button is ComboBox ? "跟随系统" : button.Text,button.Font).Width+px(button is ComboBox ? 44 : 28)));
                     var geometry = new ResponsiveLayout.PageRow(cell,actionWidth,gap,g.DpiY);
                     bool stack=geometry.Stacked;
                     actionWidth=geometry.ActionWidth;
@@ -135,7 +135,7 @@ internal sealed class PageGroup : Panel
         g.SmoothingMode=SmoothingMode.AntiAlias;
         using(var path=ControlDrawing.CreateRoundedPath(new Rectangle(0,0,Width-1,Height-1),18))
         using(var fill=new SolidBrush(BackColor))
-        using(var line=new Pen(hero ? Color.FromArgb(213,228,250) : Color.FromArgb(227,232,243)))
+        using(var line=new Pen(DesktopTheme.Dark ? DesktopTheme.Divider : hero ? Color.FromArgb(213,228,250) : Color.FromArgb(227,232,243)))
         {
             g.FillPath(fill,path); g.DrawPath(line,path);
             foreach(var row in rows)

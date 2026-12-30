@@ -674,6 +674,7 @@ internal static partial class Program
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x001A || m.Msg == 0x031A) QueueThemeRefresh(); // WM_SETTINGCHANGE, WM_THEMECHANGED
             const int WM_DPICHANGED=0x02E0, WM_SIZE=5, SIZE_RESTORED=0, SIZE_MINIMIZED=1, SIZE_MAXIMIZED=2;
             const int WM_WINDOWPOSCHANGED = 0x0047;
             NativeWindowRect nativeRestore;

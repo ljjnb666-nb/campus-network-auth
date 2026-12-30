@@ -2,19 +2,27 @@ using System;
 using System.Globalization;
 
 // An applied snapshot is independent of both registry handles and live controls.
+internal enum ThemeMode { Light, Dark, SystemDefault }
+
 internal sealed class DesktopPreferences
 {
     internal static readonly DesktopPreferences Defaults = new DesktopPreferences(false, true, true, false);
     internal readonly bool PublicPing, Chart, Reconnect, AutoConnect;
 
-    internal readonly bool BinaryUnits, RememberWindow, FollowTheme;
+    internal readonly bool BinaryUnits, RememberWindow;
+    internal readonly ThemeMode Theme;
+    internal bool FollowTheme { get { return Theme == ThemeMode.SystemDefault; } }
+    internal bool UseDark(bool systemDark, bool highContrast)
+    {
+        return !highContrast && (Theme == ThemeMode.Dark || (FollowTheme && systemDark));
+    }
     internal readonly bool QuietStart, CloseToTray, NotifyConnected, NotifyOffline, NotifyFailed, NotifyRestored, TrayHint;
 
     internal DesktopPreferences(bool publicPing, bool chart, bool reconnect, bool autoConnect,
         bool quietStart=false, bool closeToTray=true, bool notifyConnected=false, bool notifyOffline=true,
-        bool notifyFailed=true, bool notifyRestored=true, bool trayHint=true, bool binaryUnits=false, bool rememberWindow=true, bool followTheme=false)
+        bool notifyFailed=true, bool notifyRestored=true, bool trayHint=true, bool binaryUnits=false, bool rememberWindow=true, bool followTheme=false, ThemeMode theme=ThemeMode.Light)
     {
-        BinaryUnits=binaryUnits; RememberWindow=rememberWindow; FollowTheme=followTheme;
+        BinaryUnits=binaryUnits; RememberWindow=rememberWindow; Theme=followTheme ? ThemeMode.SystemDefault : theme;
         QuietStart=quietStart; CloseToTray=closeToTray; NotifyConnected=notifyConnected;
         NotifyOffline=notifyOffline; NotifyFailed=notifyFailed; NotifyRestored=notifyRestored; TrayHint=trayHint;
         PublicPing = publicPing;
@@ -31,7 +39,8 @@ internal sealed class DesktopPreferences
             !Object.Equals(get("CloseToTray"), 0), Object.Equals(get("NotifyConnected"), 1),
             !Object.Equals(get("NotifyOffline"), 0), !Object.Equals(get("NotifyFailed"), 0),
             !Object.Equals(get("NotifyRestored"), 0), !Object.Equals(get("TrayHint"), 0), Object.Equals(get("BinaryUnits"),1),
-            !Object.Equals(get("RememberWindow"),0), Object.Equals(get("FollowTheme"),1));
+            !Object.Equals(get("RememberWindow"),0), Object.Equals(get("FollowTheme"),1),
+            Object.Equals(get("DarkTheme"),1) ? ThemeMode.Dark : ThemeMode.Light);
     }
 
     // Login and update consent have their own ownership and validation rules.
@@ -47,6 +56,7 @@ internal sealed class DesktopPreferences
     {
         set("RememberWindow",RememberWindow ? 1 : 0);
         set("FollowTheme",FollowTheme ? 1 : 0);
+        set("DarkTheme",Theme == ThemeMode.Dark ? 1 : 0);
         set("BinaryUnits",BinaryUnits ? 1 : 0);
         set("QuietStart",QuietStart ? 1 : 0);
         set("CloseToTray",CloseToTray ? 1 : 0);

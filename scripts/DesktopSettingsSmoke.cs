@@ -63,6 +63,15 @@ internal static class DesktopSettingsSmoke
             .WriteExperience((key,value) => values[key]=value);
         var display=DesktopPreferences.Read(get);
         Check(display.BinaryUnits && !display.RememberWindow && display.FollowTheme,"appearance persistence");
+        foreach (ThemeMode mode in Enum.GetValues(typeof(ThemeMode)))
+        {
+            new DesktopPreferences(false,true,true,false,theme:mode).WriteExperience((key,value) => values[key]=value);
+            var restored=DesktopPreferences.Read(get);
+            Check(restored.Theme==mode && restored.UseDark(false,false)==(mode==ThemeMode.Dark) &&
+                restored.UseDark(true,false)==(mode!=ThemeMode.Light) && !restored.UseDark(true,true),"theme persistence and resolution");
+        }
+        values.Remove("DarkTheme");
+        Check(DesktopPreferences.Read(get).FollowTheme,"legacy system theme");
         const string exe = @"C:\test path\app.exe";
         Check(PreferenceStore.OwnsLogin("\"" + exe.ToUpperInvariant() + "\"", exe)
             && !PreferenceStore.OwnsLogin("\"" + exe + "\" --other", exe)

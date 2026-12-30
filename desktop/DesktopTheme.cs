@@ -9,6 +9,7 @@ internal static class DesktopTheme
     internal static Color AccentSurface { get { return Dark ? Color.FromArgb(39,54,82) : Color.FromArgb(237,244,255); } }
     internal static Color FormBgColor { get { return Dark ? Color.FromArgb(21,26,37) : Color.FromArgb(247,248,255); } }
     internal static Color CardBgColor { get { return Dark ? Color.FromArgb(32,39,54) : Color.White; } }
+    internal static Color Divider { get { return Dark ? Color.FromArgb(65,79,103) : Color.FromArgb(226,232,240); } }
     internal static readonly Color ToneInfo = Color.FromArgb(100, 116, 139);
     internal static readonly Color ToneBusy = Color.FromArgb(30, 96, 213);
     internal static readonly Color ToneOk = Color.FromArgb(22, 163, 74);

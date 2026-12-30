@@ -76,6 +76,7 @@ internal static partial class Program
         private void ApplyPreferences(DesktopPreferences saved)
         {
             preferences = saved;
+            RefreshTheme();
             if (!saved.Reconnect && (state.Auth == ConnectionStates.AuthState.RetryScheduled ||
                 (connectCheckPending && recovery.Checking))) BeginStop();
             ResetLinkMetrics();

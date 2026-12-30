@@ -77,7 +77,7 @@ internal sealed class ModernCard : Panel
         using (var path = ControlDrawing.CreateRoundedPath(rect, 18))
         {
             using (var brush = new SolidBrush(BackColor)) e.Graphics.FillPath(brush, path);
-            using (var pen = new Pen(Color.FromArgb(226, 232, 240), 1f)) e.Graphics.DrawPath(pen, path);
+            using (var pen = new Pen(DesktopTheme.Divider, 1f)) e.Graphics.DrawPath(pen, path);
         }
     }
 }

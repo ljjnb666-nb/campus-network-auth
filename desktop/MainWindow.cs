@@ -153,7 +153,7 @@ internal static partial class Program
             isSelfTest = selfTest;
             this.skipStartupAutoConnect = skipStartupAutoConnect;
             ReadPreferences();
-            if(!isSelfTest) DesktopTheme.Dark=preferences.FollowTheme && PreferenceStore.SystemDark() && !SystemInformation.HighContrast;
+            if(!isSelfTest) DesktopTheme.Dark=WantsDarkTheme();
 #if CHEZHI_LICENSED
             licenseManagement = new LicenseManagement(!selfTest);
             // Keep the recovery shell visible during saved-card verification.
@@ -698,6 +698,7 @@ internal static partial class Program
             BindWindowEvents();
             BuildWorkspace(dashboard);
             ApplyWindowTheme(this);
+            Shown += delegate { ApplyCaptionTheme(); };
             if (loadingCredentials) SetStatus("正在读取已保存的账号…", DesktopTheme.ToneInfo);
             revealTimer.Tick+=delegate { MaskPassword(); };
             Deactivate+=delegate { MaskPassword(); };
