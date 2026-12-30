@@ -47,10 +47,15 @@ internal static partial class Program
 
         private void OnCoreStatus(Process sender, string token)
         {
+            PostCoreStatus(sender, token, apply => apply());
+        }
+
+        private void PostCoreStatus(Process sender, string token, Action<Action> dispatch)
+        {
             if (IsDisposed || !IsHandleCreated) return;
             int observedEpoch = networkEvidence.Epoch;
             long receivedAt = evidenceClock.ElapsedMilliseconds;
-            try { BeginInvoke((Action)delegate {
+            Action apply = delegate {
                 if (!Object.ReferenceEquals(running, sender) || Object.ReferenceEquals(completedProcess, sender)) return;
                 // ParseCoreEvent already validated the PID, schema, event and code; token is allowlisted.
                 ArchiveCoreEvent(token);
@@ -171,7 +176,8 @@ internal static partial class Program
                 }
                 else if (token == "stop_accepted") SetAuthState(ConnectionStates.AuthState.LoggingOut, "正在退出认证，服务器登出结果待确认。", DesktopTheme.ToneWarn, true);
                 else if (token == "stop_channel_failed") SetStatus("停止指令发送失败，可稍后点“强制结束”。", DesktopTheme.ToneFail);
-            }); } catch (InvalidOperationException) { }
+            };
+            try { BeginInvoke((Action)(() => dispatch(apply))); } catch (InvalidOperationException) { }
         }
 
         private void OnCoreExit(Process started)
@@ -228,7 +234,16 @@ internal static partial class Program
             state.TrySetCore(ConnectionStates.CoreState.Stopping);
             SetAuthState(ConnectionStates.AuthState.LoggingOut, "正在停止认证……", DesktopTheme.ToneWarn, true);
             timer.Start();
-            bool sent = RequestStop(running);
+            SendStopAsync(running);
+        }
+
+        private async void SendStopAsync(Process target)
+        {
+            bool sent;
+            try { sent = await Task.Run(() => RequestStop(target)); }
+            catch { sent = false; }
+            if (resourcesDisposed || IsDisposed || Disposing || !stopping ||
+                !Object.ReferenceEquals(target, running) || !timer.Enabled) return;
             SetStatus(sent ? "正在停止认证，等待程序清理退出……" : "停止指令未收到确认，继续等待退出……", DesktopTheme.ToneWarn, true);
         }
 

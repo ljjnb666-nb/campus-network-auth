@@ -165,12 +165,14 @@ internal static partial class Program
         }
 
         // A19：脱敏诊断导出（不含账号/密码/票据；仅状态快照、事件归档与环境摘要）
-        private void ExportDiagnostics()
+        private bool exportingDiagnostics;
+        private async void ExportDiagnostics()
         {
+            if (exportingDiagnostics || resourcesDisposed) return;
+            exportingDiagnostics = true;
             try
             {
                 string dir = Path.Combine(Path.GetTempPath(), "CheZhiDiag");
-                Directory.CreateDirectory(dir);
                 string file = Path.Combine(dir, "chezhi-diagnostics-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt");
                 var sb = new StringBuilder();
                 sb.AppendLine("澈知科技诊断信息（脱敏，不含凭据）");
@@ -190,22 +192,30 @@ internal static partial class Program
                 sb.AppendLine();
                 try
                 {
-                    var j = ServiceJournal.Load(ServiceJournal.DefaultPath());
+                    var j = await ReadJournalAsync();
                     sb.AppendLine("== 服务事务记录 ==");
                     sb.AppendLine("action=" + (j.Action ?? "无") + " state=" + (j.StateBefore ?? "?") + " result=" + (j.Result ?? "无"));
                 }
                 catch { sb.AppendLine("== 服务事务记录：读取失败 =="); }
                 sb.AppendLine();
+                if (resourcesDisposed || IsDisposed || Disposing) return;
                 if(lastDiagnostic!=null) { sb.AppendLine("== 最近一次本机检测 =="); sb.AppendLine(lastDiagnostic); }
                 sb.AppendLine("== 环境 ==");
                 sb.AppendLine("OS: " + Environment.OSVersion.VersionString);
                 using (var g = CreateGraphics()) { sb.AppendLine("DPI: " + g.DpiX); }
                 if (DialogUI.Document(this,"诊断预览 · 仅保存到本机",sb.ToString(),true)!=DialogResult.OK) return;
-                File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
+                string report = sb.ToString();
+                await Task.Run(() => {
+                    Directory.CreateDirectory(dir);
+                    using (var output = new StreamWriter(new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None), Encoding.UTF8))
+                        output.Write(report);
+                });
+                if (resourcesDisposed || IsDisposed || Disposing) return;
                 Feedback("诊断信息已导出。");
                 DialogUI.Show(this, "诊断信息已导出（不含账号密码）：\r\n" + file, "导出诊断", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            catch (Exception ex) { SetStatus("诊断导出失败：" + ex.GetType().Name, DesktopTheme.ToneFail); }
+            catch (Exception ex) { if (!resourcesDisposed) SetStatus("诊断导出失败：" + ex.GetType().Name, DesktopTheme.ToneFail); }
+            finally { exportingDiagnostics = false; }
         }
 
         // 连接成功后的按需保存：未勾选"记住账号密码"时不写任何持久化凭据；

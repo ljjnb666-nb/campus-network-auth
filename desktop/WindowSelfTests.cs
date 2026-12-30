@@ -576,6 +576,82 @@ internal static partial class Program
             return task.Status == TaskStatus.RanToCompletion;
         }
 
+        internal bool CheckSlowEnvironmentForTest()
+        {
+            if (!isSelfTest || running != null || InvokeRequired) return false;
+            var prior = observeHandoff;
+            using (var release = new System.Threading.ManualResetEventSlim())
+            {
+                int calls = 0;
+                try
+                {
+                    observeHandoff = delegate {
+                        System.Threading.Interlocked.Increment(ref calls);
+                        release.Wait(5000);
+                        return new HandoffObservation(ConnectionStates.ServiceState.Stopped, 0);
+                    };
+                    var slow = ReadHandoffAsync(taskGeneration, false, 100);
+                    if (!PumpTaskForTest(slow, 3000) || slow.Result != null || !handoffMonitor.Busy) return false;
+                    var again = ReadHandoffAsync(taskGeneration, false, 100);
+                    if (!PumpTaskForTest(again, 1000) || again.Result != null) return false;
+                    release.Set();
+                    return System.Threading.SpinWait.SpinUntil(() => !handoffMonitor.Busy, 2000) &&
+                        calls == 1 && state.Handoff == ConnectionStates.HandoffState.Blocked;
+                }
+                finally
+                {
+                    release.Set();
+                    observeHandoff = prior;
+                    state.SetHandoff(ConnectionStates.HandoffState.None);
+                }
+            }
+        }
+
+        internal bool CheckLaunchResponsivenessForTest()
+        {
+            if (!isSelfTest || running != null || InvokeRequired) return false;
+            int ui = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            var began = new TaskCompletionSource<bool>();
+            int generation = ++taskGeneration;
+            userStopped = false;
+            connectCheckPending = true;
+            activeTask = new AuthTask("fixture-user", "fixture-pass", 1, false);
+            RefreshOperationPermissions();
+            using (var release = new System.Threading.ManualResetEventSlim())
+            {
+                bool admittedAgain = true;
+                var launch = LaunchWorkerAsync(admit => {
+                    if (System.Threading.Thread.CurrentThread.ManagedThreadId == ui || !admit())
+                        throw new InvalidOperationException();
+                    began.SetResult(true);
+                    if (!release.Wait(5000)) throw new System.TimeoutException();
+                    admittedAgain = admit();
+                    throw new OperationCanceledException();
+                }, () => !HandoffCancelled(generation, true));
+                bool responsive = false;
+                try
+                {
+                    if (PumpTaskForTest(began.Task, 3000))
+                    {
+                        Navigate(Workspace.Account);
+                        Application.DoEvents();
+                        responsive = workspace == Workspace.Account && stop.Enabled && !launch.IsCompleted;
+                        Navigate(Workspace.Home);
+                        StopClicked(stop, EventArgs.Empty);
+                    }
+                }
+                finally
+                {
+                    release.Set();
+                    PumpTaskForTest(launch, 7000);
+                    connectCheckPending = false;
+                    activeTask = null;
+                    RefreshOperationPermissions();
+                }
+                return responsive && userStopped && generation != taskGeneration && launch.IsCanceled && !admittedAgain;
+            }
+        }
+
         internal bool CheckInstallStopForTest()
         {
             if (!isSelfTest || running != null) return false;
@@ -1366,7 +1442,7 @@ internal static partial class Program
             account.Text = "retry-user"; password.Text = "retry-pass";
             userStopped = false; recovery.BeginConnection();
             activeTask = new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, false);
-            StartAuthProcess("--ephemeral-crash");
+            if (!PumpTaskForTest(StartAuthProcess("--ephemeral-crash"), 15000)) return false;
             if (running == null) return false;
             for (int i = 0; i < 80 && !running.HasExited; i++) { System.Threading.Thread.Sleep(100); Application.DoEvents(); }
             if (!running.HasExited) { userStopped = true; retryTimer.Stop(); return false; }

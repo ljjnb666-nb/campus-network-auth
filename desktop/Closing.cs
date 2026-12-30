@@ -193,6 +193,14 @@ internal static partial class Program
             {
                 e.Cancel=true; exitRequested=false; RefreshOperationPermissions(); return;
             }
+            if (userClose && exitRequested && state.Core == ConnectionStates.CoreState.Starting)
+            {
+                e.Cancel = true;
+                CancelConnectionWork();
+                SetStatus("正在取消启动，清理完成后自动退出。", DesktopTheme.ToneWarn);
+                RefreshOperationPermissions();
+                return;
+            }
             var target = running;
             bool inspectCore = !systemExit && (!userClose || exitRequested) && !serviceBusy;
             var action = WindowLifetime.Decide(systemExit, userClose, exitRequested, serviceBusy,
@@ -277,6 +285,7 @@ internal static partial class Program
                     if (updateHandoff != null) { updateHandoff.Dispose(); updateHandoff = null; }
 #endif
                     idleMonitor.Dispose();
+                    handoffMonitor.Dispose();
                     SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                     SystemEvents.SessionSwitch -= OnSessionSwitch;
                     networkChanges.Dispose();

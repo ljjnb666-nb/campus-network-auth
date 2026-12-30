@@ -42,7 +42,7 @@ internal static class DesktopWorkflowSmoke
         public void ServiceObserved(Service service) { Check(service == Service.Stopped, "service observation"); }
         public void Blocked(Decision decision) { Record("blocked"); }
         public Task<bool> PrepareAsync() { Record("prepare"); return Task.FromResult(true); }
-        public void Launch() { Record("launch"); }
+        public Task<bool> LaunchAsync() { Record("launch"); return Task.FromResult(true); }
     }
 
     private static void Attempt(Steps steps, bool retry, string expected)

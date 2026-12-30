@@ -44,7 +44,9 @@ internal sealed class ServiceProcessMonitor : IDisposable
             var state = MapServiceState(actual);
             if (state == ConnectionStates.ServiceState.Unknown || state == ConnectionStates.ServiceState.Transitioning)
                 return new Outcome(code, null);
-            complete(code, actual);
+            var commit = complete;
+            await Task.Run(() => commit(code, actual));
+            if (disposed) return null;
             Release();
             return new Outcome(code, actual);
         }

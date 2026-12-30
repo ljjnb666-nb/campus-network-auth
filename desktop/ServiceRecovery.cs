@@ -35,13 +35,31 @@ internal static partial class Program
             return IsDisposed || Disposing || exitRequested || powerSuspended || generation != taskGeneration ||
                 (connectionTask && (userStopped || activeTask == null));
         }
+        // A stalled OS query must not hold the connection workflow indefinitely.
+        // Keep its slot until it actually exits, and never reuse a late result.
+        private readonly IdleEnvironmentMonitor handoffMonitor = new IdleEnvironmentMonitor();
+
+        private async Task<HandoffObservation> ReadHandoffAsync(int generation, bool connectionTask, int timeoutMs = 8000)
+        {
+            if (HandoffCancelled(generation, connectionTask)) return null;
+            var result = await handoffMonitor.ReadAsync(observeHandoff, timeoutMs);
+            if (HandoffCancelled(generation, connectionTask)) return null;
+            if (result != null && result.Observation != null) return result.Observation;
+            state.SetService(ConnectionStates.ServiceState.Unknown);
+            string message = result == null ? "上次环境检查仍未结束，请稍后重试。" :
+                result.TimedOut ? "检查天翼服务与进程超时，请稍后重试。" : "无法读取天翼环境，请稍后重试。";
+            SetHandoff(ConnectionStates.HandoffState.Blocked, message, DesktopTheme.ToneWarn);
+            return null;
+        }
+
         private async Task<HandoffObservation> WaitForHandoffAsync(ConnectionStates.HandoffIntent intent, int generation, bool connectionTask)
         {
             var clock = Stopwatch.StartNew();
             while (!HandoffCancelled(generation, connectionTask))
             {
-                var observation = await Task.Run(observeHandoff);
-                if (HandoffCancelled(generation, connectionTask)) return null;
+                int budget = Math.Max(1, 25000 - (int)clock.ElapsedMilliseconds);
+                var observation = await ReadHandoffAsync(generation, connectionTask, Math.Min(budget, 8000));
+                if (observation == null || HandoffCancelled(generation, connectionTask)) return null;
                 state.SetService(observation.Service);
                 var decision = observation.Decide(intent);
                 if (decision != ConnectionStates.HandoffDecision.WaitForClient &&
@@ -64,7 +82,8 @@ internal static partial class Program
             try
             {
                 int generation = taskGeneration;
-                var journal = ServiceJournal.Load(ServiceJournal.DefaultPath());
+                var journal = await ReadJournalAsync();
+                if (HandoffCancelled(generation, false) || serviceBusy || connectCheckPending || activeTask != null || journal == null) return;
                 if (journal.Invalid)
                 {
                     SetStatus("服务事务记录损坏，请手动核对天翼服务状态。", DesktopTheme.ToneWarn);
@@ -78,7 +97,7 @@ internal static partial class Program
                 if (!journal.NeedsRecovery && !journal.Uncertain) return;
                 string actual = await Task.Run((Func<string>)CurrentServiceState);
                 if (HandoffCancelled(generation, false) || serviceBusy || connectCheckPending || activeTask != null) return;
-                if (actual == "Running") { journal.ReconcileRunning(); return; }
+                if (actual == "Running") { await Task.Run(() => journal.ReconcileRunning()); return; }
                 if (actual != "Stopped" || (!journal.NeedsRecovery && journal.StateBefore != "Running"))
                 {
                     SetStatus("上次服务切换结果不确定，请手动核对当前服务状态。", DesktopTheme.ToneWarn);
@@ -122,15 +141,17 @@ internal static partial class Program
                 SetHandoff(ConnectionStates.HandoffState.Blocked, "后台服务已检查，但无法自动启动天翼客户端（" + IdentityReasonText(reason) + "）。请从开始菜单手动启动。", DesktopTheme.ToneWarn);
                 return false;
             }
-            var observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
-            if (HandoffCancelled(generation, false)) return false;
+            var observation = await ReadHandoffAsync(generation, false);
+            if (observation == null || HandoffCancelled(generation, false)) return false;
             state.SetService(observation.Service);
             var decision = observation.Decide(ConnectionStates.HandoffIntent.Restore);
             if (decision == ConnectionStates.HandoffDecision.ExistingClient)
             { SetHandoff(ConnectionStates.HandoffState.OfficialRunning, HandoffMessage(decision), DesktopTheme.ToneInfo); return true; }
             if (decision != ConnectionStates.HandoffDecision.LaunchClient)
             { SetHandoff(ConnectionStates.HandoffState.Blocked, HandoffMessage(decision), DesktopTheme.ToneWarn); return false; }
-            using (Process child = Process.Start(new ProcessStartInfo { FileName = client, WorkingDirectory = Path.GetDirectoryName(client), UseShellExecute = true }))
+            var info = new ProcessStartInfo { FileName = client, WorkingDirectory = Path.GetDirectoryName(client), UseShellExecute = true };
+            using (Process child = await Task.Run(() => (bool)Invoke((Func<bool>)(() => !HandoffCancelled(generation, false)))
+                ? Process.Start(info) : null))
             {
                 if (child == null)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, "未能启动官方客户端，请从开始菜单打开。", DesktopTheme.ToneWarn); return false; }
@@ -140,8 +161,8 @@ internal static partial class Program
             while (launchClock.Elapsed.TotalSeconds < 8 && !HandoffCancelled(generation, false))
             {
                 await Task.Delay(500);
-                var current = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
-                if (HandoffCancelled(generation, false)) return false;
+                var current = await ReadHandoffAsync(generation, false);
+                if (current == null || HandoffCancelled(generation, false)) return false;
                 state.SetService(current.Service);
                 if (current.VisibleClient)
                 {
@@ -163,14 +184,14 @@ internal static partial class Program
             if (forPrepare && (authorizationLocked || licenseManagementPending || licenseGate.Busy)) return false;
 #endif
             if (!fromConnect) { taskGeneration++; state.TrySetAuth(ConnectionStates.AuthState.Idle, "handoff request"); }
-            if (!JournalAllowsNewAction()) return false;
             int generation = taskGeneration;
             serviceBusy = true; RefreshOperationPermissions();
             ServiceJournal journal = null;
-            bool started = false;
             int? code = null;
             try
             {
+                var initial = await ReadJournalAsync();
+                if (HandoffCancelled(generation, fromConnect) || !JournalAllowsNewAction(initial)) return false;
 #if CHEZHI_LICENSED
                 if (forPrepare && (!await licenseGate.VerifyAsync(this, !fromConnect) || HandoffCancelled(generation, fromConnect)))
                 {
@@ -203,13 +224,14 @@ internal static partial class Program
                 if (DialogUI.Show(this, instructions, forPrepare ? "准备连接" : "恢复天翼",
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
                 { SetHandoff(ConnectionStates.HandoffState.None, "已取消服务切换。", DesktopTheme.ToneInfo); return false; }
-                observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
-                if (HandoffCancelled(generation, fromConnect)) return false;
+                observation = await ReadHandoffAsync(generation, fromConnect);
+                if (observation == null || HandoffCancelled(generation, fromConnect)) return false;
                 state.SetService(observation.Service);
                 if (observation.Decide(intent) != decision)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, "确认期间天翼状态发生变化，未执行切换，请重试。", DesktopTheme.ToneWarn); return false; }
                 string before = observation.Service == ConnectionStates.ServiceState.Running ? "Running" : "Stopped";
-                journal = ServiceJournal.Load(ServiceJournal.DefaultPath());
+                journal = await ReadJournalAsync();
+                if (HandoffCancelled(generation, fromConnect) || journal == null) return false;
                 if (journal.Invalid)
                 { SetHandoff(ConnectionStates.HandoffState.Blocked, "服务事务记录损坏，需先人工核对，未执行切换。", DesktopTheme.ToneWarn); return false; }
                 BootEvidence boot = await Task.Run((Func<BootEvidence>)ReadBootEvidence);
@@ -233,12 +255,21 @@ internal static partial class Program
                             "切换天翼服务需要当前卡密的有效离线授权。请联网核验并保存当前卡密后重试。", DesktopTheme.ToneWarn);
                         return false;
                     }
-                    observation = await Task.Run((Func<HandoffObservation>)ObserveHandoff);
-                    if (HandoffCancelled(generation, fromConnect) || observation.Decide(intent) != decision || !licenseGate.Allowed)
+                    observation = await ReadHandoffAsync(generation, fromConnect);
+                    if (observation == null || HandoffCancelled(generation, fromConnect) || observation.Decide(intent) != decision || !licenseGate.Allowed)
                         return false;
                 }
 #endif
-                journal.Begin(forPrepare ? "prepare" : "restore", before, boot.Ticks, boot.Sequence);
+                await Task.Run(() => journal.Begin(forPrepare ? "prepare" : "restore", before, boot.Ticks, boot.Sequence));
+                if (HandoffCancelled(generation, fromConnect)
+#if CHEZHI_LICENSED
+                    || (forPrepare && !licenseGate.Allowed)
+#endif
+                    )
+                {
+                    await Task.Run(() => journal.Complete(null, "unknown", true));
+                    return false;
+                }
                 state.SetService(ConnectionStates.ServiceState.Transitioning);
                 SetHandoff(forPrepare ? ConnectionStates.HandoffState.Preparing : ConnectionStates.HandoffState.Restoring, "请在弹出的管理员确认窗口中操作……", DesktopTheme.ToneBusy, true);
                 string arguments = forPrepare ? "--admin-prepare" : "--admin-restore";
@@ -250,9 +281,31 @@ internal static partial class Program
                 }
 #endif
                 var info = new ProcessStartInfo { FileName = Application.ExecutablePath, Arguments = arguments, UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
-                Process child = Process.Start(info);
-                if (child == null) throw new InvalidOperationException();
-                started = true;
+                Process child = await Task.Run(() => {
+                    Func<bool> current = () => !HandoffCancelled(generation, fromConnect)
+#if CHEZHI_LICENSED
+                        && (!forPrepare || licenseGate.Allowed)
+#endif
+                        ;
+                    if (!(bool)Invoke(current))
+                    {
+                        journal.Complete(null, "unknown", true);
+                        return null;
+                    }
+                    try { return Process.Start(info); }
+                    catch (Win32Exception error)
+                    {
+                        if (error.NativeErrorCode == 1223)
+                            try { journal.Complete(null, "unknown", true); } catch { }
+                        throw;
+                    }
+                });
+                if (child == null)
+                {
+                    state.SetService(ConnectionStates.ServiceState.Unknown);
+                    SetHandoff(ConnectionStates.HandoffState.Blocked, "未启动管理员操作，请重新检查环境和授权。", DesktopTheme.ToneWarn);
+                    return false;
+                }
                 try { serviceProcess.Track(child, (exitCode, observedState) => journal.Complete(exitCode, observedState, false)); }
                 catch { child.Dispose(); throw; }
                 var outcome = await serviceProcess.ObserveAsync(readServiceState, true);
@@ -286,8 +339,6 @@ internal static partial class Program
             }
             catch (Win32Exception e)
             {
-                if (!started && journal != null && journal.HasPending && e.NativeErrorCode == 1223)
-                    try { journal.Complete(null, "unknown", true); } catch { }
                 state.SetService(ConnectionStates.ServiceState.Unknown);
                 if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked, e.NativeErrorCode == 1223 ? "已取消管理员授权。" : "无法启动管理员操作或官方客户端，请重试。", DesktopTheme.ToneWarn);
                 return false;

@@ -281,6 +281,7 @@ internal sealed partial class DesktopLicenseGate : IDisposable, ISavedCardRecove
     }
     private sealed class Loaded : IDisposable
     {
+        internal NativeLicenseClient Client;
         internal WindowsDeviceKey Key;
         internal byte[] Card;
         public void Dispose()
@@ -295,6 +296,7 @@ internal sealed partial class DesktopLicenseGate : IDisposable, ISavedCardRecove
                 if(IsFirstUse())return result;
                 result.Key=Enrollment().OpenExisting();
                 result.Card=CardStore().Load(result.Key.Fingerprint,CandidateTrust.Scope);
+                if(result.Card!=null)result.Client=CreateClient();
                 return result;
             }
             catch{result.Dispose();throw;}
@@ -303,7 +305,7 @@ internal sealed partial class DesktopLicenseGate : IDisposable, ISavedCardRecove
         {
             if(closed||epoch!=generation||saved.Card==null)return false;
             byte[] fingerprint=saved.Key.Fingerprint;
-            coordinator=new LicenseCoordinator(CreateClient(),saved.Key,saved.Card,SignedDecisionEnabled);
+            coordinator=new LicenseCoordinator(saved.Client,saved.Key,saved.Card,SignedDecisionEnabled);
             saved.Key=null;activated=true;
             SetRevalidationContext(saved.Card,fingerprint);
             return true;
@@ -391,9 +393,10 @@ internal sealed partial class DesktopLicenseGate : IDisposable, ISavedCardRecove
                     if(replace)Reset();
                     try
                     {
-                        var sdk=CreateClient();
-                        localMessage=null;
                         bool remember=dialog.Remember;
+                        var sdk=await Task.Run((Func<NativeLicenseClient>)CreateClient);
+                        if(closed||epoch!=generation)return false;
+                        localMessage=null;
                         WindowsDeviceKey key;
                         try{key=await Task.Run(delegate{return OpenForActivation(firstUse);});}
                         catch(Exception error)

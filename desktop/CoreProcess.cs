@@ -220,10 +220,7 @@ internal static partial class Program
         // CreateProcess returns; do not release it between hashing and launch.
         using (OpenVerifiedCore())
         {
-#if CHEZHI_LICENSED
-            if (mode == "--ephemeral-auth" && (licenseAdmission == null || !licenseAdmission()))
-                throw new InvalidOperationException(LicenseRequiredMessage);
-#endif
+            if (licenseAdmission != null && !licenseAdmission()) throw new OperationCanceledException();
             if (!p.Start()) throw new InvalidOperationException("Core failed to start.");
             started = true;
         }
@@ -247,6 +244,7 @@ internal static partial class Program
         });
         CoreReaders.Add(p, Task.WhenAll(stderrTask, stdoutTask));
 
+            if (licenseAdmission != null && !licenseAdmission()) throw new OperationCanceledException();
             byte[] bytes = Utf8.GetBytes(json + "\n");
             try { p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length); p.StandardInput.BaseStream.Flush(); }
             finally { Array.Clear(bytes, 0, bytes.Length); }

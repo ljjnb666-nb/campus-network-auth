@@ -19,10 +19,10 @@ internal interface IConnectionSteps
     void ServiceObserved(ConnectionStates.ServiceState service);
     void Blocked(Decision decision);
     Task<bool> PrepareAsync();
-    void Launch();
+    Task<bool> LaunchAsync();
 }
 
-// One attempt owns the preflight until launch returns. Never await between final admission and launch.
+// Keep ownership until the launch worker has adopted or reaped its child.
 internal static class ConnectionPreflight
 {
     internal static async Task<bool> RunAsync(IConnectionSteps steps, int generation, bool retry)
@@ -63,7 +63,6 @@ internal static class ConnectionPreflight
             return false;
         }
 #endif
-        steps.Launch();
-        return true;
+        return await steps.LaunchAsync();
     }
 }
