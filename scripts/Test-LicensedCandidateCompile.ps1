@@ -76,6 +76,8 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Desktop experience probe compilation failed' }
     & $uxProbe (Join-Path $temp 'isolated-empty-account') --service-recovery-fixture
     if ($LASTEXITCODE) { throw "Service recovery fixture failed ($LASTEXITCODE)" }
+    & $uxProbe (Join-Path $temp 'isolated-empty-account') --ui-stress-fixture
+    if ($LASTEXITCODE) { throw "UI resource stress fixture failed ($LASTEXITCODE)" }
     & $uxProbe (Join-Path $temp 'isolated-empty-account')
     if ($LASTEXITCODE) { throw "Desktop experience probe failed ($LASTEXITCODE)" }
 

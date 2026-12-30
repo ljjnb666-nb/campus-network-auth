@@ -43,12 +43,13 @@ internal sealed class ServiceProcessMonitor : IDisposable
 
     private Process child;
     private Action<int, string> complete;
-    private bool observing, disposed, exited;
+    private bool writing, observing, disposed, exited;
     internal bool CanLeavePending { get { return child != null && exited && !observing && journalWrite == null && journalOnly == null; } }
     internal string PendingMessage
     {
         get
         {
+            if (writing) return "正在保存服务事务，请稍候。";
             if (journalOnly != null) return "事务写入超过 5 秒，已停止后续操作。请稍后点“核对操作”。";
             if (journalWrite != null) return "服务操作已退出，事务写入超过 5 秒，正在核对原写入，请勿重复操作。";
             if (!exited) return "服务操作仍未结束，请稍后点“核对操作”。不会自动连接。";
@@ -83,7 +84,19 @@ internal sealed class ServiceProcessMonitor : IDisposable
         try { return read(); }
         catch { return null; }
     }
-    internal bool Pending { get { return child != null || journalOnly != null; } }
+    internal bool Pending { get { return writing || child != null || journalOnly != null; } }
+
+    // Release the deadline timer immediately on fast reads and writes.
+    private async Task<bool> WithinDeadlineAsync(Task task)
+    {
+        using (var deadline = new System.Threading.CancellationTokenSource())
+        {
+            var timeout = Task.Delay(ioTimeoutMs, deadline.Token);
+            var first = await Task.WhenAny(task, timeout);
+            deadline.Cancel();
+            return first == task;
+        }
+    }
 
     // Writes before elevation are never abandoned or replayed. A late Begin
     // must be closed as cancelled without launching an administrator process.
@@ -91,15 +104,20 @@ internal sealed class ServiceProcessMonitor : IDisposable
     internal async Task<bool> WriteAsync(Action write, Action cancelLate = null)
     {
         if (disposed || Pending || observing) throw new InvalidOperationException();
-        var task = Task.Run(write);
-        if (await Task.WhenAny(task, Task.Delay(ioTimeoutMs)) == task)
+        writing = true;
+        try
         {
-            await task;
-            return true;
+            var task = Task.Run(write);
+            if (await WithinDeadlineAsync(task) && !disposed)
+            {
+                await task;
+                return true;
+            }
+            journalOnly = FinishLateAsync(task, cancelLate);
+            if (disposed) Release();
+            return false;
         }
-        journalOnly = FinishLateAsync(task, cancelLate);
-        if (disposed) Release();
-        return false;
+        finally { writing = false; }
     }
 
     private static async Task FinishLateAsync(Task write, Action cancelLate)
@@ -119,7 +137,7 @@ internal sealed class ServiceProcessMonitor : IDisposable
 
     internal async Task<Outcome> ObserveAsync(Func<string> readState, bool wait)
     {
-        if (observing || !Pending || disposed) return null;
+        if (writing || observing || !Pending || disposed) return null;
         observing = true;
         var process = child;
         try
@@ -148,7 +166,7 @@ internal sealed class ServiceProcessMonitor : IDisposable
             if (stateRead != null && !stateRead.IsCompleted) return null;
             // Discard a result from an earlier timed-out poll and read again.
             stateRead = Task.Run(() => ReadSafely(readState));
-            if (await Task.WhenAny(stateRead, Task.Delay(ioTimeoutMs)) != stateRead) return null;
+            if (!await WithinDeadlineAsync(stateRead)) return null;
             string actual = await stateRead;
             stateRead = null;
             if (disposed) return null;
@@ -162,7 +180,7 @@ internal sealed class ServiceProcessMonitor : IDisposable
                 commit(code, actual);
                 return new Outcome(code, actual);
             });
-            if (await Task.WhenAny(journalWrite, Task.Delay(ioTimeoutMs)) != journalWrite) return null;
+            if (!await WithinDeadlineAsync(journalWrite)) return null;
             return await FinishWriteAsync();
         }
         finally

@@ -46,6 +46,7 @@ internal static partial class Program
                     {
                         Navigate(page);
                         Application.DoEvents();
+                        if (!CheckRailForTest()) return false;
                         if (scrollRoot.AutoScrollPosition != Point.Empty) return false;
                         scrollRoot.AutoScrollPosition = new Point(0, 100000);
                         Application.DoEvents();
@@ -66,6 +67,17 @@ internal static partial class Program
             finally { ClientSize = original; Navigate(Workspace.Home); }
         }
 
+        private bool CheckRailForTest()
+        {
+            if (!railVersion.Visible || (navigation[6].Bottom <= railFooter.Top &&
+                railFooter.Bottom == rail.ClientSize.Height && railVersion.Bottom <= railFooter.Height &&
+                railFooter.Height - railVersion.Bottom <= railVersion.Font.Height / 2)) return true;
+            Console.WriteLine("UI_LAYOUT_FAIL footer client=" + ClientSize + " rail=" + rail.ClientSize +
+                " last=" + navigation[6].Bottom + " footer=" + railFooter.Bounds +
+                " version=" + railVersion.Bounds + " font=" + railVersion.Font.Height);
+            return false;
+        }
+
         internal bool CheckAdaptiveLayoutForTest()
         {
             if(FormBorderStyle!=FormBorderStyle.Sizable || !ControlBox || !MinimizeBox || !MaximizeBox ||
@@ -79,24 +91,23 @@ internal static partial class Program
                     !statusPill.ClientRectangle.Contains(longBadge)) return false;
                 Console.WriteLine("STATUS_BADGE_PASS short="+shortBadge.Width+" long="+longBadge.Width);
             }
-            if(navigation.Length!=7 || navigation[6].Text!="关于澈知") return false;
-            if(railVersion.Visible && (navigation[6].Bottom>railFooter.Top || railFooter.Bottom!=rail.ClientSize.Height ||
-                railVersion.Bottom>railFooter.Height || railFooter.Height-railVersion.Bottom>railVersion.Font.Height/2)) return false;
+            if(navigation.Length!=7 || navigation[6].Text!="关于澈知") { Console.WriteLine("UI_LAYOUT_FAIL navigation"); return false; }
+            if(!CheckRailForTest()) return false;
             foreach(int section in new[]{3,4,5,6})
             {
                 navigation[section].PerformClick();
                 Application.DoEvents();
-                if(!detail.Visible || !navigation[section].Selected || home.Visible || scrollRoot.Visible) return false;
+                if(!detail.Visible || !navigation[section].Selected || home.Visible || scrollRoot.Visible) { Console.WriteLine("UI_LAYOUT_FAIL detail"+section); return false; }
                 Navigate(Workspace.Home);
             }
             foreach(var page in new[]{Workspace.Home,Workspace.Account,Workspace.Hotspot,Workspace.Home,Workspace.All})
             {
                 Navigate(page); Application.DoEvents();
                 if(page==Workspace.Home && (!mainAction.Visible || graph.Parent!=speedCard ||
-                    connectionCard.Bottom>speedCard.Top || mainAction.Enabled!=(stop.Enabled || connect.Enabled))) return false;
+                    connectionCard.Bottom>speedCard.Top || mainAction.Enabled!=(stop.Enabled || connect.Enabled))) { Console.WriteLine("UI_LAYOUT_FAIL home"); return false; }
                 if(page==Workspace.Account && (!account.Visible || !password.Visible || prepare.Visible ||
-                    connect.Visible || stop.Visible || save.Visible || !accountAction.Visible || AcceptButton!=accountAction)) return false;
-                if(page==Workspace.Hotspot && (!hotspot.Visible || !restore.Visible || account.Visible)) return false;
+                    connect.Visible || stop.Visible || save.Visible || !accountAction.Visible || AcceptButton!=accountAction)) { Console.WriteLine("UI_LAYOUT_FAIL account"); return false; }
+                if(page==Workspace.Hotspot && (!hotspot.Visible || !restore.Visible || account.Visible)) { Console.WriteLine("UI_LAYOUT_FAIL hotspot"); return false; }
             }
             Size original = Size;
             var fonts = new Dictionary<Control, Font>();
@@ -327,7 +338,7 @@ internal static partial class Program
                     await FlushUiEventsForTest();
                     if (InvokeRequired || thread != System.Threading.Thread.CurrentThread.ManagedThreadId) return false;
                     string stage = "stress_cycle=" + cycle + " compact=" + compact;
-                    if (!CheckLayoutBounds(mainLayout, stage) || !CheckTableOverlap(mainLayout, stage) ||
+                    if (!CheckRailForTest() || !CheckLayoutBounds(mainLayout, stage) || !CheckTableOverlap(mainLayout, stage) ||
                         !Visible || channel.SelectedIndex != selected || channel.Items.Count != 5 ||
                         account.Text != "offline-user" || password.Text != "offline-pass" ||
                         state.Auth != ConnectionStates.AuthState.Idle || running != null || activeTask != null ||

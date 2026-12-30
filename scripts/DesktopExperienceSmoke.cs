@@ -34,6 +34,25 @@ internal static class DesktopExperienceSmoke
             while ((line = Console.ReadLine()) != null && line != "STOP") { }
             return 0;
         }
+        if (args.Length == 2 && args[1] == "--ui-stress-fixture")
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Control.CheckForIllegalCrossThreadCalls = true;
+            int result = 27;
+            using (var window = new Program.MainWindow(args[0],true))
+            {
+                window.ShowInTaskbar = false;
+                window.Opacity = 0;
+                window.Shown += async delegate {
+                    try { if (await window.CheckUiStressForTestAsync()) result = 0; }
+                    catch (Exception error) { Console.WriteLine("UI_STRESS_ERROR " + error.GetType().Name + " " + error.StackTrace); }
+                    finally { Application.ExitThread(); }
+                };
+                Application.Run(window);
+            }
+            return result;
+        }
         if (args.Length == 2 && args[1] == "--service-recovery-fixture")
         {
             Application.EnableVisualStyles();

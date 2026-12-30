@@ -220,6 +220,9 @@ internal static partial class Program
 
             };
             Resize+=delegate { if(!restoringWindow) LayoutRail(); };
+            // Docking can settle after the form's Resize event, especially
+            // when switching between the top bar and the side rail.
+            rail.ClientSizeChanged+=delegate { if(!restoringWindow) LayoutRail(); };
             daily.TextChanged+=delegate {
                 if (workspace!=Workspace.Home || !home.Visible || iconic || restoringWindow || placingHome ||
                     resourcesDisposed || !home.IsHandleCreated || daily.Width<=0) return;
@@ -255,12 +258,11 @@ internal static partial class Program
                 Func<int,int> px=n=>(int)Math.Ceiling(n*g.DpiX/96f);
                 var layout = new ResponsiveLayout.Navigation(ClientSize.Width, ClientSize.Height, g.DpiX, navigation.Length);
                 bool compact = layout.Compact, horizontal = layout.Horizontal;
-                bool footer = layout.Footer, groups = layout.Groups;
-                foreach(var label in railSections) label.Visible=groups;
-                railFooter.Visible=footer;
                 rail.Dock=horizontal ? DockStyle.Top : DockStyle.Left;
                 if(horizontal)
                 {
+                    foreach(var label in railSections) label.Visible=false;
+                    railFooter.Visible=false;
                     rail.Height=px(50);
                     rail.Controls[0].Visible=rail.Controls[1].Visible=false;
                     int slot=rail.ClientSize.Width/navigation.Length;
@@ -275,6 +277,11 @@ internal static partial class Program
                 rail.Controls[0].Visible=true;
                 rail.Width=px(compact ? 64 : 192);
                 int width=rail.ClientSize.Width;
+                if (rail.ClientSize.Height != ClientSize.Height)
+                    layout = new ResponsiveLayout.Navigation(ClientSize.Width, rail.ClientSize.Height, g.DpiX, navigation.Length);
+                bool footer = layout.Footer, groups = layout.Groups;
+                railFooter.Visible = footer;
+                foreach(var label in railSections) label.Visible = groups;
                 int top=layout.Top;
                 railFooter.Height=layout.FooterHeight;
                 rail.Controls[0].SetBounds(px(compact ? 11 : 22),(top-px(46))/2,px(48),px(48));

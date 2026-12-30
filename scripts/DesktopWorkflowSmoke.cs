@@ -204,6 +204,97 @@ internal static class DesktopWorkflowSmoke
         }
     }
 
+    private static async Task ServiceRaces()
+    {
+        using (var monitor = new ServiceProcessMonitor())
+        using (var gate = new System.Threading.ManualResetEventSlim())
+        {
+            int writes = 0, rollbacks = 0;
+            var rolledBack = new TaskCompletionSource<bool>();
+            var first = monitor.WriteAsync(() => {
+                System.Threading.Interlocked.Increment(ref writes);
+                if (!gate.Wait(10000)) throw new TimeoutException();
+            }, () => {
+                System.Threading.Interlocked.Increment(ref rollbacks);
+                rolledBack.TrySetResult(true);
+            });
+            try
+            {
+                Check(monitor.Pending && !monitor.CanLeavePending, "unreserved initial write");
+                try { await monitor.WriteAsync(() => writes++); throw new Exception("overlapping begin"); }
+                catch (InvalidOperationException) { }
+                Check(await monitor.ObserveAsync(() => "Running", false) == null, "poll stole begin");
+                monitor.Dispose();
+                monitor.Dispose();
+            }
+            finally { gate.Set(); }
+            Check(!await first, "disposed write approved elevation");
+            Check(await Task.WhenAny(rolledBack.Task, Task.Delay(3000)) == rolledBack.Task &&
+                writes == 1 && rollbacks == 1 && !monitor.Pending, "disposed begin compensation");
+        }
+        using (var monitor = new ServiceProcessMonitor(100))
+        using (var gate = new System.Threading.ManualResetEventSlim())
+        {
+            try
+            {
+                Check(!await monitor.WriteAsync(() => gate.Wait(5000),
+                    () => { throw new IOException("fixture compensation"); }), "missing timeout");
+            }
+            finally { gate.Set(); }
+            bool failed = false;
+            for (int i=0; i<200 && monitor.Pending; i++)
+            {
+                await Task.Delay(10);
+                try { await monitor.ObserveAsync(() => "Stopped",false); }
+                catch (IOException) { failed = true; }
+            }
+            Check(failed && !monitor.Pending, "lost late fault or permanent lock");
+        }
+        using (var monitor = new ServiceProcessMonitor())
+        {
+            int completed = 0;
+            for (int i=0; i<1000; i++)
+            {
+                bool fault = i%10 == 0;
+                try
+                {
+                    Check(await monitor.WriteAsync(() => {
+                        if (fault) throw new IOException("fixture write");
+                        completed++;
+                    }) && !fault, "unexpected write outcome");
+                }
+                catch (IOException) { Check(fault, "unexpected write failure"); }
+                Check(!monitor.Pending, "leaked write reservation");
+            }
+            Check(completed == 900, "incorrect write count");
+        }
+        using (var monitor = new ServiceProcessMonitor())
+        using (var gate = new System.Threading.ManualResetEventSlim())
+        {
+            var entered = new TaskCompletionSource<bool>();
+            int commits = 0, releases = 0;
+            var child = Process.Start(new ProcessStartInfo(typeof(DesktopWorkflowSmoke).Assembly.Location, "child")
+                { UseShellExecute = false, CreateNoWindow = true });
+            child.Disposed += delegate { releases++; };
+            monitor.Track(child, (code,state) => commits++);
+            var poll = monitor.ObserveAsync(() => {
+                entered.TrySetResult(true);
+                gate.Wait(10000);
+                return "Running";
+            },true);
+            try
+            {
+                Check(await Task.WhenAny(entered.Task,Task.Delay(5000)) == entered.Task, "missing state read");
+                Check(await monitor.ObserveAsync(() => "Stopped",false) == null, "parallel observation");
+                monitor.Dispose();
+            }
+            finally { gate.Set(); }
+            Check(await poll == null && !monitor.Pending && commits == 0 && releases == 1,
+                "late read committed or process handle retained");
+        }
+        Console.WriteLine("SERVICE_RACES_PASS writes=1000 injected_faults=100");
+    }
+
     private static void Main(string[] args)
     {
         if (args.Length != 0) return;
@@ -217,6 +308,7 @@ internal static class DesktopWorkflowSmoke
         Attempt(new Steps(), false, "update interactive wait reverify observe changed");
         Authorization().GetAwaiter().GetResult();
         ServiceRecovery().GetAwaiter().GetResult();
+        ServiceRaces().GetAwaiter().GetResult();
         Console.WriteLine("PASS connection admission, saved card recovery, service transition and journal retry");
     }
 }
