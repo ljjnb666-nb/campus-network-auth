@@ -694,11 +694,11 @@ internal static partial class Program
                         OnCoreStatus(child, "network_online");
                         for (int burst = 0; burst < 16; burst++)
                         {
-                            OnNetworkAddressChanged(this, EventArgs.Empty);
-                            OnNetworkAvailabilityChanged(this, null);
+                            networkChanges.AddressChanged(this, EventArgs.Empty);
+                            networkChanges.AvailabilityChanged(this, null);
                         }
                         await FlushUiEventsForTest();
-                        if (networkChangeQueued != 0 || state.Network != ConnectionStates.NetworkState.Unknown ||
+                        if (networkChanges.Pending || state.Network != ConnectionStates.NetworkState.Unknown ||
                             state.Auth != ConnectionStates.AuthState.Authenticated || !Object.ReferenceEquals(child, running) ||
                             taskGeneration != generationBeforeNetwork || retryTimer.Enabled) return false;
                         OnCoreStatus(child, "network_online");
@@ -782,7 +782,7 @@ internal static partial class Program
                 clock.ElapsedMilliseconds < 3000) await Task.Delay(10);
             if (!serviceBusy || state.Handoff != ConnectionStates.HandoffState.WaitingForClient) return false;
             int serviceGeneration = taskGeneration;
-            OnNetworkAddressChanged(this, EventArgs.Empty);
+            networkChanges.AddressChanged(this, EventArgs.Empty);
             await FlushUiEventsForTest();
             if (!serviceBusy || taskGeneration != serviceGeneration || serviceWork.IsCompleted ||
                 connect.Enabled || prepare.Enabled || restore.Enabled) return false;
@@ -876,7 +876,7 @@ internal static partial class Program
                     enteredInTime = await Task.WhenAny(entered.Task, Task.Delay(3000)) == entered.Task;
                     if (enteredInTime)
                     {
-                        OnNetworkAddressChanged(this, EventArgs.Empty);
+                        networkChanges.AddressChanged(this, EventArgs.Empty);
                         await FlushUiEventsForTest();
                     }
                 }
@@ -1191,7 +1191,7 @@ internal static partial class Program
         {
             return IsDisposed && resourcesDisposed && !timer.Enabled && !animTimer.Enabled &&
                 !retryTimer.Enabled && !evidenceTimer.Enabled && !metricsTimer.Enabled &&
-                !addressEventsSubscribed && !availabilityEventsSubscribed;
+                !networkChanges.Subscribed;
         }
 
         internal bool CheckTrayAndSaveForTest()

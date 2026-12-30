@@ -130,7 +130,7 @@ internal static partial class Program
             bool updatesConfigured = false;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             bool initialUpdates=!isSelfTest && PublicUpdatesEnabled;
-            int settingsUpdateGeneration=publicUpdateConsentGeneration;
+            int settingsUpdateGeneration=updateChecks.ConsentRevision;
             updateSelection=initialUpdates;
             updatesConfigured=UpdateBuildInfo.PublicUpdatesConfigured;
 #endif
@@ -148,11 +148,11 @@ internal static partial class Program
                 if(resourcesDisposed || isSelfTest) return;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                 if (view.Updates.Checked!=initialUpdates &&
-                    settingsUpdateGeneration!=publicUpdateConsentGeneration)
+                    settingsUpdateGeneration!=updateChecks.ConsentRevision)
                 {
                     initialUpdates=PublicUpdatesEnabled;
                     view.Updates.Checked=initialUpdates;
-                    settingsUpdateGeneration=publicUpdateConsentGeneration;
+                    settingsUpdateGeneration=updateChecks.ConsentRevision;
                     DialogUI.Show(this,"更新检查设置已在其他入口更改。已显示最新值，请核对后再保存。",
                         "设置",MessageBoxButtons.OK,MessageBoxIcon.Information);
                     return;
@@ -195,7 +195,7 @@ internal static partial class Program
                         startup = view.Login.Checked = PreferenceStore.LoginEnabled(Application.ExecutablePath);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                         initialUpdates = view.Updates.Checked = UpdateBuildInfo.PublicUpdatesConfigured && PreferenceStore.AutomaticUpdates();
-                        settingsUpdateGeneration = publicUpdateConsentGeneration;
+                        settingsUpdateGeneration = updateChecks.ConsentRevision;
 #endif
                         reloaded = true;
                     }

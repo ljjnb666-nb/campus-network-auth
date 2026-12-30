@@ -87,10 +87,6 @@ internal static partial class Program
         private bool loadedCredential;
         private Process running;
         private bool stopping, closingAfterStop, serviceBusy, exitRequested;
-#if CHEZHI_UPDATE_PREVIEW
-        private readonly UpdatePolicyLease releasePolicy = new UpdatePolicyLease();
-        private int updateQueryGeneration;
-#endif
         // —— 有界自动恢复（A06，不变量：用户主动停止/退出后绝不自动重启）——
         private bool userStopped;      // 用户主动停止或退出：取消一切待执行重试
         private readonly ConnectionRecovery recovery = new ConnectionRecovery();
@@ -108,9 +104,8 @@ internal static partial class Program
         private Func<HandoffObservation> observeHandoff = ObserveHandoff;
         private bool offlineLifecycleProbe;
         private bool powerSuspended;
-        private int networkChangeQueued;
+        private readonly NetworkChangeMonitor networkChanges;
         private readonly NetworkEvidence networkEvidence = new NetworkEvidence();
-        private bool addressEventsSubscribed, availabilityEventsSubscribed;
         private bool offlineProbeReady, offlineProbeStopAccepted, lastCoreReadersDrained;
         private readonly Stopwatch evidenceClock = Stopwatch.StartNew();
         private int taskGeneration;
@@ -151,6 +146,7 @@ internal static partial class Program
                 throw new InvalidOperationException("Online UI fixture requires isolated self-test identity.");
             licenseGate = new DesktopLicenseGate(licenseFixture.Value);
 #endif
+            networkChanges = new NetworkChangeMonitor(networkEvidence, action => BeginInvoke(action), ApplyNetworkChange);
             isSelfTest = selfTest;
             this.skipStartupAutoConnect = skipStartupAutoConnect;
             ReadPreferences();
@@ -582,11 +578,11 @@ internal static partial class Program
 #else
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
 #if CHEZHI_DESKTOP_HANDOFF
-                using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
+                using (var updates = new UpdatePanel(null, updateChecks.ObserveManual,
                     DesktopInstallHandoff.IsInstalled() ? (Func<UpdateOffer, Task<bool>>)(offer => PrepareUpdateHandoffAsync(offer)) : null))
                     if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate();
 #else
-                using (var updates = new UpdatePanel(null, ObserveReleaseOffer)) updates.ShowDialog(this);
+                using (var updates = new UpdatePanel(null, updateChecks.ObserveManual)) updates.ShowDialog(this);
 #endif
             });
 #endif

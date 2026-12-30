@@ -50,65 +50,19 @@ internal static partial class Program
                 SetStatus(message, DesktopTheme.ToneWarn);
         }
 
-        private void SubscribeNetworkChanges()
+        private void ApplyNetworkChange()
         {
-            // Availability means an interface is available, not internet connectivity.
-            // Either notification is only an invalidation hint.
-            try
-            {
-                if (!addressEventsSubscribed)
-                { NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged; addressEventsSubscribed = true; }
-            }
-            catch { } // evidence expiry remains the fallback if Windows subscription fails
-            try
-            {
-                if (!availabilityEventsSubscribed)
-                { NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged; availabilityEventsSubscribed = true; }
-            }
-            catch { }
-        }
-
-        private void UnsubscribeNetworkChanges()
-        {
-            if (addressEventsSubscribed)
-            {
-                try { NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged; } catch { }
-                addressEventsSubscribed = false;
-            }
-            if (availabilityEventsSubscribed)
-            {
-                try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
-                availabilityEventsSubscribed = false;
-            }
-        }
-
-        private void OnNetworkAddressChanged(object sender, EventArgs e) { QueueNetworkChange(); }
-        private void OnNetworkAvailabilityChanged(object sender, NetworkAvailabilityEventArgs e) { QueueNetworkChange(); }
-
-        private void QueueNetworkChange()
-        {
-            if (IsDisposed || Disposing || !IsHandleCreated) return;
-            networkEvidence.Invalidate();
-            // Coalesce a burst of interface notifications into one pending UI callback.
-            if (System.Threading.Interlocked.Exchange(ref networkChangeQueued, 1) != 0) return;
-            try
-            {
-                BeginInvoke((Action)delegate {
-                    System.Threading.Interlocked.Exchange(ref networkChangeQueued, 0);
-                    if (IsDisposed || Disposing || resourcesDisposed) return;
-                    idleMonitor.Invalidate();
-                    ResetLinkMetrics(); counters.ResetBaseline(); lastHotspotSample = -15000;
-                    hotspotSummary = "热点待检查";
-                    hotspotReading.Text = hotspotSummary;
+            if (IsDisposed || Disposing || resourcesDisposed) return;
+            idleMonitor.Invalidate();
+            ResetLinkMetrics(); counters.ResetBaseline(); lastHotspotSample = -15000;
+            hotspotSummary = "热点待检查";
+            hotspotReading.Text = hotspotSummary;
 #if CHEZHI_LICENSED
-                    licenseGate.Invalidate(recheckWhenIdle: true, networkChange: true);
+            licenseGate.Invalidate(recheckWhenIdle: true, networkChange: true);
 #endif
-                    InvalidateNetworkEvidence("检测到网络接口变化，当前可达性待重新确认。");
-                    // Do not start/restart a core, change a service or revoke an authorized handoff.
-                    // Existing retry rules and idle observation timer remain responsible.
-                });
-            }
-            catch (InvalidOperationException) { System.Threading.Interlocked.Exchange(ref networkChangeQueued, 0); }
+            InvalidateNetworkEvidence("检测到网络接口变化，当前可达性待重新确认。");
+            // Do not start/restart a core, change a service or revoke an authorized handoff.
+            // Existing retry rules and idle observation timer remain responsible.
         }
 
         private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)

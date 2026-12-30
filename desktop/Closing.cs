@@ -73,7 +73,7 @@ internal static partial class Program
                 await RunAuthorizationEntryAsync(true);
                 if (IsDisposed || Disposing || resourcesDisposed || exitRequested) return;
 #endif
-                SubscribeNetworkChanges(); RunStartupChecksAsync();
+                networkChanges.Start(); RunStartupChecksAsync();
             }
 #if CHEZHI_UPDATE_PREVIEW
             if (!isSelfTest)
@@ -239,10 +239,8 @@ internal static partial class Program
                     licenseGate.Dispose();
 #endif
                     CancelConnectionWork();
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                    publicAutomaticAttempt++;
-                    updateQueryGeneration++;
-                    if (publicDownload != null) publicDownload.Cancel();
+#if CHEZHI_UPDATE_PREVIEW
+                    updateChecks.Dispose();
 #endif
 #if CHEZHI_DESKTOP_HANDOFF
                     if (updateHandoff != null) { updateHandoff.Dispose(); updateHandoff = null; }
@@ -250,7 +248,7 @@ internal static partial class Program
                     idleMonitor.Dispose();
                     SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                     SystemEvents.SessionSwitch -= OnSessionSwitch;
-                    UnsubscribeNetworkChanges();
+                    networkChanges.Dispose();
                     timer.Stop(); animTimer.Stop(); evidenceTimer.Stop();
                     timer.Dispose(); animTimer.Dispose(); retryTimer.Dispose(); evidenceTimer.Dispose();
 #if CHEZHI_PUBLIC_FIRST_INSTALL

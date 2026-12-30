@@ -227,9 +227,9 @@ internal static partial class Program
 #if CHEZHI_UPDATE_INSTALL && !CHEZHI_PUBLIC_FIRST_INSTALL
                 if (!isSelfTest && !automaticRetry)
                 {
-                    await RefreshReleaseOfferAsync();
+                    await updateChecks.RefreshAsync();
                     if (HandoffCancelled(generation, true)) return;
-                    string required = releasePolicy.RequiredVersion(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Stopwatch.GetTimestamp());
+                    string required = updateChecks.RequiredVersion;
                     if (required != null)
                     {
                         SetHandoff(ConnectionStates.HandoffState.Blocked, "当前版本低于发布要求。请从托盘检查更新，安装 " + required + " 或更高版本后再连接。", DesktopTheme.ToneWarn);

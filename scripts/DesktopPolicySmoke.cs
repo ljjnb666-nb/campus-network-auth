@@ -127,10 +127,37 @@ internal static class DesktopPolicySmoke
         Console.WriteLine("PASS idle query timeout, overlap, late fault, invalidation and shutdown");
     }
 
+    private static void NetworkNotifications()
+    {
+        var evidence = new NetworkEvidence();
+        int posts = 0, updates = 0;
+        Action queued = null;
+        var monitor = new NetworkChangeMonitor(evidence, action => {
+            if (++posts == 1) throw new InvalidOperationException("no window handle");
+            queued = action;
+        }, () => updates++);
+        monitor.AddressChanged(null, EventArgs.Empty);
+        Check(!monitor.Pending, "post failure blocked subsequent changes");
+        Parallel.For(0, 32, i => monitor.AvailabilityChanged(null, null));
+        Check(evidence.Epoch == 33 && posts == 2 && monitor.Pending && updates == 0,
+            "notification burst lost invalidations or posted twice");
+        queued();
+        Check(!monitor.Pending && updates == 1, "notification dispatch");
+        monitor.AddressChanged(null, EventArgs.Empty);
+        monitor.Dispose();
+        queued();
+        monitor.AvailabilityChanged(null, null);
+        monitor.Dispose();
+        Check(updates == 1 && posts == 3 && evidence.Epoch == 34 && !monitor.Pending,
+            "notification after shutdown");
+        Console.WriteLine("PASS concurrent network notifications, failed dispatch and shutdown");
+    }
+
     private static void Main()
     {
         Recovery();
         Evidence();
+        NetworkNotifications();
         Reviews().GetAwaiter().GetResult();
         IdleChecks().GetAwaiter().GetResult();
         Console.WriteLine("PASS independent recovery, network evidence, overlapping and stale license review");

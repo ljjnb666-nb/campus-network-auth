@@ -26,8 +26,62 @@ internal static class DesktopReleaseSmoke
         }
     }
 
+    private static async Task CheckUpdates()
+    {
+        int calls = 0;
+        var source = new TaskCompletionSource<UpdateOffer>();
+        System.Threading.CancellationToken token = default(System.Threading.CancellationToken);
+        var checks = new UpdateChecks(cancellation => {
+            calls++;
+            token = cancellation;
+            return source.Task;
+        });
+        var required = new UpdateOffer { version = "2.0.0", required = true,
+            policy_valid_until = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 600 };
+        var first = checks.RefreshAsync();
+        Check(checks.Busy && first == checks.RefreshAsync() && calls == 1, "duplicate update query");
+        source.SetResult(required);
+        var verified = await first;
+        Check(checks.IsCurrent(verified) && verified.Offer == required && !checks.Busy
+            && checks.RequiredVersion == required.version, "mandatory policy lost");
+
+        source = new TaskCompletionSource<UpdateOffer>();
+        source.SetException(new IOException("offline"));
+        Check((await checks.RefreshAsync()).Status == UpdateChecks.Outcome.Failed
+            && checks.RequiredVersion == required.version, "outage cleared policy");
+        source = new TaskCompletionSource<UpdateOffer>();
+        source.SetCanceled();
+        Check((await checks.RefreshAsync()).Status == UpdateChecks.Outcome.Timeout
+            && checks.RequiredVersion == required.version, "timeout cleared policy");
+
+        source = new TaskCompletionSource<UpdateOffer>();
+        var late = checks.RefreshAsync();
+        var prior = checks.Supersede();
+        Check(prior == late && token.IsCancellationRequested, "manual takeover");
+        checks.ObserveManual(null);
+        source.SetResult(required);
+        await prior;
+        Check(await late == null && checks.RequiredVersion == null, "late reply undid withdrawal");
+
+        source = new TaskCompletionSource<UpdateOffer>();
+        var revoked = checks.RefreshAsync();
+        int consent = checks.ConsentRevision;
+        checks.ConsentChanged();
+        Check(checks.ConsentRevision != consent && token.IsCancellationRequested, "consent revision");
+        source.SetResult(required);
+        Check(await revoked == null && !checks.IsCurrent(verified), "revoked check accepted");
+        source = new TaskCompletionSource<UpdateOffer>();
+        var closing = checks.RefreshAsync();
+        checks.Dispose();
+        source.SetResult(required);
+        Check(await closing == null && token.IsCancellationRequested && await checks.RefreshAsync() == null
+            && checks.RequiredVersion == null, "update after shutdown");
+        Console.WriteLine("PASS shared update query, policy retention, supersession, consent and shutdown");
+    }
+
     private static void Main()
     {
+        CheckUpdates().GetAwaiter().GetResult();
         CheckReply(new StringReader("READY\n"), null);
         CheckReply(new StringReader("SPACE\n"), typeof(DesktopUpdateSpaceException));
         CheckReply(new StringReader("ACLNO\n"), typeof(DesktopUpdatePermissionsException));

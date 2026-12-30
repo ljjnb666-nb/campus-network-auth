@@ -85,6 +85,7 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Desktop layout regression' }
     $policyProbe=Join-Path $temp 'desktop-policy.exe'
     $policyFiles=@('ConnectionStates.cs','desktop/ConnectionRecovery.cs','desktop/NetworkEvidence.cs',
+        'desktop/NetworkChangeMonitor.cs',
         'desktop/IdleEnvironmentMonitor.cs','desktop/LicenseReview.cs','licensing/AuthorizationState.cs','licensing/LicenseRenewalSchedule.cs',
         'scripts/DesktopPolicySmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     & $csc /nologo /target:exe /define:CHEZHI_LICENSED "/out:$policyProbe" $policyFiles

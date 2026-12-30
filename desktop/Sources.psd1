@@ -31,6 +31,7 @@
         'desktop/LicenseReview.cs',
         'desktop/ConnectionRecovery.cs',
         'desktop/NetworkEvidence.cs',
+        'desktop/NetworkChangeMonitor.cs',
         'desktop/IdleEnvironmentMonitor.cs',
         'desktop/Connection.cs',
         'desktop/NetworkEvents.cs',
@@ -72,6 +73,7 @@
         'updater/desktop/UpdatePanel.cs',
         'updater/desktop/UpdateProtocol.cs',
         'updater/desktop/UpdateHelper.cs',
+        'updater/desktop/UpdateChecks.cs',
         'updater/desktop/UpdatePolicyLease.cs'
     )
 }

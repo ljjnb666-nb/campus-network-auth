@@ -24,44 +24,7 @@ internal static partial class Program
     internal sealed partial class MainWindow
     {
 #if CHEZHI_UPDATE_PREVIEW
-        private void ObserveReleaseOffer(UpdateOffer offer)
-        {
-            updateQueryGeneration++;
-            releasePolicy.Observe(offer, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Stopwatch.GetTimestamp());
-        }
-
-        private async Task<UpdateOffer> RefreshReleaseOfferAsync()
-        {
-            int generation = ++updateQueryGeneration;
-            try {
-                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4))) {
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                    publicDownload = timeout;
-                    UpdateOffer offer;
-                    try { offer = await UpdateHelper.Query(null, null, timeout.Token); }
-                    finally { publicDownload = null; }
-#else
-                    var offer = await UpdateHelper.Query(null, null, timeout.Token);
-#endif
-                    if (generation != updateQueryGeneration || IsDisposed || Disposing) return null;
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                    RecordAutomaticCheck(offer == null ? "暂无可用更新" : "发现版本 " + offer.version);
-#endif
-                    ObserveReleaseOffer(offer);
-                    return offer;
-                }
-            } catch (Exception error) {
-                if (!(error is IOException || error is System.ComponentModel.Win32Exception ||
-                    error is OperationCanceledException || error is InvalidOperationException ||
-                    error is ArgumentException || error is UnauthorizedAccessException ||
-                    error is System.Security.SecurityException)) throw;
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                if (generation == updateQueryGeneration && !IsDisposed && !Disposing)
-                    RecordAutomaticCheck(error is OperationCanceledException ? "检查超时，可手动重试" : "检查失败，可手动重试");
-#endif
-            }
-            return null;
-        }
+        private readonly UpdateChecks updateChecks = new UpdateChecks(token => UpdateHelper.Query(null, null, token));
 
 #if CHEZHI_PUBLIC_FIRST_INSTALL
         private string automaticCheckSummary = "本次启动尚无自动检查结果。";
@@ -73,14 +36,8 @@ internal static partial class Program
         }
         private Label automaticCheckLabel;
         private readonly Timer publicUpdateTimer = new Timer();
-        private bool publicAutomaticUpdateRunning;
         private UpdatePanel publicUpdatePanel;
-        // Query cancellation signals the caller and the worker. Only the worker stops the helper.
-        private System.Threading.CancellationTokenSource publicDownload;
         private int publicHandoffConsent;
-        private int publicAutomaticAttempt;
-        private TaskCompletionSource<bool> publicAutomaticCompletion;
-        private int publicUpdateConsentGeneration;
 
         private bool PublicUpdatesEnabled
         {
@@ -107,21 +64,19 @@ internal static partial class Program
             catch (UnauthorizedAccessException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
             catch (System.Security.SecurityException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
             catch (IOException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
-            publicUpdateConsentGeneration++;
-            updateQueryGeneration++;
+            updateChecks.ConsentChanged();
             if (publicUpdatePanel != null) publicUpdatePanel.RevokeConsent();
-            if (publicDownload != null) publicDownload.Cancel();
             return true;
         }
 
         private bool HasPublicUpdateConsent(int generation)
         {
-            return generation == publicUpdateConsentGeneration && PublicUpdatesEnabled;
+            return generation == updateChecks.ConsentRevision && PublicUpdatesEnabled;
         }
 
         private bool PublicChoiceValid(int generation)
         {
-            return generation == publicUpdateConsentGeneration && DesktopInstallHandoff.IsInstalled();
+            return generation == updateChecks.ConsentRevision && DesktopInstallHandoff.IsInstalled();
         }
 
         private async Task<bool> PreparePublicUpdateAsync(UpdateOffer offer, int generation)
@@ -146,16 +101,14 @@ internal static partial class Program
                 return;
             }
             // Supersede pending checks, staging and handoff even if this dialog closes immediately.
-            publicAutomaticAttempt++;
-            updateQueryGeneration++;
-            if (publicDownload != null) publicDownload.Cancel();
+            var prior = updateChecks.Supersede();
             if (publicUpdateTimer.Enabled) { publicUpdateTimer.Stop(); publicUpdateTimer.Start(); }
-            int consent = publicUpdateConsentGeneration;
+            int consent = updateChecks.ConsentRevision;
             bool installed = DesktopInstallHandoff.IsInstalled();
-            using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
+            using (var updates = new UpdatePanel(null, updateChecks.ObserveManual,
                 offer => PreparePublicUpdateAsync(offer, consent),
                 () => !installed || PublicChoiceValid(consent), checkOnly: !installed,
-                priorOperation: publicAutomaticCompletion == null ? null : publicAutomaticCompletion.Task))
+                priorOperation: prior))
             {
                 publicUpdatePanel = updates;
                 try { if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate(); }
@@ -167,15 +120,17 @@ internal static partial class Program
         private async void CheckStartupUpdate()
         {
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-            if (!PublicUpdatesEnabled || publicAutomaticUpdateRunning || publicUpdatePanel != null) return;
-            int attempt = ++publicAutomaticAttempt;
-            publicAutomaticCompletion = new TaskCompletionSource<bool>();
-            publicAutomaticUpdateRunning = true;
+            if (!PublicUpdatesEnabled || updateChecks.Busy || publicUpdatePanel != null) return;
+            int consent = updateChecks.ConsentRevision;
+            var result = await updateChecks.RefreshAsync();
+            if (!updateChecks.IsCurrent(result) || IsDisposed || Disposing) return;
             try
             {
-                int consent = publicUpdateConsentGeneration;
-                var offer = await RefreshReleaseOfferAsync();
-                if (offer == null || attempt != publicAutomaticAttempt || !HasPublicUpdateConsent(consent) || IsDisposed || Disposing) return;
+                var offer = result.Offer;
+                RecordAutomaticCheck(result.Status == UpdateChecks.Outcome.Timeout ? "检查超时，可手动重试" :
+                    result.Status == UpdateChecks.Outcome.Failed ? "检查失败，可手动重试" :
+                    offer == null ? "暂无可用更新" : "发现版本 " + offer.version);
+                if (offer == null || !HasPublicUpdateConsent(consent)) return;
                 tray.BalloonTipTitle = "澈知科技有新版本";
                 tray.BalloonTipText = "版本 " + offer.version + " · 点击查看更新";
                 tray.ShowBalloonTip(4000);
@@ -185,17 +140,12 @@ internal static partial class Program
                 if (!(ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException ||
                     ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException ||
                     ex is OperationCanceledException || ex is ArgumentException)) throw;
-                if (attempt == publicAutomaticAttempt && !IsDisposed && !Disposing) RecordAutomaticCheck("更新通知失败，可手动检查");
-            }
-            finally
-            {
-                var completed = publicAutomaticCompletion;
-                publicAutomaticCompletion = null;
-                publicAutomaticUpdateRunning = false;
-                completed.SetResult(true);
+                if (updateChecks.IsCurrent(result) && !IsDisposed && !Disposing) RecordAutomaticCheck("更新通知失败，可手动检查");
             }
 #else
-            var offer = await RefreshReleaseOfferAsync();
+            var result = await updateChecks.RefreshAsync();
+            if (!updateChecks.IsCurrent(result)) return;
+            var offer = result.Offer;
             if (offer == null || IsDisposed || Disposing) return;
             tray.BalloonTipTitle = offer.required ? "澈知科技需要更新" : offer.policy == "recommended" ? "澈知科技推荐更新" : "澈知科技有新版本";
             tray.BalloonTipText = "版本 " + offer.version + "。可从托盘菜单查看更新。";
