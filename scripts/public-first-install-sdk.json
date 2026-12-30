@@ -1,8 +1,8 @@
 {
-  "reviewReceipt": "msg_4b3a4d91bde5",
+  "reviewReceipt": "msg_a5f139954fed",
   "product": "CheZhiCampusPublic",
-  "version": "1.0.5",
-  "reviewedDesktopBase": "3141704bb155d83b09a390b565e88f5b225990c6",
+  "version": "1.0.6",
+  "reviewedDesktopBase": "f50d1495da4ed89eb1b7f6917aa86670b03af261",
   "nativeSdkCommit": "244b0e7555c6f1e2e1f112f48437291ab14b5852",
   "nativeSdkTree": "92327821c3a539e6ee0372e0682d342410f216c7",
   "nativeSourceArchiveSha256": "7CE4DA935B7528BE0518F28988FBCC43AAB4A478274BF32432457C057862231E",
