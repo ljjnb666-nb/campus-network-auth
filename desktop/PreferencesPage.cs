@@ -9,6 +9,7 @@ internal sealed class PreferencesPage
     internal readonly FlowLayoutPanel Body;
     internal readonly Button Apply, Cancel;
     internal readonly CheckBox Login, Updates;
+    private readonly CheckBox QuietStart, CloseToTray, TrayHint, NotifyConnected, NotifyOffline, NotifyFailed, NotifyRestored;
     private readonly CheckBox latency, chart, retry, auto;
 
     internal PreferencesPage(DesktopPreferences preferences, bool startup,
@@ -28,6 +29,14 @@ internal sealed class PreferencesPage
             Updates = PageControls.Option(updates, "自动检查更新", "发现新版本时通知。下载与安装由你确认。", updateSelection.Value);
             Updates.Enabled = updatesConfigured;
         }
+        var tray = new PageGroup(Body,"托盘与通知");
+        QuietStart = PageControls.Option(tray,"启动后收进托盘","启动检查完成后收起，需确认或连接失败时保留窗口。",preferences.QuietStart);
+        CloseToTray = PageControls.Option(tray,"关闭时收进托盘","关闭此项后，点击窗口关闭按钮将请求退出。",preferences.CloseToTray);
+        TrayHint = PageControls.Option(tray,"首次收起提示","仅在首次收进托盘时提醒如何打开。",preferences.TrayHint);
+        NotifyConnected = PageControls.Option(tray,"连接成功","首次确认互联网可用时通知。",preferences.NotifyConnected);
+        NotifyOffline = PageControls.Option(tray,"断线提醒","网络探测耗尽时通知。",preferences.NotifyOffline);
+        NotifyFailed = PageControls.Option(tray,"恢复失败","重试停止或认证失败时通知。",preferences.NotifyFailed);
+        NotifyRestored = PageControls.Option(tray,"恢复成功","断线后重新联网时通知。",preferences.NotifyRestored);
         if (!String.IsNullOrEmpty(summary))
             new PageGroup(Body, "").Add("自动连接所需授权", summary);
         Body.Controls.Add(new Panel { Size = new Size(1, Body.Padding.Bottom + 10), Margin = Padding.Empty });
@@ -44,11 +53,19 @@ internal sealed class PreferencesPage
 
     internal DesktopPreferences Selection()
     {
-        return new DesktopPreferences(latency.Checked, chart.Checked, retry.Checked, auto.Checked);
+        return new DesktopPreferences(latency.Checked, chart.Checked, retry.Checked, auto.Checked,
+            QuietStart.Checked, CloseToTray.Checked, TrayHint.Checked, NotifyConnected.Checked, NotifyOffline.Checked, NotifyFailed.Checked, NotifyRestored.Checked);
     }
 
     internal void Reload(DesktopPreferences preferences)
     {
+        QuietStart.Checked = preferences.QuietStart;
+        CloseToTray.Checked = preferences.CloseToTray;
+        TrayHint.Checked = preferences.TrayHint;
+        NotifyConnected.Checked = preferences.NotifyConnected;
+        NotifyOffline.Checked = preferences.NotifyOffline;
+        NotifyFailed.Checked = preferences.NotifyFailed;
+        NotifyRestored.Checked = preferences.NotifyRestored;
         latency.Checked = preferences.PublicPing;
         chart.Checked = preferences.Chart;
         retry.Checked = preferences.Reconnect;

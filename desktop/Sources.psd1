@@ -26,6 +26,7 @@
         'desktop/Controls.cs',
         'desktop/OperationView.cs',
         'desktop/WindowLifetime.cs',
+        'desktop/TrayStatus.cs',
         'desktop/OperationStatus.cs',
         'desktop/LicenseManagement.cs',
         'desktop/Authorization.cs',

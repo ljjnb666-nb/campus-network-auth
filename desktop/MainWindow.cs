@@ -531,11 +531,24 @@ internal static partial class Program
 
             tray.Icon = appIcon != null ? appIcon : SystemIcons.Application; // 复用同一个 Icon, 关闭时统一释放
             tray.Text = "澈知科技 - 校园网";
+            traySummary=trayMenu.Items.Add("澈知科技");
+            traySummary.Enabled=false;
             trayMenu.Items.Add("打开主窗口", null, delegate { ShowFromTray(); });
             trayStop = trayMenu.Items.Add("停止认证", null, delegate { ShowFromTray(); StopClicked(stop, EventArgs.Empty); });
-            trayMenu.Items.Add("清除已保存账号", null, delegate { ShowFromTray(); ForgetCredentials(); });
+            trayConnect=trayMenu.Items.Add("立即连接",null,delegate {
+                ShowFromTray(); Navigate(Workspace.Home); mainAction.PerformClick();
+            });
+            trayMenu.Items.Add("网络诊断",null,delegate { ShowFromTray(); ShowNetworkPanel(); });
+            trayMenu.Items.Add("移动热点",null,delegate { ShowFromTray(); Navigate(Workspace.Hotspot); });
+            trayMenu.Items.Add(new ToolStripSeparator());
+            var accounts=new ToolStripMenuItem("校园网账号");
+            trayMenu.Items.Add(accounts);
+            accounts.DropDownItems.Add("账号设置",null,delegate { ShowFromTray(); Navigate(Workspace.Account); });
+            accounts.DropDownItems.Add("清除已保存账号", null, delegate { ShowFromTray(); ForgetCredentials(); });
 #if CHEZHI_LICENSED
-            trayMenu.Items.Add("查看授权状态", null, delegate {
+            var licenses=new ToolStripMenuItem("软件授权");
+            trayMenu.Items.Add(licenses);
+            licenses.DropDownItems.Add("查看授权状态", null, delegate {
                 ShowFromTray();
                 DialogUI.Show(this, licenseGate.Message, "软件授权", MessageBoxButtons.OK, MessageBoxIcon.Information);
             });
@@ -544,19 +557,21 @@ internal static partial class Program
             offlineLicense.DropDownItems.Add("导入离线授权", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(1); });
             offlineLicense.DropDownItems.Add("检查已保存的离线授权", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(2); });
             offlineLicense.DropDownItems.Add("核对离线授权与卡密", null, async delegate { ShowFromTray(); await ManageOfflineLicenseAsync(3); });
-            trayMenu.Items.Add(offlineLicense);
-            trayLicenseActivate = trayMenu.Items.Add("激活软件", null, async delegate {
+            licenses.DropDownItems.Add(offlineLicense);
+            trayLicenseActivate = licenses.DropDownItems.Add("激活软件", null, async delegate {
                 await RunAuthorizationEntryAsync(true);
             });
-            trayLicenseReplace = trayMenu.Items.Add("更换授权卡密", null, async delegate {
+            trayLicenseReplace = licenses.DropDownItems.Add("更换授权卡密", null, async delegate {
                 ShowFromTray(); await ManageLicenseAsync(false);
             });
-            trayLicenseForget = trayMenu.Items.Add("清除已保存授权卡密", null, async delegate {
+            trayLicenseForget = licenses.DropDownItems.Add("清除已保存授权卡密", null, async delegate {
                 ShowFromTray(); await ManageLicenseAsync(true);
             });
 #endif
-            trayMenu.Items.Add("导出诊断信息", null, delegate { ShowFromTray(); ExportDiagnostics(); });
-            trayRecover = trayMenu.Items.Add("核对遗留服务事务", null, async delegate { ShowFromTray(); await RecoverInterruptedJournalAsync(); });
+            var diagnostics=new ToolStripMenuItem("诊断与恢复");
+            trayMenu.Items.Add(diagnostics);
+            diagnostics.DropDownItems.Add("导出诊断信息", null, delegate { ShowFromTray(); ExportDiagnostics(); });
+            trayRecover = diagnostics.DropDownItems.Add("核对遗留服务事务", null, async delegate { ShowFromTray(); await RecoverInterruptedJournalAsync(); });
             trayMenu.Opening += delegate { RefreshOperationPermissions(); };
             trayMenu.Items.Add(new ToolStripSeparator());
 #if CHEZHI_UPDATE_PREVIEW
@@ -576,9 +591,6 @@ internal static partial class Program
                 trayMenu.Items.Add(toggle);
                 trayMenu.Opening += delegate { toggle.Checked = PublicUpdatesEnabled; };
                 trayMenu.Items.Add("检查更新", null, delegate { ShowPublicUpdatePanel(); });
-                tray.BalloonTipClicked += delegate {
-                    if (tray.BalloonTipTitle == "澈知科技有新版本") ShowPublicUpdatePanel();
-                };
             }
 #else
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
@@ -594,6 +606,12 @@ internal static partial class Program
 #endif
             trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); exitRequested = true; Close(); });
             tray.ContextMenuStrip = trayMenu;
+            tray.BalloonTipClicked += delegate {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                if (tray.BalloonTipTitle=="澈知科技有新版本") { ShowPublicUpdatePanel(); return; }
+#endif
+                ShowFromTray();
+            };
             tray.DoubleClick += delegate { ShowFromTray(); };
 #if CHEZHI_LICENSED
             tray.Visible = !authorizationLocked;

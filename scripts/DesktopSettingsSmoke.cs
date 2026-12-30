@@ -51,6 +51,13 @@ internal static class DesktopSettingsSmoke
             "20261231|42|9223372036854775807", "20261231|1|oops" })
             Check(!DesktopPreferences.TryReadDaily(value, day, out down, out up) && down == 0 && up == 0,
                 "invalid daily counters");
+        Check(!empty.QuietStart && empty.CloseToTray && !empty.NotifyConnected && empty.NotifyOffline &&
+            empty.NotifyFailed && empty.NotifyRestored && empty.TrayHint, "tray defaults");
+        var changed = new DesktopPreferences(false,true,true,false,true,false,true,false,false,false,false);
+        changed.WriteExperience((name,value) => values[name]=value);
+        var tray=DesktopPreferences.Read(get);
+        Check(tray.QuietStart && !tray.CloseToTray && tray.NotifyConnected && !tray.NotifyOffline &&
+            !tray.NotifyFailed && !tray.NotifyRestored && !tray.TrayHint, "tray persistence");
         const string exe = @"C:\test path\app.exe";
         Check(PreferenceStore.OwnsLogin("\"" + exe.ToUpperInvariant() + "\"", exe)
             && !PreferenceStore.OwnsLogin("\"" + exe + "\" --other", exe)

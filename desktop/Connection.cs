@@ -32,7 +32,18 @@ internal static partial class Program
             await RunPreConnectCheckAsync(false);
             if (!HandoffCancelled(generation, false) && !connectCheckPending && !serviceBusy && activeTask == null)
                 await PromptPendingServiceRecovery();
-            if (resourcesDisposed || !preferences.AutoConnect || isSelfTest) return;
+            if (resourcesDisposed || isSelfTest) return;
+            if (!preferences.AutoConnect)
+            {
+                if (preferences.QuietStart && !HandoffCancelled(generation,false) && !serviceBusy &&
+                    tray.Visible && !connectCheckPending && credentialLoadError==null &&
+                    state.Handoff==ConnectionStates.HandoffState.Ready
+#if CHEZHI_LICENSED
+                    && !authorizationLocked
+#endif
+                    ) HideToTray();
+                return;
+            }
             startupNote = skipStartupAutoConnect ? "本次启动已跳过自动连接。" :
                 HandoffCancelled(generation, false) || userStopped ? "启动期间操作已变化，未自动连接。" :
 #if CHEZHI_LICENSED
@@ -45,7 +56,7 @@ internal static partial class Program
             if (startupNote == null)
             {
                 startupNote = "已发起自动连接。";
-                await ConnectCommandAsync();
+                await ConnectCommandAsync(true);
             }
             else if (activeTask == null && !serviceBusy && !exitRequested && !powerSuspended)
                 SetStatus("未自动连接 · " + startupNote, DesktopTheme.ToneWarn);
@@ -138,7 +149,7 @@ internal static partial class Program
                 ArchiveCoreEvent("连接耗时 +" + connectionClock.ElapsedMilliseconds + " ms  " + phase);
         }
 
-        private async Task ConnectCommandAsync()
+        private async Task ConnectCommandAsync(bool startup=false)
         {
 #if CHEZHI_LICENSED
             if (loadingCredentials) return;
@@ -153,6 +164,8 @@ internal static partial class Program
             retryTimer.Stop();
             taskGeneration++;
             activeTask = new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, remember.Checked);
+            hideAfterStartup=startup && preferences.QuietStart;
+            notifiedConnection=false; wasOffline=false;
             userStopped = false; rememberRevoked = false; recovery.BeginConnection();
             await CheckAndStartAsync(taskGeneration);
         }
@@ -380,7 +393,12 @@ internal static partial class Program
         private void ScheduleAutoRetry()
         {
             var plan = recovery.Schedule(preferences.Reconnect, activeTask != null, userStopped || exitRequested || stopping, powerSuspended);
-            if (plan == ConnectionRecovery.Plan.Stop) { activeTask = null; return; }
+            if (plan == ConnectionRecovery.Plan.Stop)
+            {
+                activeTask = null;
+                if (preferences.NotifyFailed && !userStopped) Notice("认证已中断，自动恢复已停止。请检查网络后手动连接。",true);
+                return;
+            }
             if (plan == ConnectionRecovery.Plan.WaitForResume)
             {
                 SetAuthState(ConnectionStates.AuthState.RetryScheduled, "系统休眠期间网络连接中断，唤醒后将自动重试。", DesktopTheme.ToneWarn);

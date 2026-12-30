@@ -91,6 +91,7 @@ internal static partial class Program
         private async void EvidenceTick(object sender, EventArgs args)
         {
             if (resourcesDisposed || IsDisposed || Disposing) return;
+            RefreshTray();
             if (counters.RollDay(DateTime.Today))
             {
                 daily.Text = "今日下载  0 B    上传 0 B";
@@ -164,6 +165,7 @@ internal static partial class Program
 #endif
             bool systemExit = e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.TaskManagerClosing;
             bool userClose = e.CloseReason == CloseReason.UserClosing;
+            if (userClose && !preferences.CloseToTray && !isSelfTest) exitRequested=true;
             var target = running;
             bool inspectCore = !systemExit && (!userClose || exitRequested) && !serviceBusy;
             var action = WindowLifetime.Decide(systemExit, userClose, exitRequested, serviceBusy,
@@ -255,7 +257,7 @@ internal static partial class Program
                     publicUpdateTimer.Dispose();
 #endif
                     metricsTimer.Dispose(); SaveCounters();
-                    password.Clear(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); tips.Dispose();
+                    password.Clear(); tray.Visible = false; tray.Dispose(); if(stateIcon!=null) stateIcon.Dispose(); trayMenu.Dispose(); tips.Dispose();
                     if (running != null) DisposeCoreProcess(running);
                     serviceProcess.Dispose();
                     if (appIcon != null) { appIcon.Dispose(); appIcon = null; }

@@ -664,7 +664,10 @@ internal static partial class Program
         {
             password.UseSystemPasswordChar = true; reveal.Text = "显示";
             Hide();
-            if (!isSelfTest) try { tray.ShowBalloonTip(1500, "澈知科技", "已最小化到托盘，程序仍在运行；双击图标可重新打开。", ToolTipIcon.Info); } catch { }
+            if (!isSelfTest && preferences.TrayHint) try {
+                if (PreferenceStore.TakeTrayHint()) Notice("程序仍在运行，双击托盘图标可重新打开。");
+            } catch (Exception) { ArchiveCoreEvent("tray_hint_failed"); }
+            RefreshTray();
         }
     }
 }

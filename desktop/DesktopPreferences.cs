@@ -7,8 +7,14 @@ internal sealed class DesktopPreferences
     internal static readonly DesktopPreferences Defaults = new DesktopPreferences(false, true, true, false);
     internal readonly bool PublicPing, Chart, Reconnect, AutoConnect;
 
-    internal DesktopPreferences(bool publicPing, bool chart, bool reconnect, bool autoConnect)
+    internal readonly bool QuietStart, CloseToTray, NotifyConnected, NotifyOffline, NotifyFailed, NotifyRestored, TrayHint;
+
+    internal DesktopPreferences(bool publicPing, bool chart, bool reconnect, bool autoConnect,
+        bool quietStart=false, bool closeToTray=true, bool notifyConnected=false, bool notifyOffline=true,
+        bool notifyFailed=true, bool notifyRestored=true, bool trayHint=true)
     {
+        QuietStart=quietStart; CloseToTray=closeToTray; NotifyConnected=notifyConnected;
+        NotifyOffline=notifyOffline; NotifyFailed=notifyFailed; NotifyRestored=notifyRestored; TrayHint=trayHint;
         PublicPing = publicPing;
         Chart = chart;
         Reconnect = reconnect;
@@ -19,7 +25,10 @@ internal sealed class DesktopPreferences
     {
         return new DesktopPreferences(Object.Equals(get("PublicPing"), 1),
             !Object.Equals(get("Chart"), 0), !Object.Equals(get("Reconnect"), 0),
-            Object.Equals(get("AutoConnect"), 1));
+            Object.Equals(get("AutoConnect"), 1), Object.Equals(get("QuietStart"), 1),
+            !Object.Equals(get("CloseToTray"), 0), Object.Equals(get("NotifyConnected"), 1),
+            !Object.Equals(get("NotifyOffline"), 0), !Object.Equals(get("NotifyFailed"), 0),
+            !Object.Equals(get("NotifyRestored"), 0), !Object.Equals(get("TrayHint"), 0));
     }
 
     // Login and update consent have their own ownership and validation rules.
@@ -29,6 +38,17 @@ internal sealed class DesktopPreferences
         set("Chart", Chart ? 1 : 0);
         set("Reconnect", Reconnect ? 1 : 0);
         set("AutoConnect", AutoConnect ? 1 : 0);
+    }
+
+    internal void WriteExperience(Action<string,int> set)
+    {
+        set("QuietStart",QuietStart ? 1 : 0);
+        set("CloseToTray",CloseToTray ? 1 : 0);
+        set("NotifyConnected",NotifyConnected ? 1 : 0);
+        set("NotifyOffline",NotifyOffline ? 1 : 0);
+        set("NotifyFailed",NotifyFailed ? 1 : 0);
+        set("NotifyRestored",NotifyRestored ? 1 : 0);
+        set("TrayHint",TrayHint ? 1 : 0);
     }
 
     internal static string Daily(DateTime day, long down, long up)

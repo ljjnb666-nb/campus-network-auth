@@ -75,6 +75,9 @@ internal static partial class Program
                 }
                 if (token == "network_retry_exhausted" || (token == "test_crash" && isSelfTest))
                 {
+                    wasOffline=true;
+                    if(preferences.NotifyOffline && preferences.Reconnect && recovery.Attempts<ConnectionRecovery.Limit)
+                        Notice("网络探测失败，等待认证进程退出后重试。",true);
                     recovery.Fail(ConnectionStates.FailureKind.Network);
                     state.Failure = ConnectionStates.FailureKind.Network;
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown);
@@ -83,7 +86,7 @@ internal static partial class Program
                 }
                 if (token == "network_online")
                 {
-                    StartCounting();
+                    StartCounting(); ConfirmOnline();
                     if (measureFirstOnline) { MarkStage("首次可达"); measureFirstOnline = false; }
                     bool recovered = state.Network != ConnectionStates.NetworkState.InternetAvailable;
                     state.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
@@ -151,7 +154,7 @@ internal static partial class Program
                 }
                 else if (token == "online")
                 {
-                    StartCounting();
+                    StartCounting(); ConfirmOnline();
                     if (measureFirstOnline) { MarkStage("首次可达"); measureFirstOnline = false; }
                     recovery.Progress(); connect.Text = "运行中…";
                     state.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
@@ -170,6 +173,7 @@ internal static partial class Program
         private void OnCoreExit(Process started)
         {
             if (!Object.ReferenceEquals(running, started) || Object.ReferenceEquals(completedProcess, started)) return;
+            hideAfterStartup=false;
             completedProcess = started; EndCounting();
             timer.Stop(); stopping = false; connect.Text = "立即连接";
             int code = -1;
@@ -185,6 +189,7 @@ internal static partial class Program
             }
             else if (recovery.AuthenticationFailed)
             {
+                if (preferences.NotifyFailed) Notice("认证失败，请检查校园网账号及网络状态。",true);
                 SetAuthState(ConnectionStates.AuthState.Failed, "认证失败，进程已退出；服务器会话状态未知。", DesktopTheme.ToneFail);
                 activeTask = null;
             }

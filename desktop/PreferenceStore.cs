@@ -21,13 +21,25 @@ internal static class PreferenceStore
     internal static void Save(DesktopPreferences settings)
     {
         using (var key = Registry.CurrentUser.CreateSubKey(Path))
-            settings.Write((name, value) => key.SetValue(name, value, RegistryValueKind.DWord));
+        {
+            Action<string,int> write = (name,value) => key.SetValue(name,value,RegistryValueKind.DWord);
+            settings.Write(write);
+            settings.WriteExperience(write);
+        }
     }
 
     private static object ReadValue(string name)
     {
         using (var key = Registry.CurrentUser.OpenSubKey(Path))
             return key == null ? null : key.GetValue(name);
+    }
+
+    internal static bool TakeTrayHint()
+    {
+        if (Object.Equals(ReadValue("TrayHintShown"),1)) return false;
+        using (var key = Registry.CurrentUser.CreateSubKey(Path))
+            key.SetValue("TrayHintShown",1,RegistryValueKind.DWord);
+        return true;
     }
 
     internal static string LoadDaily() { return ReadValue("Daily") as string; }
