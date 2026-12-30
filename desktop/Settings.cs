@@ -43,10 +43,12 @@ internal static partial class Program
 #else
                 string version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
 #endif
-#if CHEZHI_LICENSED
-                return version + " · 授权候选版 · 核心 " + CoreHash.Substring(0, 10);
+#if (CHEZHI_LICENSE_UI_TEST || CHEZHI_LICENSED_TEST) && !CHEZHI_LOCAL_PORTABLE_V1
+                return version + " · 测试版";
+#elif CHEZHI_LICENSED
+                return version + " · 授权候选版";
 #else
-                return version + " · 源码构建 · 核心 " + CoreHash.Substring(0, 10);
+                return version + " · 源码构建";
 #endif
             }
         }
@@ -148,13 +150,9 @@ internal static partial class Program
 #endif
             if (isSelfTest)
                 summary="在线核验已通过。卡密实际有效期：永久有效。\r\n离线授权至 2026-12-19 12:18（剩余约 163 小时 36 分钟）";
-            var view = new PreferencesPage(preferences, startup, updateSelection, updatesConfigured, summary);
-            if (!checkLayout)
-            {
-                var note = new PageGroup(view.Body,"自动连接状态");
-                note.Add("启动检查", (startupNote ?? (loadedCredential ? "已保存账号，启动时将核验授权及网络环境。" : "尚未保存账号。")),
-                    PageControls.PageButton("账号设置",delegate { Navigate(Workspace.Account); }));
-            }
+            var view = new PreferencesPage(preferences, startup, updateSelection, updatesConfigured, summary,
+                startupNote ?? (loadedCredential ? "已保存账号，启动时将核验授权及网络环境。" : "尚未保存账号。"),
+                delegate { Navigate(Workspace.Account); });
             if (checkLayout) { using(view.Window) CheckSettingsLayout(view.Window,view.Body,view.Apply); return; }
             Func<bool> saveDraft=delegate {
                 if(resourcesDisposed || isSelfTest) return false;
@@ -219,7 +217,7 @@ internal static partial class Program
             view.Apply.Click+=delegate {
                 if(saveDraft()) { leavePreferences=null; Navigate(Workspace.Home); Feedback("设置已保存。"); }
             };
-            leavePreferences=delegate {
+            Func<bool> confirmDraft=delegate {
                 bool? currentUpdates=updateSelection;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                 currentUpdates=initialUpdates;
@@ -230,9 +228,10 @@ internal static partial class Program
                         "未保存的设置",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button3);
                     if(answer==DialogResult.Cancel || (answer==DialogResult.Yes && !saveDraft())) return false;
                 }
-                leavePreferences=null;
                 return true;
             };
+            leavePreferences=confirmDraft;
+            view.Window.Disposed+=delegate { if(leavePreferences==confirmDraft) leavePreferences=null; };
             ShowDetail(view.Window,5);
         }
 
@@ -394,7 +393,7 @@ internal static partial class Program
             FlowLayoutPanel body;
             var page=PageControls.DetailPanel("关于澈知",out body);
             var intro=new PageGroup(body,"澈知科技",true);
-            intro.Add("校园网客户端",BuildLabel+"   ·   构建 "+SourceRevision);
+            intro.Add("校园网客户端",BuildLabel);
             var support=new PageGroup(body,"帮助与维护");
 #if CHEZHI_UPDATE_PREVIEW
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -414,13 +413,13 @@ internal static partial class Program
 #endif
             support.Add("使用指南与许可","了解首次连接、服务恢复和第三方组件许可。",PageControls.PageButton("阅读说明",ShowAbout));
             var app=new PageGroup(body,"");
-            app.Add("退出澈知","退出会停止认证。只想收起窗口，请点击右上角的关闭按钮。",PageControls.PageButton("退出程序",delegate { exitRequested=true; Close(); }));
+            app.Add("退出澈知","退出会停止认证。关闭窗口时的行为可在设置中调整。",PageControls.PageButton("退出程序",delegate { exitRequested=true; Close(); }));
             ShowDetail(page,6);
         }
 
         private void ShowAbout()
         {
-            string text = "澈知科技 " + BuildLabel + " · 提交 " + SourceRevision + "\r\n\r\n使用指南\r\n\r\n【首次连接】\r\n1. 在天翼客户端里断开并完全退出，关闭移动热点；\r\n2. 输入校园网账号和密码，点击“立即连接”；\r\n3. 如提示天翼后台服务仍在运行，按提示确认管理员操作，程序会继续连接；\r\n4. 连接成功后，到 Windows 设置开启移动热点即可共享。\r\n\r\n【状态说明】\r\n· “正在等待接入校园网”：还没检测到校园网，请检查网线/Wi-Fi；\r\n· “已联网”：正在沿用现有校园网会话，可直接上网。本次未重新验证账号密码；\r\n  程序会保持运行，该会话失效后自动用你保存的账号重新认证；\r\n· “已认证”：本程序已完成认证并持续保持在线。\r\n\r\n【日常使用】\r\n· 关闭窗口＝最小化到托盘继续运行，双击托盘图标可重新打开；\r\n· 退出请用托盘菜单的“退出程序”；\r\n· 想换回官方客户端：先关热点、停止认证，再点“恢复天翼”；\r\n· 电脑重启后可直接点击“立即连接”。如需单独切换服务，可使用“准备连接”。\r\n\r\n【账号安全】\r\n· 账号密码用当前 Windows 用户加密保存，仅本人可读取；\r\n· 输入框右侧“显示”可查看密码，托盘菜单可删除保存记录；\r\n· 运行期间凭据仍会短暂存在于内存中。\r\n\r\n【风险须知】\r\n认证协议为明文 HTTP，密码的加密密钥内嵌于所有客户端中——同一校园网内的窃听者抓到登录报文即可还原密码。请勿在其它场合复用本密码。\r\n\r\n———— 以下为第三方组件许可 ————\r\n\r\n";
+            string text = "澈知科技 " + BuildLabel + " · 核心 " + CoreHash.Substring(0,10) + " · 提交 " + SourceRevision + "\r\n\r\n使用指南\r\n\r\n【首次连接】\r\n1. 在天翼客户端里断开并完全退出，关闭移动热点；\r\n2. 输入校园网账号和密码，点击“立即连接”；\r\n3. 如提示天翼后台服务仍在运行，按提示确认管理员操作，程序会继续连接；\r\n4. 连接成功后，可按需开启 Windows 移动热点，并在手机上单独验证联网。\r\n\r\n【状态说明】\r\n· “正在等待接入校园网”：还没检测到校园网，请检查网线/Wi-Fi；\r\n· “已联网”：沿用现有会话时，本次未重新验证账号密码；\r\n  程序会保持运行，该会话失效后自动用你保存的账号重新认证；\r\n· “已认证”：本程序已完成认证。互联网是否可用请查看网络状态。\r\n\r\n【日常使用】\r\n· 默认关闭窗口后在托盘继续运行，可在设置中调整，双击托盘图标可重新打开；\r\n· 退出请用托盘菜单的“退出程序”；\r\n· 想换回官方客户端：先关热点、停止认证，再点“恢复天翼”；\r\n· 电脑重启后可直接点击“立即连接”。如需单独切换服务，可使用“准备连接”。\r\n\r\n【账号安全】\r\n· 账号密码用当前 Windows 用户加密保存，仅本人可读取；\r\n· 输入框右侧“显示”可查看密码，失焦或 10 秒后自动隐藏，可在账号页清除保存记录；\r\n· 运行期间凭据仍会短暂存在于内存中。\r\n\r\n【风险须知】\r\n认证协议为明文 HTTP，密码的加密密钥内嵌于所有客户端中——同一校园网内的窃听者抓到登录报文即可还原密码。请勿在其它场合复用本密码。\r\n\r\n———— 以下为第三方组件许可 ————\r\n\r\n";
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(LicenseResource))
             using (var reader = s == null ? null : new StreamReader(s, Encoding.UTF8))
             {

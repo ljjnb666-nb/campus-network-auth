@@ -53,6 +53,7 @@ internal static partial class Program
                  hotspotSummary=="热点 0 台" ? "暂无设备，请核对手机连接的热点名称。" : "请核对共享来源，手机联网尚未验证。");
         }
         private Button recoverEntry;
+        private DateTime? lastHotspotCheck;
         private string hotspotSummary = "热点待检查";
         private static FlowLayoutPanel SupportArea()
         {
@@ -334,7 +335,9 @@ internal static partial class Program
                 if (resourcesDisposed || hotspotReading.IsDisposed ||
                     epoch != networkEvidence.Epoch) return;
                 hotspotSummary = summary;
-                hotspotReading.Text = summary+" · "+DateTime.Now.ToString("HH:mm:ss");
+                lastHotspotCheck = DateTime.Now;
+                hotspotReading.Text = summary+" · "+lastHotspotCheck.Value.ToString("HH:mm:ss");
+                RefreshTray();
                 UpdateHotspotHealth();
             }
             finally { readingHotspot = false; }

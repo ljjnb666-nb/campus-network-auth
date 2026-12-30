@@ -26,7 +26,7 @@ internal static partial class Program
             traySummary.Text=title;
             string text="澈知 · "+title;
             if(counters.InSession) text+="\n在线 "+(int)onlineClock.Elapsed.TotalHours+" 小时 "+onlineClock.Elapsed.Minutes+" 分";
-            if (ForegroundMetrics && !String.IsNullOrEmpty(hotspotSummary)) text+="\n"+hotspotSummary;
+            if (lastHotspotCheck.HasValue) text+="\n"+hotspotSummary+" · "+lastHotspotCheck.Value.ToString("MM-dd HH:mm");
             tray.Text=text.Length<=63 ? text : text.Substring(0,62)+"…";
             Color badge=state.Auth==ConnectionStates.AuthState.Failed ? DesktopTheme.ToneFail :
                 state.Auth==ConnectionStates.AuthState.RetryScheduled || (!online && counters.InSession) ? DesktopTheme.ToneWarn :

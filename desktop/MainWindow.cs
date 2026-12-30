@@ -517,7 +517,7 @@ internal static partial class Program
                 if (control is Label || control is Button || control is CheckBox || control is TextBox ||
                     control is ComboBox || control is StatusPill)
                     control.FontChanged += delegate { QueueAdaptiveLayout(); };
-            connect.TextChanged += delegate { QueueAdaptiveLayout(); };
+            connect.TextChanged += delegate { RefreshAccount(); QueueAdaptiveLayout(); };
             stop.TextChanged += delegate { QueueAdaptiveLayout(); };
             AcceptButton = connect;
 

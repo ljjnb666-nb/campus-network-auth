@@ -1,6 +1,9 @@
 internal sealed class NetworkReport
 {
-    internal string Adapter, Dns, Hotspot, Monitor;
+    internal string Adapter { get; set; }
+    internal string Dns { get; set; }
+    internal string Hotspot { get; set; }
+    internal string Monitor { get; set; }
     internal bool HasRoute, Virtual, Resolved;
 
     internal string Advice(bool internet)

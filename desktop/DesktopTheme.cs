@@ -4,7 +4,7 @@ internal enum ButtonKind { Primary, Normal, Inline, Danger, DangerFilled }
 
 internal static class DesktopTheme
 {
-    internal static bool Dark;
+    internal static bool Dark { get; set; }
     internal static Color Ink { get { return Dark ? Color.FromArgb(227,234,248) : Color.FromArgb(23,30,54); } }
     internal static Color AccentSurface { get { return Dark ? Color.FromArgb(39,54,82) : Color.FromArgb(237,244,255); } }
     internal static Color FormBgColor { get { return Dark ? Color.FromArgb(21,26,37) : Color.FromArgb(247,248,255); } }

@@ -69,6 +69,14 @@ internal static class CandidateTrust {
         $mismatch=Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive
         if ($mismatch) { throw "Compiler inputs differ from desktop/Sources.psd1 in $folder ($($mismatch.InputObject -join ', '))" }
     }
+    $uxProbe=Join-Path $temp 'DesktopExperienceSmoke.exe'
+    $uxSources=(@('Program.cs') + $inputsManifest.Shared + @('scripts/DesktopExperienceSmoke.cs','updater/desktop/DesktopUpdateHealth.cs')) |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:exe /platform:x64 /main:DesktopExperienceSmoke "/out:$uxProbe" $refs $uxSources
+    if ($LASTEXITCODE) { throw 'Desktop experience probe compilation failed' }
+    & $uxProbe (Join-Path $temp 'isolated-empty-account')
+    if ($LASTEXITCODE) { throw "Desktop experience probe failed ($LASTEXITCODE)" }
+
     $sources=(@('Program.cs') + $inputsManifest.Shared + $inputsManifest.Licensed) | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     # The reusable UI must compile without Program, the license gate or the updater.
     $uiFiles=@('DesktopTheme','ControlDrawing','ButtonLayout','ResponsiveLayout','Controls',

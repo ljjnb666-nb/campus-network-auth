@@ -13,13 +13,14 @@ internal sealed class PreferencesPage
     private readonly CheckBox rememberWindow, followTheme, binaryUnits, latency, chart, retry, auto;
 
     internal PreferencesPage(DesktopPreferences preferences, bool startup,
-        bool? updateSelection, bool updatesConfigured, string summary)
+        bool? updateSelection, bool updatesConfigured, string summary, string startupStatus, Action openAccount)
     {
         Window = PageControls.DetailPanel("偏好设置", out Body);
         var connection = new PageGroup(Body, "启动与连接");
         Login = PageControls.Option(connection, "登录时启动", "登录 Windows 后打开澈知。", startup);
         auto = PageControls.Option(connection, "自动连接", "启动后使用已保存的账号。切换服务仍需确认。", preferences.AutoConnect);
         retry = PageControls.Option(connection, "断线重试", "网络探测失败后最多重试两次。", preferences.Reconnect);
+        connection.Add("启动检查",startupStatus,PageControls.PageButton("账号设置",openAccount));
         var display = new PageGroup(Body, "网络显示");
         chart = PageControls.Option(display, "实时网速", "在主页显示最近 60 秒的上传和下载曲线。", preferences.Chart);
         rememberWindow=PageControls.Option(display,"记住窗口位置","在可用显示器上恢复上次窗口大小和位置。",preferences.RememberWindow);

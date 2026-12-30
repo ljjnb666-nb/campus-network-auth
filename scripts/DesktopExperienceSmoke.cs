@@ -1,0 +1,84 @@
+using System;
+using System.Diagnostics;
+using System.Windows.Forms;
+
+// Exercise only form layout and synthetic counters. Never launch the service or core.
+internal static class DesktopExperienceSmoke
+{
+    private static bool CheckReceipt(string display, string reply, string expected)
+    {
+        string nonce = new string('a', 64);
+        var start = new ProcessStartInfo(Application.ExecutablePath, "--chezhi-update-health " + nonce) {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true
+        };
+        if (display == null) start.EnvironmentVariables.Remove("CHEZHI_UPDATE_DISPLAY");
+        else start.EnvironmentVariables["CHEZHI_UPDATE_DISPLAY"] = display;
+        using (var child = Process.Start(start))
+        {
+            child.StandardInput.Write(reply + "\n");
+            child.StandardInput.Close();
+            if (!child.WaitForExit(5000)) { child.Kill(); return false; }
+            return child.ExitCode == 0 &&
+                child.StandardOutput.ReadLine() == "health-v1 1.0.4 " + nonce &&
+                child.StandardOutput.ReadLine() == expected;
+        }
+    }
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args.Length == 2)
+        {
+            string nonce = DesktopUpdateHealth.GetNonce(args);
+            if (nonce == null) return 3;
+            bool committed = DesktopUpdateHealth.WaitForCommit("1.0.4", nonce);
+            if (committed != (DesktopUpdateHealth.StartupDisplay != null)) return 4;
+            Console.WriteLine(DesktopUpdateHealth.StartupDisplay ?? "none");
+            return 0;
+        }
+        if (!CheckReceipt("installed", "abort", "none") ||
+            !CheckReceipt(null, "commit", "confirmed") ||
+            !CheckReceipt("restored", "commit", "restored") ||
+            !CheckReceipt("unchanged", "commit", "unchanged") ||
+            !CheckReceipt("installed", "commit", "installed")) return 5;
+        Console.WriteLine("UPDATE_DISPLAY_HANDSHAKE_PASS");
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        foreach (bool dark in new[] { false, true })
+        {
+            DesktopTheme.Dark = dark;
+            var saved = new DesktopPreferences(true, false, true, false,
+                quietStart:true, closeToTray:false, notifyConnected:true, notifyOffline:false,
+                notifyFailed:true, notifyRestored:false, trayHint:true, binaryUnits:true,
+                rememberWindow:false, followTheme:dark);
+            var page = new PreferencesPage(saved, false, true, true, null, "test", delegate { });
+            using (page.Window)
+            {
+                if (page.Changed(saved, false, true)) return 6;
+                page.Login.Checked = true;
+                if (!page.Changed(saved, false, true)) return 7;
+                page.Login.Checked = false;
+                page.Updates.Checked = false;
+                if (!page.Changed(saved, false, true)) return 8;
+                page.Updates.Checked = true;
+                page.Reload(DesktopPreferences.Defaults);
+                if (!page.Changed(saved, false, true)) return 9;
+                page.Reload(saved);
+                if (page.Changed(saved, false, true)) return 10;
+            }
+            using (var window = new Program.MainWindow(args[0], true))
+            {
+                window.ShowInTaskbar = false;
+                window.Opacity = 0;
+                window.Show();
+                Application.DoEvents();
+                if (!window.CheckAdaptiveLayoutForTest()) return 1;
+                window.ShowPreferences();
+                if (!window.CheckNetworkMetricsForTest()) return 2;
+                Console.WriteLine("DESKTOP_EXPERIENCE_PASS dark=" + dark);
+            }
+        }
+        return 0;
+    }
+}

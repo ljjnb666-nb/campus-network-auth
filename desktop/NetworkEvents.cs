@@ -56,7 +56,9 @@ internal static partial class Program
             recovery.ObserveConnectivity(false,0);
             idleMonitor.Invalidate();
             ResetLinkMetrics(); counters.ResetBaseline(); lastHotspotSample = -15000;
+            lastHotspotCheck = null;
             hotspotSummary = "热点待检查";
+            RefreshTray();
             hotspotReading.Text = hotspotSummary;
             if(ForegroundMetrics) RefreshHotspotAsync();
 #if CHEZHI_LICENSED
