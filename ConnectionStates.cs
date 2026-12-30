@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using CorePhase = ConnectionStates.CoreState;
 
 // 领域状态模型（V1.2.0）：连接状态、网络状态、核心进程状态、官方服务状态
 // 与"操作结果"彻底分离——操作成功（保存/删除/服务切换）不再被显示为"已连接"。
@@ -115,15 +116,50 @@ internal sealed class ConnectionState
         ConnectionStates.AuthState[] allowed;
         if (!AllowedFrom.TryGetValue(auth, out allowed) || Array.IndexOf(allowed, next) < 0)
         {
-            RejectedTransitions.Add(auth + "->" + next);
-            if (RejectedTransitions.Count > 200) RejectedTransitions.RemoveAt(0);
-            return false;
+            return Reject(auth + "->" + next);
         }
+        if (next == ConnectionStates.AuthState.Idle || next == ConnectionStates.AuthState.LoggingOut ||
+            next == ConnectionStates.AuthState.RetryScheduled || next == ConnectionStates.AuthState.Failed)
+            network = ConnectionStates.NetworkState.Unknown;
         auth = next;
         return true;
     }
 
-    internal void SetCore(ConnectionStates.CoreState next) { core = next; }
+    private bool Reject(string edge)
+    {
+        RejectedTransitions.Add(edge);
+        if (RejectedTransitions.Count > 200) RejectedTransitions.RemoveAt(0);
+        return false;
+    }
+
+    // A new owner must go through Starting. Late callbacks cannot resurrect an exited core.
+    internal bool TrySetCore(CorePhase next)
+    {
+        if (core == next) return true;
+        bool allowed;
+        switch (core)
+        {
+            case CorePhase.NotStarted:
+            case CorePhase.Exited:
+            case CorePhase.Crashed:
+                allowed = next == CorePhase.Starting;
+                break;
+            case CorePhase.Starting:
+                allowed = next == CorePhase.Running || next == CorePhase.Exited || next == CorePhase.Crashed;
+                break;
+            case CorePhase.Running:
+                allowed = next == CorePhase.Stopping || next == CorePhase.Exited || next == CorePhase.Crashed;
+                break;
+            case CorePhase.Stopping:
+                allowed = next == CorePhase.Exited || next == CorePhase.Crashed;
+                break;
+            default: allowed = false; break;
+        }
+        if (!allowed) return Reject("Core:" + core + "->" + next);
+        core = next;
+        if (next != CorePhase.Running) network = ConnectionStates.NetworkState.Unknown;
+        return true;
+    }
     internal void SetNetwork(ConnectionStates.NetworkState next) { network = next; }
     internal void SetService(ConnectionStates.ServiceState next) { service = next; }
 

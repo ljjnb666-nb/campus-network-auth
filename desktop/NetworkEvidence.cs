@@ -21,9 +21,15 @@ internal sealed class NetworkEvidence
 
     internal bool Current(long now) { return acceptedEpoch == Epoch && Fresh(LastReceived, now); }
 
+    internal bool AcceptsProbe(int observedEpoch, long received, long now, bool suspended)
+    {
+        return !suspended && observedEpoch == Epoch && Fresh(received, now) &&
+            (acceptedEpoch != observedEpoch || received >= LastReceived);
+    }
+
     internal bool TryRecord(int observedEpoch, long received, long now, bool suspended)
     {
-        if (suspended || observedEpoch != Epoch || !Fresh(received, now)) return false;
+        if (!AcceptsProbe(observedEpoch, received, now, suspended)) return false;
         acceptedEpoch = observedEpoch;
         LastReceived = received;
         return true;

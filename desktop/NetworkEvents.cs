@@ -23,12 +23,21 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
-        private async void RetryTimerTick(object sender, EventArgs e)
+        private void RetryTimerTick(object sender, EventArgs e) { RunRetry(false); }
+
+        private async void RunRetry(bool immediate)
         {
-            if (!retryTimer.Enabled) return;
+            if (!retryTimer.Enabled || userStopped || exitRequested || powerSuspended || serviceBusy ||
+                stopping || connectCheckPending || activeTask == null || isSelfTest || resourcesDisposed ||
+                state.Auth != ConnectionStates.AuthState.RetryScheduled) return;
+            long now = evidenceClock.ElapsedMilliseconds;
+            if (!recovery.TryConsume(now, immediate))
+            {
+                // A timer message already queued before suspend can arrive after rearming.
+                if (recovery.Waiting) retryTimer.Interval = (int)Math.Max(1, recovery.Deadline - now);
+                return;
+            }
             retryTimer.Stop();
-            if (userStopped || exitRequested || powerSuspended || serviceBusy || stopping || activeTask == null ||
-                state.Auth != ConnectionStates.AuthState.RetryScheduled || isSelfTest) { RefreshOperationPermissions(); return; }
             await CheckAndStartAsync(taskGeneration);
         }
 
@@ -118,14 +127,16 @@ internal static partial class Program
             {
                 if (suspended)
                 {
+                    recovery.Pause();
                     retryTimer.Stop();
+                    RefreshHomeMessage();
                     SetStatus("系统即将休眠，唤醒后继续自动重试。", DesktopTheme.ToneWarn);
                 }
                 else ArmAutoRetry();
             }
             else if (connectCheckPending)
             {
-                userStopped = true; activeTask = null; retryTimer.Stop();
+                userStopped = true; activeTask = null; retryTimer.Stop(); recovery.Cancel();
                 state.SetHandoff(ConnectionStates.HandoffState.None);
                 SetAuthState(ConnectionStates.AuthState.Idle, "系统电源状态变化，已取消待执行连接或重试，请重新连接。", DesktopTheme.ToneWarn);
             }

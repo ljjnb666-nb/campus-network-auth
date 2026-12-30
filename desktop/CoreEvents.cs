@@ -63,6 +63,9 @@ internal static partial class Program
                 bool stopEvent = token == "stop_accepted" || token == "stop_channel_failed";
                 if (stopEvent && !stopping) return;
                 if ((stopping || userStopped || recovery.Terminal) && !stopEvent) return;
+                // A previous adapter's queued probe must not demote the new session either.
+                if ((token == "network_required" || token == "network_unknown" || token == "wait_network") &&
+                    !networkEvidence.AcceptsProbe(observedEpoch, receivedAt, evidenceClock.ElapsedMilliseconds, powerSuspended)) return;
                 if ((token == "network_online" || token == "online") &&
                     !networkEvidence.TryRecord(observedEpoch, receivedAt, evidenceClock.ElapsedMilliseconds, powerSuspended)) return;
                 if (token == "core_failed")
@@ -119,7 +122,8 @@ internal static partial class Program
                 {
                     EndCounting();
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown);
-                    var next = state.Auth == ConnectionStates.AuthState.Authenticated || state.Auth == ConnectionStates.AuthState.AuthenticatedBySession
+                    var next = state.Auth == ConnectionStates.AuthState.Reauthenticating ||
+                        state.Auth == ConnectionStates.AuthState.Authenticated || state.Auth == ConnectionStates.AuthState.AuthenticatedBySession
                         ? ConnectionStates.AuthState.Reauthenticating : ConnectionStates.AuthState.Authenticating;
                     SetAuthState(next, "正在认证……", DesktopTheme.ToneBusy, true);
                     return;
@@ -149,7 +153,7 @@ internal static partial class Program
                 }
                 else if (token == "wait_network")
                 {
-                    recovery.Progress(); state.SetNetwork(ConnectionStates.NetworkState.Unknown);
+                    EndCounting(); recovery.Progress(); state.SetNetwork(ConnectionStates.NetworkState.Unknown);
                     SetAuthState(ConnectionStates.AuthState.WaitingForNetwork, "正在等待接入校园网……请确认电脑已连上校园网的 Wi-Fi 或网线。", DesktopTheme.ToneBusy, true);
                 }
                 else if (token == "online")
@@ -179,7 +183,7 @@ internal static partial class Program
             int code = -1;
             try { code = started.ExitCode; } catch { }
             bool crashed = code != 0 && !recovery.AuthenticationFailed && !userStopped;
-            state.SetCore(crashed ? ConnectionStates.CoreState.Crashed : ConnectionStates.CoreState.Exited);
+            state.TrySetCore(crashed ? ConnectionStates.CoreState.Crashed : ConnectionStates.CoreState.Exited);
             state.SetNetwork(ConnectionStates.NetworkState.Unknown);
             if (userStopped)
             {
@@ -193,16 +197,11 @@ internal static partial class Program
                 SetAuthState(ConnectionStates.AuthState.Failed, "认证失败，进程已退出；服务器会话状态未知。", DesktopTheme.ToneFail);
                 activeTask = null;
             }
-            else if (crashed || (!userStopped && code == 0))
+            else
             {
                 state.Failure = recovery.NetworkFailed ? ConnectionStates.FailureKind.Network : ConnectionStates.FailureKind.Runtime;
                 SetAuthState(ConnectionStates.AuthState.Failed, (recovery.NetworkFailed ? "网络探测失败" : "认证核心运行中断") + "（退出码 " + code + "），服务器会话状态未知。", DesktopTheme.ToneFail);
                 ScheduleAutoRetry();
-            }
-            else
-            {
-                SetAuthState(ConnectionStates.AuthState.Idle, "认证已停止。服务器上的会话可能稍后才释放。", DesktopTheme.ToneWarn);
-                activeTask = null;
             }
             RefreshOperationPermissions();
             if (closingAfterStop) { closingAfterStop = false; Close(); }
@@ -226,7 +225,7 @@ internal static partial class Program
             }
             if (stopping) return;
             stopping = true; grace = Stopwatch.StartNew(); RefreshOperationPermissions();
-            state.SetCore(ConnectionStates.CoreState.Stopping);
+            state.TrySetCore(ConnectionStates.CoreState.Stopping);
             SetAuthState(ConnectionStates.AuthState.LoggingOut, "正在停止认证……", DesktopTheme.ToneWarn, true);
             timer.Start();
             bool sent = RequestStop(running);

@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Failure = ConnectionStates.FailureKind;
+using Core = ConnectionStates.CoreState;
 using Plan = ConnectionRecovery.Plan;
 using Result = LicenseReview.Action;
 
@@ -10,6 +11,54 @@ internal static class DesktopPolicySmoke
     private static void Check(bool ok, string reason)
     {
         if (!ok) throw new InvalidOperationException(reason);
+    }
+
+    private static void CoreTransitions()
+    {
+        int count = 0;
+        foreach (Core from in Enum.GetValues(typeof(Core)))
+        foreach (Core to in Enum.GetValues(typeof(Core)))
+        {
+            var state = new ConnectionState();
+            if (from != Core.NotStarted) Check(state.TrySetCore(Core.Starting), "begin launch");
+            if (from != Core.NotStarted && from != Core.Starting)
+            {
+                Check(state.TrySetCore(Core.Running), "launch");
+                Check(state.TrySetCore(from), "setup");
+            }
+            bool expected = from == to ||
+                (to == Core.Starting && (from == Core.NotStarted || from == Core.Exited || from == Core.Crashed)) ||
+                (to == Core.Running && from == Core.Starting) ||
+                (to == Core.Stopping && from == Core.Running) ||
+                ((to == Core.Crashed || to == Core.Exited) &&
+                    (from == Core.Starting || from == Core.Running || from == Core.Stopping));
+            Check(state.TrySetCore(to) == expected && state.Core == (expected ? to : from) &&
+                state.RejectedTransitions.Count == (expected ? 0 : 1), from + " -> " + to);
+            count++;
+        }
+        var stopped = new ConnectionState();
+        for (int i=0; i<500; i++) Check(!stopped.TrySetCore(Core.Running), "late running");
+        Check(stopped.RejectedTransitions.Count == 200, "bounded rejects");
+        Console.WriteLine("PASS core transition matrix cases=" + count);
+    }
+
+    private static void RetryOwnership()
+    {
+        var r = new ConnectionRecovery();
+        r.Fail(Failure.Network);
+        Check(r.Schedule(true,true,false,false) == Plan.StartTimer && r.Arm(50), "arm");
+        Check(!r.Arm(400) && r.Deadline == 10050 &&
+            r.Schedule(true,true,false,false) == Plan.AlreadyScheduled && r.Attempts == 1, "duplicate exit");
+        r.Pause();
+        Check(!r.TryConsume(12000,true) && r.Arm(12000), "pause/resume");
+        Check(!r.TryConsume(21999,false) && r.TryConsume(22000,false) &&
+            r.Checking && !r.TryConsume(22000,true), "old timer and double click");
+        r.BeginRun();
+        r.Fail(Failure.Network);
+        Check(r.Schedule(true,true,false,false) == Plan.StartTimer && r.Arm(30000) &&
+            r.TryConsume(30001,true) && !r.TryConsume(70000,false), "manual retry consumes timer");
+        r.Cancel();
+        Check(!r.Checking && !r.Arm(80000) && !r.TryConsume(90000,true), "cancel final");
     }
 
     private static void Recovery()
@@ -58,6 +107,8 @@ internal static class DesktopPolicySmoke
         e.Invalidate();
         Check(!e.Current(22) && !e.TryRecord(epoch, 30, 31, false), "stale callback");
         Check(e.TryRecord(e.Epoch, 30, 31, false), "fresh observation");
+        Check(!e.AcceptsProbe(epoch, 31, 32, false) && !e.AcceptsProbe(e.Epoch, 29, 32, false) &&
+            !e.TryRecord(e.Epoch, 29, 32, false) && e.LastReceived == 30, "out of order probes");
         e.Reset();
         Check(!e.Current(32), "old process evidence");
     }
@@ -155,6 +206,8 @@ internal static class DesktopPolicySmoke
 
     private static void Main()
     {
+        CoreTransitions();
+        RetryOwnership();
         Recovery();
         var stable = new ConnectionRecovery();
         stable.Fail(Failure.Network);

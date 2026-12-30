@@ -3,7 +3,41 @@
 internal sealed class ConnectionRecovery
 {
     internal const int Limit = 2;
-    internal enum Plan { Stop, WaitForResume, StartTimer }
+    internal enum Plan { Stop, WaitForResume, StartTimer, AlreadyScheduled }
+    private enum RetryPhase { None, Paused, Waiting, Checking, Cancelled }
+    private RetryPhase phase;
+    internal long Deadline { get; private set; }
+    internal bool Checking { get { return phase == RetryPhase.Checking; } }
+    internal bool Waiting { get { return phase == RetryPhase.Waiting; } }
+
+    internal void Pause()
+    {
+        if (!Waiting) return;
+        phase = RetryPhase.Paused;
+        Deadline = 0;
+    }
+
+    internal bool Arm(long now)
+    {
+        if (phase != RetryPhase.Paused || !NetworkFailed || DelayMilliseconds == 0) return false;
+        phase = RetryPhase.Waiting;
+        Deadline = now + DelayMilliseconds;
+        return true;
+    }
+
+    internal bool TryConsume(long now, bool immediate)
+    {
+        if (!Waiting || (!immediate && now < Deadline)) return false;
+        phase = RetryPhase.Checking;
+        Deadline = 0;
+        return true;
+    }
+
+    internal void Cancel()
+    {
+        phase = RetryPhase.Cancelled;
+        Deadline = 0;
+    }
 
     private ConnectionStates.FailureKind? failure;
     internal int Attempts { get; private set; }
@@ -31,6 +65,8 @@ internal sealed class ConnectionRecovery
     internal void BeginRun()
     {
         stableSince = lastStable = -1;
+        phase = RetryPhase.None;
+        Deadline = 0;
         failure = null;
         SawProgress = false;
     }
@@ -50,8 +86,10 @@ internal sealed class ConnectionRecovery
 
     internal Plan Schedule(bool enabled, bool hasTask, bool cancelled, bool suspended)
     {
+        if (phase != RetryPhase.None) return Plan.AlreadyScheduled;
         if (!enabled || !hasTask || cancelled || !NetworkFailed || Attempts >= Limit)
             return Plan.Stop;
+        phase = RetryPhase.Paused;
         Attempts++;
         return suspended ? Plan.WaitForResume : Plan.StartTimer;
     }

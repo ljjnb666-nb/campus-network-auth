@@ -456,7 +456,7 @@ internal static partial class Program
             return ok;
         }
 
-        internal bool CheckHandoffCancellationForTest()
+        internal bool CheckHandoffCancellationForTest(bool disableRetry = false)
         {
             // Exercise the actual asynchronous preflight with injected observations.
             // Never invoke authentication, elevation, or a real network operation.
@@ -465,12 +465,26 @@ internal static partial class Program
             userStopped = false;
             int generation = ++taskGeneration;
             observeHandoff = delegate { return new HandoffObservation(ConnectionStates.ServiceState.Running, 1); };
+            var original = preferences;
+            if (disableRetry)
+            {
+                recovery.BeginConnection();
+                recovery.Fail(ConnectionStates.FailureKind.Network);
+                if (recovery.Schedule(true,true,false,false) != ConnectionRecovery.Plan.StartTimer ||
+                    !recovery.Arm(0) || !recovery.TryConsume(10000,false)) return false;
+            }
             Task work = CheckAndStartAsync(generation);
             var clock = Stopwatch.StartNew();
             while (state.Handoff != ConnectionStates.HandoffState.WaitingForClient && !work.IsCompleted && clock.ElapsedMilliseconds < 3000)
             { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
             bool ok = state.Handoff == ConnectionStates.HandoffState.WaitingForClient && !connect.Enabled && stop.Enabled;
-            BeginStop();
+            if (disableRetry)
+            {
+                ApplyPreferences(new DesktopPreferences(false, true, false, false));
+                ok &= userStopped && !recovery.Checking && !retryTimer.Enabled && activeTask == null;
+                ApplyPreferences(original);
+            }
+            else BeginStop();
             observeHandoff = delegate { return new HandoffObservation(ConnectionStates.ServiceState.Stopped, 0); };
             while (!work.IsCompleted && clock.ElapsedMilliseconds < 6000)
             { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
@@ -528,7 +542,8 @@ internal static partial class Program
                 running = stub; completedProcess = null;
                 activeTask = new AuthTask("dummy-user", "dummy-pass", 1, false);
                 userStopped = false; stopping = false; recovery.BeginRun();
-                state.SetCore(ConnectionStates.CoreState.Running);
+                if (!state.TrySetCore(ConnectionStates.CoreState.Starting) ||
+                    !state.TrySetCore(ConnectionStates.CoreState.Running)) return false;
                 SetAuthState(ConnectionStates.AuthState.Authenticating, "test", DesktopTheme.ToneInfo);
                 OnCoreStatus(stub, "stop_accepted"); Application.DoEvents();
                 bool ok = state.Auth == ConnectionStates.AuthState.Authenticating;
@@ -537,6 +552,13 @@ internal static partial class Program
                 OnCoreStatus(stub, "auth_ok"); Application.DoEvents();
                 ok &= state.Auth == ConnectionStates.AuthState.Authenticated &&
                     state.Network == ConnectionStates.NetworkState.InternetAvailable;
+                OnCoreStatus(stub, "network_required");
+                networkEvidence.Invalidate();
+                OnCoreStatus(stub, "network_online"); Application.DoEvents();
+                ok &= state.Auth == ConnectionStates.AuthState.Authenticated &&
+                    state.Network == ConnectionStates.NetworkState.InternetAvailable;
+                OnCoreStatus(stub, "auth_start"); OnCoreStatus(stub, "auth_start"); Application.DoEvents();
+                ok &= state.Auth == ConnectionStates.AuthState.Reauthenticating;
                 OnCoreStatus(stub, "auth_failed"); Application.DoEvents();
                 OnCoreStatus(stub, "network_online"); Application.DoEvents();
                 ok &= state.Auth == ConnectionStates.AuthState.Failed && state.Network == ConnectionStates.NetworkState.Unknown;
@@ -550,6 +572,8 @@ internal static partial class Program
                 OnCoreStatus(stub, "network_online"); Application.DoEvents();
                 ok &= state.Auth == ConnectionStates.AuthState.Idle && state.Network == ConnectionStates.NetworkState.Unknown &&
                     activeTask == null && !retryTimer.Enabled && connect.Enabled && prepare.Enabled && restore.Enabled;
+                ok &= state.Core == ConnectionStates.CoreState.Exited && state.RejectedTransitions.Count == 0 &&
+                    !nextStep.Visible;
                 Console.WriteLine(ok ? "CORE_LIFECYCLE_PASS" : "CORE_LIFECYCLE_FAIL");
                 return ok;
             }
@@ -803,7 +827,7 @@ internal static partial class Program
                 !retryTimer.Enabled && connect.Enabled && !stop.Enabled;
         }
 
-        private async Task<bool> CheckPowerRetryForTestAsync()
+        internal async Task<bool> CheckPowerRetryForTestAsync()
         {
             var task = new AuthTask("dummy-user", "dummy-pass", 1, false);
             try
@@ -816,6 +840,8 @@ internal static partial class Program
                 SetAuthState(ConnectionStates.AuthState.Failed, "", DesktopTheme.ToneWarn);
                 ScheduleAutoRetry();
                 if (!retryTimer.Enabled || recovery.Attempts != 1) return false;
+                ScheduleAutoRetry();
+                if (!retryTimer.Enabled || recovery.Attempts != 1 || !Object.ReferenceEquals(activeTask, task)) return false;
 
                 await ApplyPowerTransitionAsync(true);
                 if (retryTimer.Enabled || !Object.ReferenceEquals(activeTask, task) || userStopped) return false;
@@ -823,10 +849,15 @@ internal static partial class Program
                 await ApplyPowerTransitionAsync(false);
                 if (!retryTimer.Enabled || retryTimer.Interval != 10000 || recovery.Attempts != 1) return false;
                 BeginStop();
-                if (activeTask != null || retryTimer.Enabled || !userStopped) return false;
+                if (activeTask != null || retryTimer.Enabled || !userStopped || recovery.Waiting) return false;
+                await ApplyPowerTransitionAsync(true);
+                await ApplyPowerTransitionAsync(false);
+                if (retryTimer.Enabled || activeTask != null || state.Auth != ConnectionStates.AuthState.Idle) return false;
 
                 userStopped = false;
                 activeTask = task;
+                recovery.BeginRun();
+                recovery.Fail(ConnectionStates.FailureKind.Network);
                 SetAuthState(ConnectionStates.AuthState.Authenticating, "", DesktopTheme.ToneInfo);
                 await ApplyPowerTransitionAsync(true);
                 SetAuthState(ConnectionStates.AuthState.Failed, "", DesktopTheme.ToneWarn);

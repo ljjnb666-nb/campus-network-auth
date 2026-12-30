@@ -333,7 +333,7 @@ internal static partial class Program
 
         private ModernButton nextStep;
         private readonly Timer presentationTimer=new Timer { Interval=1000 };
-        private long retryDeadline, feedbackUntil;
+        private long feedbackUntil;
         private string feedback, lastRecovery;
 
         private void Feedback(string message)
@@ -348,11 +348,11 @@ internal static partial class Program
 
         private void NextStep()
         {
-            if(retryTimer.Enabled) { RetryTimerTick(retryTimer,EventArgs.Empty); return; }
+            if(retryTimer.Enabled) { RunRetry(true); return; }
 #if CHEZHI_LICENSED
             if(authorizationLocked) { ShowLicenseCenter(); return; }
 #endif
-            if(recovery.AuthenticationFailed) Navigate(Workspace.Account);
+            if(state.Auth==ConnectionStates.AuthState.Failed && recovery.AuthenticationFailed) Navigate(Workspace.Account);
             else if(state.Handoff==ConnectionStates.HandoffState.PreparationRequired) Navigate(Workspace.Hotspot);
             else ShowNetworkPanel();
         }
@@ -365,7 +365,7 @@ internal static partial class Program
             bool retry=retryTimer.Enabled && state.Auth==ConnectionStates.AuthState.RetryScheduled;
             if(feedback==null && !retry) presentationTimer.Stop();
             else if(!presentationTimer.Enabled) presentationTimer.Start();
-            string message=retry ? "网络中断，"+Math.Max(0,(retryDeadline-now+999)/1000)+" 秒后重试（"+
+            string message=retry ? "网络中断，"+Math.Max(0,(recovery.Deadline-now+999)/1000)+" 秒后重试（"+
                 recovery.Attempts+"/"+ConnectionRecovery.Limit+"）。" : status.Text;
             if(activeTask!=null) message+="\r\n任务账号 "+MaskAccount(activeTask.Username);
             if(lastRecovery!=null && counters.InSession) message+=" · "+lastRecovery;
@@ -375,7 +375,7 @@ internal static partial class Program
 #if CHEZHI_LICENSED
                 authorizationLocked ? "软件授权" :
 #endif
-                recovery.AuthenticationFailed ? "检查账号" :
+                (state.Auth==ConnectionStates.AuthState.Failed && recovery.AuthenticationFailed) ? "检查账号" :
                 state.Handoff==ConnectionStates.HandoffState.PreparationRequired ? "查看切换步骤" :
                 state.Auth==ConnectionStates.AuthState.Failed || state.Handoff==ConnectionStates.HandoffState.Blocked ||
                 (counters.InSession && state.Network!=ConnectionStates.NetworkState.InternetAvailable) ? "网络诊断" : null;

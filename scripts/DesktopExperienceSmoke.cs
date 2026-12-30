@@ -28,6 +28,12 @@ internal static class DesktopExperienceSmoke
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--self-test-stub")
+        {
+            string line;
+            while ((line = Console.ReadLine()) != null && line != "STOP") { }
+            return 0;
+        }
         if (args.Length == 2)
         {
             string nonce = DesktopUpdateHealth.GetNonce(args);
@@ -73,9 +79,17 @@ internal static class DesktopExperienceSmoke
                 window.Opacity = 0;
                 window.Show();
                 Application.DoEvents();
+                if (!window.CheckCoreEventLifecycleForTest()) return 11;
+                var power = window.CheckPowerRetryForTestAsync();
+                var clock = Stopwatch.StartNew();
+                while (!power.IsCompleted && clock.ElapsedMilliseconds < 5000) Application.DoEvents();
+                if (!power.IsCompleted || !power.Result) return 12;
+                Console.WriteLine("RETRY_POWER_PASS");
                 if (!window.CheckAdaptiveLayoutForTest()) return 1;
                 window.ShowPreferences();
                 if (!window.CheckNetworkMetricsForTest()) return 2;
+                if (!window.CheckHandoffCancellationForTest()) return 13;
+                if (!window.CheckHandoffCancellationForTest(true)) return 14;
                 Console.WriteLine("DESKTOP_EXPERIENCE_PASS dark=" + dark);
             }
         }

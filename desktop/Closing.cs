@@ -139,6 +139,7 @@ internal static partial class Program
         private void CancelConnectionWork()
         {
             userStopped = true;
+            recovery.Cancel();
             taskGeneration++;
             retryTimer.Stop();
             activeTask = null;

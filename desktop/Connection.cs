@@ -226,16 +226,16 @@ internal static partial class Program
 
         private async Task CheckAndStartAsync(int generation)
         {
-            if (activeTask == null || userStopped || serviceBusy || exitRequested || powerSuspended || connectCheckPending) return;
+            if (HandoffCancelled(generation, true) || serviceBusy || connectCheckPending) return;
             if (!JournalAllowsNewAction())
             {
-                activeTask = null; retryTimer.Stop();
+                activeTask = null; retryTimer.Stop(); recovery.Cancel();
                 state.TrySetAuth(ConnectionStates.AuthState.Idle, "unresolved journal");
                 UpdateConnectionPill();
                 RefreshOperationPermissions();
                 return;
             }
-            bool automaticRetry = recovery.Attempts > 0;
+            bool automaticRetry = recovery.Checking;
             connectionClock.Restart();
             measureFirstOnline = true;
             MarkStage("开始");
@@ -258,7 +258,11 @@ internal static partial class Program
                 connectCheckPending = false;
                 if (!IsDisposed && !Disposing)
                 {
-                    if (!ready || HandoffCancelled(generation, true)) activeTask = null;
+                    if (!ready || HandoffCancelled(generation, true))
+                    {
+                        activeTask = null;
+                        if (recovery.Checking) recovery.Cancel();
+                    }
                     RefreshOperationPermissions();
                 }
             }
@@ -342,6 +346,8 @@ internal static partial class Program
 #endif
             if (isSelfTest && mode == "--ephemeral-auth") throw new InvalidOperationException("Offline test cannot authenticate.");
             if (running != null && !Object.ReferenceEquals(running, completedProcess)) return;
+            if (state.Core == ConnectionStates.CoreState.Starting || !state.TrySetCore(ConnectionStates.CoreState.Starting))
+                throw new InvalidOperationException("认证核心仍在处理中。");
             try
             {
                 if (running != null) { DisposeCoreProcess(running); running = null; }
@@ -359,7 +365,7 @@ internal static partial class Program
                 password.UseSystemPasswordChar = true; reveal.Text = "显示";
                 connect.Text = "连接中…"; RefreshOperationPermissions();
                 networkEvidence.Reset();
-                state.SetCore(ConnectionStates.CoreState.Running);
+                state.TrySetCore(ConnectionStates.CoreState.Running);
                 state.SetNetwork(ConnectionStates.NetworkState.Unknown);
                 SetAuthState(ConnectionStates.AuthState.Authenticating, "正在连接校园网……", DesktopTheme.ToneBusy, true);
                 Process started = running;
@@ -380,7 +386,7 @@ internal static partial class Program
             }
             catch (Exception ex)
             {
-                activeTask = null; state.SetCore(ConnectionStates.CoreState.Exited);
+                activeTask = null; state.TrySetCore(ConnectionStates.CoreState.Exited);
                 state.Failure = ConnectionStates.FailureKind.Runtime;
                 SetAuthState(ConnectionStates.AuthState.Failed, ex is ArgumentException ? ex.Message : "启动认证失败，请重试。", DesktopTheme.ToneFail);
                 SetStatus(ex is ArgumentException ? ex.Message : "启动认证失败，请重试。", DesktopTheme.ToneFail);
@@ -393,6 +399,7 @@ internal static partial class Program
         private void ScheduleAutoRetry()
         {
             var plan = recovery.Schedule(preferences.Reconnect, activeTask != null, userStopped || exitRequested || stopping, powerSuspended);
+            if (plan == ConnectionRecovery.Plan.AlreadyScheduled) return;
             if (plan == ConnectionRecovery.Plan.Stop)
             {
                 activeTask = null;
@@ -413,8 +420,7 @@ internal static partial class Program
         private void ArmAutoRetry()
         {
             int delay = recovery.DelayMilliseconds;
-            if (delay == 0) { retryTimer.Stop(); activeTask = null; return; }
-            retryDeadline=evidenceClock.ElapsedMilliseconds+delay;
+            if (!recovery.Arm(evidenceClock.ElapsedMilliseconds)) return;
             retryTimer.Stop(); retryTimer.Interval = delay; retryTimer.Start();
             presentationTimer.Start();
             RefreshOperationPermissions();
