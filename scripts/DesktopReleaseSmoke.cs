@@ -115,6 +115,10 @@ internal static class DesktopReleaseSmoke
         Check(UpdateHistory.ParseHint(hint) != null && UpdateHistory.ParseHint(hint+"x") == null &&
             UpdateHistory.ParseHint(hint.Replace("9.0.0","0.0.1")) == null &&
             UpdateHistory.ParseHint("0"+hint) == null, "download hint scope");
+        Check(UpdateHistory.FailureText(UpdateActivity.ReviewFailed)!=null &&
+            UpdateHistory.FailureText(UpdateActivity.Downloaded)==null &&
+            UpdateHistory.FailureText(UpdateActivity.Checked)==null &&
+            UpdateHistory.FailureText((UpdateActivity)999)==null, "typed failure diagnostic");
         var entry=UpdateHistory.Encode(UpdateActivity.Restored,"1.0.4",stamp);
         Check(UpdateHistory.Decode(entry).Contains("1.0.4") && UpdateHistory.Decode(entry+"x")==null &&
             UpdateHistory.Decode("20261230010203|Unknown|1.0.4")==null &&

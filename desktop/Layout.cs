@@ -433,7 +433,7 @@ internal static partial class Program
             string message=linkWait ?
                 "网络暂不可用，正在等待网线或 Wi-Fi 恢复（最多再等 " +
                 seconds+" 秒）。" :
-                retry ? "网络中断，"+seconds+" 秒后重试（"+
+                retry ? (diagnostics.LastFailure ?? "网络中断")+"，"+seconds+" 秒后重试（"+
                 recovery.Attempts+"/"+ConnectionRecovery.Limit+"）。" : status.Text;
             if(activeTask!=null) message+="\r\n任务账号 "+MaskAccount(activeTask.Username);
             if(lastRecovery!=null && counters.InSession) message+=" · "+lastRecovery;

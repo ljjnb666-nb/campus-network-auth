@@ -59,6 +59,9 @@ internal static class DesktopEnduranceSmoke
             Check(session.Schedule(true)==ConnectionRecovery.Plan.StartTimer && session.Recovery.Arm(now),"scheduled");
             int wait;
             Check(!session.TryRetry(Auth.RetryScheduled,true,now+10000,false,out wait) && wait==1000,"link wait");
+            Check(session.Recovery.MayWakeForLink(false,now+10001) &&
+                !session.Recovery.MayWakeForLink(true,now+10001) &&
+                !session.Recovery.MayWakeForLink(false,now+9999),"link wake gate");
             Check(session.TryRetry(Auth.RetryScheduled,false,now+11000,false,out wait) &&
                 !session.TryRetry(Auth.RetryScheduled,false,now+11000,true,out wait),"retry admission");
             session.Cancel();
@@ -138,6 +141,32 @@ internal static class DesktopEnduranceSmoke
         }
         Check(history.IncidentCount==5 && history.IncidentHistory.Contains("9999") &&
             !history.IncidentHistory.Contains("9994"),"incident eviction");
+        var sample = new SessionDiagnostics();
+        sample.BeginAttempt(true);
+        sample.AddDuration(SessionDiagnostics.Stage.Authorization,20);
+        sample.AddDuration(SessionDiagnostics.Stage.Authorization,7);
+        sample.AddDuration(SessionDiagnostics.Stage.Environment,31);
+        sample.AddDuration(SessionDiagnostics.Stage.Core,12);
+        Check(sample.Durations.Contains("27 ms") && sample.Durations.Contains("31 ms") &&
+            sample.Durations.Contains("12 ms"),"stage totals");
+        sample.Online(start);
+        sample.Online(start);
+        sample.BeginAttempt(false);
+        sample.Online(start);
+        Check(sample.Recoveries==1 && !sample.Durations.Contains("27 ms"),"automatic recovery only");
+        sample.RecordIncident(Failure.Network,false,2,start,true);
+        Check(sample.LastFailure.Contains("接口变化"),"interface change");
+        sample.RecordIncident(Failure.Network,true,2,start,true);
+        Check(sample.LastFailure.Contains("不可用"),"link down precedence");
+        var held = new ConnectionRecovery();
+        held.BeginConnection();
+        held.Fail(Failure.Network);
+        held.Schedule(true,true,false,false);
+        held.Arm(0);
+        held.HoldForLink(true,10000,false);
+        held.Cancel();
+        Check(!held.MayWakeForLink(false,11000),"cancelled link wake");
+        Console.WriteLine("RECOVERY_DIAGNOSTICS_PASS");
         Check(install.TryBegin(),"prepare before close");
         install.Dispose();
         Check(!install.TryBegin() && !install.TryRetain(new Lease(),owner,0),"late install");

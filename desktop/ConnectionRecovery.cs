@@ -19,6 +19,11 @@ internal sealed class ConnectionRecovery
         return WaitingForLink;
     }
 
+    internal bool MayWakeForLink(bool down, long now)
+    {
+        return Waiting && WaitingForLink && !down && now >= Deadline;
+    }
+
     internal void Pause()
     {
         if (!Waiting) return;

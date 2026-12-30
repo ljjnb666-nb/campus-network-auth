@@ -72,6 +72,7 @@ internal static partial class Program
 
         private void ConfirmOnline()
         {
+            diagnostics.Online(DateTime.Now);
             if(wasOffline) lastRecovery="最近恢复 "+DateTime.Now.ToString("HH:mm");
             if (wasOffline && preferences.NotifyRestored) Notice("网络已恢复，互联网可用。");
             else if (!wasOffline && !notifiedConnection && preferences.NotifyConnected) Notice("互联网连接正常。");

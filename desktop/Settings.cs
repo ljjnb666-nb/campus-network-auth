@@ -179,25 +179,23 @@ internal static partial class Program
                 try
                 {
                     var requested = view.Selection();
+                    bool? consent = null, previousConsent = null;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                    bool updatesChanged=view.Updates.Checked!=initialUpdates &&
-                        view.Updates.Checked!=PublicUpdatesEnabled;
+                    bool updatesChanged=updatesConfigured && view.Updates.Checked!=initialUpdates;
+                    if (updatesChanged) { consent=view.Updates.Checked; previousConsent=initialUpdates; }
 #endif
-                    bool saved = PreferenceStore.Commit(startup, view.Login.Checked,
-                        enabled => PreferenceStore.ChangeLogin(enabled, Application.ExecutablePath),
-                        () => PreferenceStore.Save(requested, delegate {
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                            if (updatesChanged && !SetPublicUpdatesEnabled(view.Updates.Checked))
-                                throw new IOException("无法保存更新设置。");
-#endif
-                        }));
+                    bool saved = PreferenceStore.SaveSettings(requested, preferences, Application.ExecutablePath,
+                        startup, view.Login.Checked, consent, previousConsent);
                     if (!saved)
                     {
                         startup = view.Login.Checked = PreferenceStore.LoginEnabled(Application.ExecutablePath);
-                        DialogUI.Show(this,"同名启动项已由其他命令使用，已保留原设置。请核对后再保存。",
+                        DialogUI.Show(this,"登录启动项已变化或由其他命令使用。请核对后再保存。",
                             "设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                         return false;
                     }
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    if (updatesChanged) UpdateConsentSaved();
+#endif
                     startup=view.Login.Checked;
                     previewTheme=null;
                     ApplyPreferences(requested);
@@ -208,9 +206,12 @@ internal static partial class Program
 #endif
                     return true;
                 }
-                catch (Exception)
+                catch (Exception error)
                 {
                     endPreview();
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                    if (error is PreferenceStore.RollbackException) UpdateConsentSaved();
+#endif
                     bool reloaded = false;
                     try
                     {
@@ -225,7 +226,9 @@ internal static partial class Program
                         reloaded = true;
                     }
                     catch (Exception) { ArchiveCoreEvent("preferences_reload_failed"); }
-                    DialogUI.Show(this, reloaded ? "部分设置未能保存，已重新读取当前值，请核对。" :
+                    DialogUI.Show(this, error is PreferenceStore.RollbackException ?
+                        "保存失败，未能确认全部恢复。请重新打开设置，核对登录启动、自动更新和其他选项。" :
+                        reloaded ? "部分设置未能保存，已重新读取当前值，请核对。" :
                         "部分设置未能保存或读取，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return false;
                 }
@@ -323,6 +326,26 @@ internal static partial class Program
         {
             try { await query.ConfigureAwait(false); } catch (Exception) { }
         }
+        private string RecentUpdateFailure()
+        {
+#if CHEZHI_UPDATE_PREVIEW
+            return updateFailureSummary ?? "本次启动尚无更新失败记录。";
+#else
+            return "当前版本未启用更新组件。";
+#endif
+        }
+
+        private string ServiceSummary()
+        {
+            switch (operations.Service)
+            {
+                case OperationCoordinator.ServicePhase.Inspecting: return "正在检查天翼服务环境。";
+                case OperationCoordinator.ServicePhase.Executing: return "正在执行服务操作或保存结果，请稍候。";
+                case OperationCoordinator.ServicePhase.Pending: return serviceProcess.PendingMessage;
+                default: return journalSummary;
+            }
+        }
+
         private void ShowNetworkPanel()
         {
             if(!MayLeavePreferences()) return;
@@ -346,18 +369,31 @@ internal static partial class Program
             updateTraffic();
             var timeline = new PageGroup(body,"连接与中断记录");
             var stages = timeline.Add("最近一次连接的累计耗时","");
+            var duration = timeline.Add("各阶段耗时（含复核）","");
             var incidents = timeline.Add("最近中断（本次启动，最多 5 条）","");
             var guidance = timeline.Add("上次中断建议","");
             var linkStatus = timeline.Add("网络接口","");
             var retries = timeline.Add("恢复情况","");
+            var reviewService = PageControls.PageButton("核对操作", async delegate {
+                if (!isSelfTest) await RecoverInterruptedJournalAsync();
+                if (!dialog.IsDisposed && refreshTraffic != null) refreshTraffic();
+            });
+            var service = timeline.Add("服务事务","",reviewService);
+            var updateIssue = timeline.Add("最近更新异常","");
             Action refreshSession = delegate {
                 if(dialog.IsDisposed) return;
                 stages.Text=diagnostics.Timeline;
+                duration.Text=diagnostics.Durations;
+                service.Text=ServiceSummary();
+                reviewService.Enabled = activeTask == null && (operations.CanReviewPending || CurrentPermissions().CanRecover);
+                updateIssue.Text=RecentUpdateFailure();
                 incidents.Text=diagnostics.IncidentHistory;
                 guidance.Text=diagnostics.Advice ?? "暂无需要处理的中断。";
                 linkStatus.Text=networkChanges.LinkDown ? "Windows 报告网络不可用，请检查网线或 Wi-Fi。" :
                     "未收到网络不可用通知，实际连通性以检测结果为准。";
                 retries.Text="本轮已安排重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit +
+                    "  ·  本次启动自动重试后恢复联网 " + diagnostics.Recoveries + " 次" +
+                    (diagnostics.LastRecovery == null ? "" : "  ·  最近自动恢复 " + diagnostics.LastRecovery) +
                     (String.IsNullOrEmpty(lastRecovery) ? "" : "  ·  " + lastRecovery);
             };
             refreshSession();

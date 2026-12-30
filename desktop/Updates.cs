@@ -25,9 +25,12 @@ internal static partial class Program
     {
 #if CHEZHI_UPDATE_PREVIEW
         private Label historyLabel;
+        private string updateFailureSummary;
         private void RecordUpdate(UpdateActivity activity,string version=null)
         {
             if(isSelfTest) return;
+            string failure = UpdateHistory.FailureText(activity);
+            if (failure != null) updateFailureSummary = DateTime.Now.ToString("HH:mm:ss") + "  " + failure;
             UpdateHistory.Add(activity,version);
             if(historyLabel!=null && !historyLabel.IsDisposed) historyLabel.Text=UpdateHistory.Summary();
         }
@@ -71,11 +74,22 @@ internal static partial class Program
             }
             catch (UnauthorizedAccessException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
             catch (System.Security.SecurityException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
+            catch (PreferenceStore.RollbackException)
+            {
+                UpdateConsentSaved();
+                SetStatus("自动更新设置无法确认，请重新打开设置核对。", DesktopTheme.ToneWarn);
+                return false;
+            }
             catch (IOException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
+            UpdateConsentSaved();
+            return true;
+        }
+
+        private void UpdateConsentSaved()
+        {
             updateChecks.ConsentChanged();
             UpdateHistory.RememberDownload(null);
             if (publicUpdatePanel != null) publicUpdatePanel.RevokeConsent();
-            return true;
         }
 
         private bool HasPublicUpdateConsent(int generation)

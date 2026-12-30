@@ -103,7 +103,7 @@ internal static partial class Program
                 if (!journal.NeedsRecovery && !journal.Uncertain) return;
                 string actual = await serviceReads.ReadAsync(readServiceState);
                 if (HandoffCancelled(generation, false) || operations.ServiceBusy || operations.Checking || activeTask != null) return;
-                if (actual == "Running") { await Task.Run(() => journal.ReconcileRunning()); return; }
+                if (actual == "Running") { await Task.Run(() => journal.ReconcileRunning()); if (!HandoffCancelled(generation,false)) RememberJournal(journal); return; }
                 if (actual != "Stopped" || (!journal.NeedsRecovery && journal.StateBefore != "Running"))
                 {
                     SetStatus("上次服务切换结果不确定，请手动核对当前服务状态。", DesktopTheme.ToneWarn);
@@ -268,6 +268,7 @@ internal static partial class Program
                 }
 #endif
                 if (!operations.BeginMutation(generation)) return false;
+                journalSummary="请重新核对最近的服务事务。";
                 RefreshOperationPermissions();
                 if (!await serviceProcess.WriteAsync(
                     () => journal.Begin(forPrepare ? "prepare" : "restore", before, boot.Ticks, boot.Sequence),
@@ -341,6 +342,7 @@ internal static partial class Program
                         serviceProcess.PendingMessage, DesktopTheme.ToneWarn);
                     return false;
                 }
+                RememberJournal(journal);
                 code = outcome.Code;
                 string actual = outcome.State;
                 if (HandoffCancelled(generation, fromConnect)) return false;

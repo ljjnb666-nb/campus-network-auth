@@ -23,6 +23,7 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
+        private long lastNetworkChange = -1;
         private void RetryTimerTick(object sender, EventArgs e) { RunRetry(false); }
 
         private async void RunRetry(bool immediate)
@@ -31,12 +32,12 @@ internal static partial class Program
             int wait;
             if (!connection.TryRetry(state.Auth,networkChanges.LinkDown,evidenceClock.ElapsedMilliseconds,immediate,out wait))
             {
-                if (wait>0) retryTimer.Interval=wait;
+                retryTimer.Interval=wait>0 ? wait : 1000;
                 if (recovery.WaitingForLink) RefreshHomeMessage();
                 return;
             }
             retryTimer.Stop();
-            await CheckAndStartAsync(operations.Generation);
+            await CheckAndStartAsync(operations.Generation, !immediate);
         }
 
         private void ExpireNetworkEvidence(long now)
@@ -74,8 +75,11 @@ internal static partial class Program
             InvalidateNetworkEvidence(networkChanges.LinkDown ?
                 "Windows 报告网络不可用，请检查网线或 Wi-Fi。" :
                 "检测到网络接口变化，当前可达性待重新确认。");
-            // Do not start/restart a core, change a service or revoke an authorized handoff.
-            // Existing retry rules and idle observation timer remain responsible.
+            if (activeTask != null && !operations.Cancelled) lastNetworkChange=evidenceClock.ElapsedMilliseconds;
+            // Only wake an already due timer. The normal admission checks still run.
+            if (retryTimer.Enabled && recovery.MayWakeForLink(networkChanges.LinkDown, evidenceClock.ElapsedMilliseconds)
+                && operations.Quiescent && !operations.Cancelled && activeTask != null)
+                retryTimer.Interval=1;
         }
 
         private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -188,6 +192,11 @@ internal static partial class Program
                 sb.AppendLine("== 非法状态迁移记录（应恒为空） ==");
                 foreach (string r in state.RejectedTransitions) sb.AppendLine(r);
                 sb.AppendLine();
+                sb.AppendLine(diagnostics.Timeline);
+                sb.AppendLine(diagnostics.Durations);
+                sb.AppendLine("自动重试后恢复联网 " + diagnostics.Recoveries + " 次，最近一次 " + (diagnostics.LastRecovery ?? "—"));
+                sb.AppendLine("最近更新失败 " + RecentUpdateFailure());
+                sb.AppendLine("服务操作 " + operations.Service);
                 sb.AppendLine("== 最近中断（本次启动） ==");
                 sb.AppendLine(diagnostics.IncidentHistory);
                 if (diagnostics.Advice != null) sb.AppendLine(diagnostics.Advice);

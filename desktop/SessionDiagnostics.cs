@@ -5,6 +5,32 @@ using System.Globalization;
 // Receives allowlisted event names and phase names only. Never retain task credentials.
 internal sealed class SessionDiagnostics
 {
+    internal enum Stage { Authorization, Environment, Core }
+    private readonly long?[] durations = new long?[3];
+    private bool automatic, online;
+    internal int Recoveries { get; private set; }
+    internal string LastRecovery { get; private set; }
+    internal string LastFailure { get; private set; }
+    private string durationText;
+    internal string Durations { get { return durationText ?? "尚无耗时记录。"; } }
+
+    internal void AddDuration(Stage stage, long milliseconds)
+    {
+        int index = (int)stage;
+        durations[index] = (durations[index] ?? 0) + Math.Max(0,milliseconds);
+        Func<int,string> display = i => durations[i].HasValue ? durations[i].Value + " ms" : "—";
+        durationText = "授权核验 " + display(0) + "  ·  天翼环境 " + display(1) + "  ·  核心启动 " + display(2);
+    }
+
+    internal void Online(DateTime time)
+    {
+        if (online) return;
+        online = true;
+        if (!automatic) return;
+        Recoveries++;
+        LastRecovery = time.ToString("MM-dd HH:mm:ss",CultureInfo.InvariantCulture);
+    }
+
     private readonly Queue<string> incidents = new Queue<string>();
     private string incidentHistory;
     internal string IncidentHistory { get { return incidentHistory ?? "本次启动尚无中断记录。"; } }
@@ -13,7 +39,7 @@ internal sealed class SessionDiagnostics
 
     // Keep incident history separate from the current attempt and from raw
     // heartbeat traffic. Only typed outcomes can enter this user-facing list.
-    internal void RecordIncident(ConnectionStates.FailureKind failure, bool linkDown, int? code, DateTime time)
+    internal void RecordIncident(ConnectionStates.FailureKind failure, bool linkDown, int? code, DateTime time, bool changed = false)
     {
         string reason;
         if (failure == ConnectionStates.FailureKind.Authentication)
@@ -23,7 +49,8 @@ internal sealed class SessionDiagnostics
         }
         else if (failure == ConnectionStates.FailureKind.Network)
         {
-            reason = linkDown ? "网络探测耗尽，Windows 报告网络不可用" : "网络探测耗尽";
+            reason = linkDown ? "网络探测耗尽，Windows 报告网络不可用" :
+                changed ? "网络接口变化后探测耗尽" : "网络探测耗尽";
             Advice = linkDown ? "检查网线或 Wi-Fi，确认连接到校园网后再试。" :
                 "点击“重新检测”核对网关和 DNS，再检查校园网认证状态。";
         }
@@ -32,6 +59,7 @@ internal sealed class SessionDiagnostics
             reason = code.HasValue ? "认证核心意外退出" : "认证核心启动失败";
             Advice = "重新打开客户端后手动连接。如反复出现，请预览并导出脱敏诊断报告。";
         }
+        LastFailure = reason;
         if (incidents.Count == 5) incidents.Dequeue();
         incidents.Enqueue(time.ToString("MM-dd HH:mm:ss",CultureInfo.InvariantCulture) + "  " +
             reason + (code.HasValue ? "（退出码 " + code.Value + "）" : ""));
@@ -48,8 +76,12 @@ internal sealed class SessionDiagnostics
     private string timeline;
     internal string Timeline { get { return timeline ?? "本次启动尚无连接记录。"; } }
 
-    internal void BeginAttempt()
+    internal void BeginAttempt(bool automaticRetry = false)
     {
+        automatic = automaticRetry;
+        online = false;
+        Array.Clear(durations,0,durations.Length);
+        durationText = null;
         stages.Clear();
         timeline = null;
         heartbeat = null;

@@ -79,6 +79,17 @@ internal static class UpdateHistory
         }
     }
 
+    internal static string FailureText(UpdateActivity kind)
+    {
+        switch (kind)
+        {
+            case UpdateActivity.Checked: case UpdateActivity.Downloaded: case UpdateActivity.Cancelled:
+            case UpdateActivity.Handoff: case UpdateActivity.Installed: case UpdateActivity.Confirmed:
+                return null;
+            default: return Describe(kind);
+        }
+    }
+
     internal static string Encode(UpdateActivity kind, string version, DateTime now)
     {
         return now.ToString("yyyyMMddHHmmss",CultureInfo.InvariantCulture)+"|"+kind+"|"+

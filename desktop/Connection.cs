@@ -145,6 +145,18 @@ internal static partial class Program
 
         private readonly Stopwatch connectionClock = new Stopwatch();
         private bool measureFirstOnline;
+        private async Task<T> MeasureConnectionStep<T>(SessionDiagnostics.Stage phase, Func<Task<T>> work)
+        {
+            int generation = operations.Generation;
+            long start = connectionClock.ElapsedMilliseconds;
+            try { return await work(); }
+            finally
+            {
+                if (generation == operations.Generation && !resourcesDisposed)
+                    diagnostics.AddDuration(phase, connectionClock.ElapsedMilliseconds-start);
+            }
+        }
+
         private void MarkStage(string phase)
         {
             if (!connectionClock.IsRunning || !measureFirstOnline) return;
@@ -189,6 +201,7 @@ internal static partial class Program
             {
                 var journal = await ReadJournalAsync();
                 if (HandoffCancelled(generation, false)) return;
+                RememberJournal(journal);
                 if (journal.Invalid || !journal.HasPending)
                 {
                     SetStatus(journal.Invalid ? "事务记录损坏，不能自动修复；请导出诊断。" : "没有未完成的服务事务。", DesktopTheme.ToneInfo);
@@ -219,6 +232,7 @@ internal static partial class Program
                     return;
                 }
                 if (HandoffCancelled(generation, false)) return;
+                RememberJournal(journal);
                 state.SetService(ServiceProcessMonitor.MapServiceState(latestState));
                 SetHandoff(ConnectionStates.HandoffState.None, "遗留事务已记录为中断；请重新选择连接或恢复，未自动执行任何网络操作。", DesktopTheme.ToneInfo);
             }
@@ -236,11 +250,23 @@ internal static partial class Program
         private readonly ServiceReadSlot<string> serviceReads = new ServiceReadSlot<string>();
         private readonly ServiceReadSlot<string> identityReads = new ServiceReadSlot<string>();
 
-        private Task<ServiceJournal> ReadJournalAsync(bool forConnection = false)
+        private string journalSummary = "尚未读取服务事务记录。";
+        private void RememberJournal(ServiceJournal journal)
         {
-            return isSelfTest ? Task.FromResult<ServiceJournal>(null) :
-                journalReads.ReadAsync(() => ServiceJournal.Load(ServiceJournal.DefaultPath()),
-                    forConnection ? operations.ObservationCancelled : null);
+            journalSummary = journal.Invalid ? "事务记录损坏，请导出诊断。" :
+                journal.HasPending ? "有未完成事务，请在移动热点页核对操作。" :
+                journal.NeedsRecovery ? "上次操作可能停止了天翼服务，请核对是否需要恢复。" :
+                journal.Uncertain ? "上次服务切换结果待确认。" : "没有待处理的服务事务。";
+        }
+
+        private async Task<ServiceJournal> ReadJournalAsync(bool forConnection = false)
+        {
+            if (isSelfTest) return null;
+            int generation = operations.Generation;
+            var journal = await journalReads.ReadAsync(() => ServiceJournal.Load(ServiceJournal.DefaultPath()),
+                forConnection ? operations.ObservationCancelled : null);
+            if (generation == operations.Generation && !operations.ServiceBusy) RememberJournal(journal);
+            return journal;
         }
 
         private void ReportServiceReadTimeout(int generation)
@@ -263,14 +289,15 @@ internal static partial class Program
         // Only detached, read-only observations may return before their worker.
         // Launch, licensing and service mutation retain ownership until settled.
 
-        private async Task CheckAndStartAsync(int generation)
+        private async Task CheckAndStartAsync(int generation, bool automaticAttempt=false)
         {
             if (HandoffCancelled(generation, true) || !operations.TryBeginCheck(generation)) return;
             bool ready = false;
             try
             {
                 bool automaticRetry = recovery.Checking;
-                diagnostics.BeginAttempt();
+                diagnostics.BeginAttempt(automaticRetry && automaticAttempt);
+                lastNetworkChange=-1;
                 connectionClock.Restart();
                 measureFirstOnline = true;
                 MarkStage("开始");
@@ -326,7 +353,7 @@ internal static partial class Program
         {
             SetStatus(final ? "启动前正在复核授权和网络环境…" : "正在核验软件授权…", DesktopTheme.ToneBusy, true);
             MarkStage(final ? "启动前复核" : "授权核验");
-            return licenseGate.VerifyAsync(this, interactive);
+            return MeasureConnectionStep(SessionDiagnostics.Stage.Authorization, () => licenseGate.VerifyAsync(this, interactive));
         }
 
         bool IConnectionSteps.Allowed { get { return licenseGate.Allowed; } }
@@ -346,12 +373,13 @@ internal static partial class Program
         {
             MarkStage("环境检查");
             SetStatus("正在检查天翼服务和残留进程…", DesktopTheme.ToneBusy, true);
-            return WaitForHandoffAsync(ConnectionStates.HandoffIntent.Connect, generation, true);
+            return MeasureConnectionStep(SessionDiagnostics.Stage.Environment,
+                () => WaitForHandoffAsync(ConnectionStates.HandoffIntent.Connect, generation, true));
         }
 
         Task<HandoffObservation> IConnectionSteps.ObserveAsync()
         {
-            return ReadHandoffAsync(operations.Generation, true);
+            return MeasureConnectionStep(SessionDiagnostics.Stage.Environment, () => ReadHandoffAsync(operations.Generation, true));
         }
 
         void IConnectionSteps.ServiceObserved(ConnectionStates.ServiceState value) { state.SetService(value); }
@@ -373,7 +401,8 @@ internal static partial class Program
         {
             state.SetHandoff(ConnectionStates.HandoffState.None);
             MarkStage("启动认证核心");
-            return StartAuthProcess(isSelfTest && offlineLifecycleProbe ? "--ephemeral-probe" : "--ephemeral-auth");
+            return MeasureConnectionStep(SessionDiagnostics.Stage.Core, () =>
+                StartAuthProcess(isSelfTest && offlineLifecycleProbe ? "--ephemeral-probe" : "--ephemeral-auth"));
         }
 
         // The actual process always uses the immutable, user-authorized task snapshot.

@@ -141,7 +141,7 @@ internal static partial class Program
                     recovery.Progress(); recovery.Fail(ConnectionStates.FailureKind.Authentication);
                     state.Failure = ConnectionStates.FailureKind.Authentication;
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown);
-                    SetAuthState(ConnectionStates.AuthState.Failed, "认证失败（原因未知），请检查网络及账号状态。", DesktopTheme.ToneFail);
+                    SetAuthState(ConnectionStates.AuthState.Failed, "认证未通过，已停止自动重试。请核对账号、密码及使用权限。", DesktopTheme.ToneFail);
                 }
                 else if (token == "wait_network")
                 {
@@ -179,7 +179,8 @@ internal static partial class Program
             if (failure.HasValue)
             {
                 state.Failure = failure.Value;
-                diagnostics.RecordIncident(failure.Value, networkChanges.LinkDown, code, DateTime.Now);
+                diagnostics.RecordIncident(failure.Value, networkChanges.LinkDown, code, DateTime.Now,
+                    lastNetworkChange>=0 && evidenceClock.ElapsedMilliseconds-lastNetworkChange<=30000);
             }
             bool crashed = code != 0 && failure.HasValue && failure != ConnectionStates.FailureKind.Authentication;
             state.TrySetCore(crashed ? ConnectionStates.CoreState.Crashed : ConnectionStates.CoreState.Exited);
