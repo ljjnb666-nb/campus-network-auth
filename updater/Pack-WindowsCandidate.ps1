@@ -218,11 +218,14 @@ $($expectedFiles -join [Environment]::NewLine)
         if ($setupLease.Length -ne $setupLength -or (Get-FileHash -InputStream $setupLease -Algorithm SHA256).Hash -cne $setupSHA256) {
             throw 'The inner Setup changed before packaging.'
         }
+        $sourceRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+        $manualSources = (Import-PowerShellDataFile (Join-Path $sourceRoot 'desktop/Sources.psd1')).ManualInstaller |
+            ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $sourceRoot $_)).Path }
         & $csc @manualDefines /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll "/out:$manual" `
             "/win32manifest:$(Join-Path $PSScriptRoot '../app.manifest')" `
             "/win32icon:$(Join-Path $PSScriptRoot '../chezhi.ico')" `
             "/resource:$($setups[0].FullName),VelopackSetup" $settings `
-            (Join-Path $PSScriptRoot 'desktop/ManualInstaller.cs') (Join-Path $PSScriptRoot 'desktop/ManualInstallerProcess.cs') `
+            $manualSources `
             (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')
         if ($LASTEXITCODE -ne 0) { throw 'Guarded manual installer build failed.' }
         } finally { $setupLease.Dispose() }

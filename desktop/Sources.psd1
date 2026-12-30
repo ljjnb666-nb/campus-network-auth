@@ -49,9 +49,29 @@
         'licensing/NativeLicenseClient.cs',
         'licensing/LicenseCoordinator.cs',
         'licensing/DesktopLicenseGate.cs',
+        'licensing/LicenseEnrollment.cs',
+        'licensing/LicenseRevalidation.cs',
+        'licensing/LicenseOfflineTransfer.cs',
+        'licensing/LicenseDisplay.cs',
+        'licensing/ActivationDialogs.cs',
         'licensing/LicenseCardStore.cs',
         'licensing/LicenseRenewalSchedule.cs',
         'licensing/LicenseCardInput.cs',
         'licensing/OfflineLicenseStore.cs'
+    )
+    ManualInstaller = @(
+        'updater/desktop/ManualInstaller.cs',
+        'updater/desktop/ManualInstallerProcess.cs',
+        'updater/desktop/ManualInstallPolicy.cs',
+        'updater/desktop/ManualInstallStorage.cs',
+        'updater/desktop/ManualRecovery.cs',
+        'updater/desktop/ManualShellRecovery.cs',
+        'updater/desktop/ManualInstallView.cs'
+    )
+    Updater = @(
+        'updater/desktop/UpdatePanel.cs',
+        'updater/desktop/UpdateProtocol.cs',
+        'updater/desktop/UpdateHelper.cs',
+        'updater/desktop/UpdatePolicyLease.cs'
     )
 }

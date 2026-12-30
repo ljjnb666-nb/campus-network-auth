@@ -16,32 +16,6 @@ using UpdatePrompt = System.Windows.Forms.MessageBox;
 
 internal sealed class UpdatePanel : Form
 {
-    public sealed class Offer
-    {
-        public string version { get; set; }
-        public string notes { get; set; }
-        public string policy { get; set; }
-        public string offer_sha256 { get; set; }
-        public bool required { get; set; }
-        public long policy_valid_until { get; set; }
-        public long bytes { get; set; }
-    }
-
-    public sealed class Transfer
-    {
-        public long downloaded { get; set; }
-        public long total { get; set; }
-        public long retry_seconds { get; set; }
-        public string phase { get; set; }
-    }
-
-    private sealed class CheckResult
-    {
-        public string result { get; set; }
-        public string version { get; set; }
-        public string notes { get; set; }
-    }
-
     private readonly Label state = new Label();
     private readonly RichTextBox notes = new RichTextBox { DetectUrls=false };
 #if CHEZHI_LICENSED
@@ -55,13 +29,12 @@ internal sealed class UpdatePanel : Form
 #endif
     private CancellationTokenSource operation;
     private DownloadDialog downloadDialog;
-    private Offer selectedOffer;
-    private readonly Action<Offer> onOffer;
+    private UpdateOffer selectedOffer;
+    private readonly Action<UpdateOffer> onOffer;
     private readonly Func<bool> canUpdate;
     private readonly bool checkOnly;
     private readonly Task priorOperation;
     private bool waitedForPriorOperation;
-    private static int helperInUse;
 
     private sealed class TransferMeter : ProgressBar
     {
@@ -100,10 +73,9 @@ internal sealed class UpdatePanel : Form
 #else
     private readonly Button install = new Button();
 #endif
-    private readonly Func<Offer, Task<bool>> onInstall;
+    private readonly Func<UpdateOffer, Task<bool>> onInstall;
     private bool preparingInstall;
 #endif
-    private static readonly Regex OfferDigest = new Regex(@"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
     private static readonly Regex ReleaseNoteLinks = new Regex(
         @"(?ix)(?:(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>\u3000-\u9fff]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\:[0-9]+)?(?:/[^\s<>\u3000-\u9fff]*)?)",
         RegexOptions.CultureInvariant);
@@ -113,25 +85,9 @@ internal sealed class UpdatePanel : Form
     private const int CheckTimeoutSeconds = 30;
 #endif
 
-    private sealed class OfferChangedException : IOException { }
-    private sealed class HelperBusyException : IOException { }
-    private sealed class TransferFailedException : IOException
-    {
-        internal TransferFailedException(string result) : base(result == "stage-integrity" ? "安装包未通过完整性或签名校验，无法安装。" :
-            result == "stage-paused" ? "多次重连仍无进展，下载已暂停。网络恢复后可重试续传。" :
-            result == "stage-catalog" ? "更新发布信息未通过验证。请重新检查更新。" :
-            result == "stage-response" ? "更新服务返回的文件响应无效，请重试。" :
-            result == "stage-space" ? "更新缓存所在磁盘空间不足，请释放空间后重试。" :
-            result == "stage-cache" ? "无法写入更新缓存，请检查本机权限后重试。" : "无法完成下载或校验，请重试。") { }
-    }
-
-#if CHEZHI_UPDATE_FIXTURE
-    internal static Action<Process> FixtureTerminateHelper;
-#endif
-
-    internal UpdatePanel(Offer initial, Action<Offer> onOffer = null
+    internal UpdatePanel(UpdateOffer initial, Action<UpdateOffer> onOffer = null
 #if CHEZHI_DESKTOP_HANDOFF
-        , Func<Offer, Task<bool>> onInstall = null
+        , Func<UpdateOffer, Task<bool>> onInstall = null
 #endif
         , Func<bool> canUpdate = null, bool checkOnly = false, Task priorOperation = null)
     {
@@ -232,7 +188,7 @@ internal sealed class UpdatePanel : Form
     }
 #endif
 
-    private void SetOffer(Offer offer)
+    private void SetOffer(UpdateOffer offer)
     {
         selectedOffer = offer;
         download.Text = "下载更新";
@@ -278,10 +234,10 @@ internal sealed class UpdatePanel : Form
                 if (priorOperation != null) {
                     if (!priorOperation.IsCompleted && waitedForPriorOperation) throw new HelperBusyException();
                     waitedForPriorOperation = true;
-                    await AwaitCancellation(priorOperation, tokenSource.Token);
+                    await UpdateHelper.AwaitCancellation(priorOperation, tokenSource.Token);
                 }
-                CheckResult result = null;
-                var offer = await QueryCore(null, null, tokenSource.Token, value => result = value);
+                UpdateCheckResult result = null;
+                var offer = await UpdateHelper.QueryCore(null, null, tokenSource.Token, value => result = value);
                 tokenSource.Token.ThrowIfCancellationRequested();
                 if (elapsed.Elapsed >= budget) throw new OperationCanceledException();
                 if (IsDisposed) return;
@@ -355,7 +311,7 @@ internal sealed class UpdatePanel : Form
 
     private sealed class DownloadDialog : Form
     {
-        private readonly Offer approved;
+        private readonly UpdateOffer approved;
         private readonly bool canInstall;
         private readonly Label networkState = new Label { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
         private readonly Label transferDetail = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
@@ -364,11 +320,11 @@ internal sealed class UpdatePanel : Form
         private readonly Button close;
         private CancellationTokenSource transfer;
 
-        internal Offer Verified { get; private set; }
+        internal UpdateOffer Verified { get; private set; }
         internal bool Cancelled { get; private set; }
         internal bool OfferChanged { get; private set; }
 
-        internal DownloadDialog(Offer offer, bool canInstall)
+        internal DownloadDialog(UpdateOffer offer, bool canInstall)
         {
             approved = offer;
             this.canInstall = canInstall;
@@ -427,7 +383,7 @@ internal sealed class UpdatePanel : Form
 #endif
         }
 
-        private void Render(Transfer value)
+        private void Render(UpdateTransfer value)
         {
             long total = value != null && value.total > 0 ? value.total : approved.bytes;
             long received = value == null ? 0 : Math.Max(0, Math.Min(total, value.downloaded));
@@ -452,18 +408,18 @@ internal sealed class UpdatePanel : Form
                 primary.Visible = false;
                 close.Text = "取消下载";
                 networkState.Text = "正在连接更新服务…";
-                var progress = new Progress<Transfer>(value => {
+                var progress = new Progress<UpdateTransfer>(value => {
                     if (value == null || transfer != tokenSource || IsDisposed || tokenSource.IsCancellationRequested) return;
                     Render(value);
                     networkState.Text = value.phase == "reconnecting" ? String.Format("连接中断 · {0} 秒后重连", value.retry_seconds) :
                         value.phase == "verifying" ? "下载完成 · 正在校验签名" : "已连接 · 正在下载";
                 });
                 try {
-                    var result = await QueryCore(approved, progress, tokenSource.Token, null);
+                    var result = await UpdateHelper.QueryCore(approved, progress, tokenSource.Token, null);
                     tokenSource.Token.ThrowIfCancellationRequested();
                     if (IsDisposed) return;
                     Verified = result;
-                    Render(new Transfer { downloaded = result.bytes, total = result.bytes });
+                    Render(new UpdateTransfer { downloaded = result.bytes, total = result.bytes });
                     networkState.Text = "下载完成 · 签名与完整性校验通过";
                     primary.Text = "安装更新";
                     primary.Visible = canInstall;
@@ -528,170 +484,4 @@ internal sealed class UpdatePanel : Form
         }
     }
 #endif
-
-    internal static Task<Offer> Query(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation)
-    {
-        return QueryCore(approved, progress, cancellation, null);
-    }
-
-    // Cancellation callbacks publish a signal. Process termination and confirmation
-    // run on the worker even when the caller has already returned.
-    private static async Task AwaitCancellation(Task work, CancellationToken cancellation)
-    {
-        var signal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using (cancellation.Register(() => signal.TrySetResult(true))) {
-            await Task.WhenAny(work, signal.Task).ConfigureAwait(false);
-            cancellation.ThrowIfCancellationRequested();
-            await work.ConfigureAwait(false);
-        }
-    }
-
-    private static void TerminateHelper(Process process)
-    {
-        try {
-#if CHEZHI_UPDATE_FIXTURE
-            if (FixtureTerminateHelper != null) { FixtureTerminateHelper(process); return; }
-#endif
-            process.Kill();
-        } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
-    }
-
-    // Called only on the worker. Keep the image lease and single-helper
-    // gate until actual exit even if the OS refuses termination.
-    private static void StopAndWait(Process process)
-    {
-        for (int attempt = 0; attempt < 3; attempt++) {
-            TerminateHelper(process);
-            if (process.WaitForExit(1000 << attempt)) return;
-        }
-        // A persistent failure must not cause busy polling or a second helper.
-        while (!process.WaitForExit(30000)) { }
-    }
-
-    private static async Task<Offer> QueryCore(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation,
-        Action<CheckResult> onCheckResult)
-    {
-        cancellation.ThrowIfCancellationRequested();
-        if (Interlocked.CompareExchange(ref helperInUse, 1, 0) != 0) throw new HelperBusyException();
-        var work = Task.Run(() => RunHelper(approved, progress, cancellation, onCheckResult));
-        // Observe faults even if the foreground has returned on timeout or cancellation.
-        var observed = work.ContinueWith(task => { var ignored = task.Exception; }, CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        await AwaitCancellation(work, cancellation).ConfigureAwait(false);
-        return await work.ConfigureAwait(false);
-    }
-
-    private static Offer RunHelper(Offer approved, IProgress<Transfer> progress, CancellationToken cancellation,
-        Action<CheckResult> onCheckResult)
-    {
-        bool exitConfirmed = true; // No child yet.
-        try {
-            cancellation.ThrowIfCancellationRequested();
-            string digest = approved == null ? null : approved.offer_sha256;
-            if (approved != null && (digest == null || !OfferDigest.IsMatch(digest))) throw new IOException("Invalid approved offer digest");
-            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CheZhi.Update.exe");
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Unexpected updater link");
-            // Retain the read lease through process creation to prevent an in-place swap.
-            using (var image = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var hash = SHA256.Create()) {
-                string actual = BitConverter.ToString(hash.ComputeHash(image)).Replace("-", "");
-                if (!actual.Equals(UpdateBuildInfo.HelperHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Unexpected updater digest");
-                var info = new ProcessStartInfo(path, approved == null ? "check" : "stage-desktop " + digest) {
-                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                    RedirectStandardInput = approved != null,
-                    StandardOutputEncoding = new System.Text.UTF8Encoding(false),
-                };
-                using (var process = new Process { StartInfo = info }) {
-                    process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) {
-                        var data = args.Data;
-                        if (progress == null || String.IsNullOrEmpty(data) || data.Length > 256 || data[0] != '{') return;
-                        try { progress.Report(new JavaScriptSerializer().Deserialize<Transfer>(data)); } catch (ArgumentException) { } catch (InvalidOperationException) { }
-                    };
-                    cancellation.ThrowIfCancellationRequested();
-                    if (!process.Start()) throw new IOException("Unable to start update helper");
-                    exitConfirmed = false;
-                    bool terminationRequested = false;
-                    Stopwatch stageCancellation = null;
-                    try {
-                        var output = process.StandardOutput.ReadToEndAsync();
-                        process.BeginErrorReadLine();
-                        while (!process.WaitForExit(100)) {
-                            if (cancellation.IsCancellationRequested && !terminationRequested) {
-                                if (approved != null && stageCancellation == null) {
-                                    stageCancellation = Stopwatch.StartNew();
-                                    try { process.StandardInput.BaseStream.WriteByte(1); process.StandardInput.BaseStream.Flush(); }
-                                    catch (IOException) { } catch (InvalidOperationException) { }
-                                }
-                                if (stageCancellation != null && stageCancellation.Elapsed < TimeSpan.FromSeconds(2)) continue;
-                                terminationRequested = true;
-                                StopAndWait(process);
-                                break;
-                            }
-                        }
-                        exitConfirmed = true;
-                        cancellation.ThrowIfCancellationRequested();
-                        AwaitCancellation(output, cancellation).GetAwaiter().GetResult();
-                        string result = output.GetAwaiter().GetResult().Trim();
-                        if (process.ExitCode != 0) {
-                            if (approved != null) throw new TransferFailedException(result);
-                            throw new IOException("Update operation failed");
-                        }
-                        if (result == "offer-changed") throw new OfferChangedException();
-                        if (result == "no-release" || result == "up-to-date" || result == "no-applicable-update") {
-                            if (approved != null) throw new OfferChangedException();
-                            if (onCheckResult != null) onCheckResult(new CheckResult { result = result });
-                            return null;
-                        }
-                        var serializer = new JavaScriptSerializer();
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                        var checkResult = serializer.Deserialize<CheckResult>(result);
-                        if (checkResult != null && checkResult.result == "current-release") {
-                            if (approved != null) throw new OfferChangedException();
-                            if (checkResult.version != UpdateBuildInfo.Version) throw new IOException("Unexpected current release version");
-                            if (onCheckResult != null) onCheckResult(checkResult);
-                            return null;
-                        }
-#endif
-                        var offer = serializer.Deserialize<Offer>(result);
-                        if (offer == null || String.IsNullOrWhiteSpace(offer.version) ||
-                            offer.offer_sha256 == null || !OfferDigest.IsMatch(offer.offer_sha256) ||
-                            (offer.required && offer.policy_valid_until <= 0)) throw new IOException("Invalid update result");
-                        if (approved != null && !String.Equals(digest, offer.offer_sha256, StringComparison.Ordinal)) throw new OfferChangedException();
-                        return offer;
-                    } finally {
-                        if (!exitConfirmed) {
-                            if (!terminationRequested) StopAndWait(process);
-                            else if (!process.HasExited) process.WaitForExit();
-                            exitConfirmed = true;
-                        }
-                    }
-                }
-            }
-        } finally {
-            if (exitConfirmed) Interlocked.Exchange(ref helperInUse, 0);
-        }
-    }
-}
-
-// A failed fetch leaves only an already-verified, bounded in-process lease.
-// A verified withdrawal or non-mandatory response explicitly clears it.
-internal sealed class UpdatePolicyLease
-{
-    private string requiredVersion;
-    private long expiresAtUtc, expiresAtTick;
-
-    internal void Observe(UpdatePanel.Offer offer, long utcSeconds, long tick)
-    {
-        requiredVersion = null;
-        if (offer == null || !offer.required || offer.policy_valid_until <= utcSeconds) return;
-        long seconds = Math.Min(300, offer.policy_valid_until - utcSeconds);
-        expiresAtUtc = offer.policy_valid_until;
-        expiresAtTick = tick + seconds * Stopwatch.Frequency;
-        requiredVersion = offer.version;
-    }
-
-    internal string RequiredVersion(long utcSeconds, long tick)
-    {
-        return utcSeconds < expiresAtUtc && tick < expiresAtTick ? requiredVersion : null;
-    }
 }

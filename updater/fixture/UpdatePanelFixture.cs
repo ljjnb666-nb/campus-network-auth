@@ -38,7 +38,7 @@ internal static class UpdatePanelFixture
         string workerRoot = Path.Combine(root, "CheZhi.Update.Transactions");
         var clock = Stopwatch.StartNew();
         using (var lease = DesktopUpdateLease.TryAcquire(workerRoot))
-        using (var panel = new UpdatePanel(null, null, async delegate(UpdatePanel.Offer offer) {
+        using (var panel = new UpdatePanel(null, null, async delegate(UpdateOffer offer) {
             accepted++;
             succeeded = state == 5 && accepted == 1 && offer.version == "1.1.0" && offer.offer_sha256 == expected;
             if (!succeeded) return false;

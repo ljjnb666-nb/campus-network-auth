@@ -44,16 +44,16 @@ internal static class DesktopLicenseOnlineSmoke
     {
         long now=1796385600;
         var monthly=new LicenseMetadata(2,now,now+604800,now+2592000);
-        string message=DesktopLicenseGate.OfflineVerificationMessage(monthly,false);
+        string message=LicenseDisplay.OfflineVerificationMessage(monthly,false);
         string lease=DateTimeOffset.FromUnixTimeSeconds(monthly.ExpiresAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm",System.Globalization.CultureInfo.InvariantCulture);
         string paid=DateTimeOffset.FromUnixTimeSeconds(monthly.LicenseExpiresAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm",System.Globalization.CultureInfo.InvariantCulture);
         Check(lease!=paid&&message.Contains("卡密实际到期时间："+paid)&&message.Contains("本次离线授权有效至："+lease),
             "paid expiration confused with offline lease");
         Check(!message.Contains("激活成功")&&!message.Contains("购买新卡密"),"import overstated activation or demanded purchase");
         var permanent=new LicenseMetadata(2,now,now+604800,0);
-        string perpetual=DesktopLicenseGate.OfflineVerificationMessage(permanent,true);
+        string perpetual=LicenseDisplay.OfflineVerificationMessage(permanent,true);
         Check(perpetual.Contains("永久有效")&&perpetual.Contains(lease)&&perpetual.Contains("身份一致"),"permanent card display");
-        Check(DesktopLicenseGate.PaidExpiryMessage(null)==""&&DesktopLicenseGate.PaidExpiryMessage(new LicenseMetadata(2,now,now+300,Int64.MaxValue)).Contains("无法显示"),
+        Check(LicenseDisplay.PaidExpiryMessage(null)==""&&LicenseDisplay.PaidExpiryMessage(new LicenseMetadata(2,now,now+300,Int64.MaxValue)).Contains("无法显示"),
             "absent or out-of-range display metadata");
         Console.WriteLine("PASS separate verified paid expiry, offline lease expiry and perpetual card presentation");
     }

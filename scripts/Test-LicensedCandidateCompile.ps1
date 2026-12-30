@@ -111,10 +111,20 @@ internal static class CandidateTrust {
     'internal static class UpdateBuildInfo { internal const string Version = "1.2.0"; internal static readonly string HelperHash = new string(''0'',64); }' |
         Set-Content -LiteralPath $previewTrust -Encoding UTF8
     $preview=Join-Path $temp 'update-preview-compile-only.exe'
-    $updateSource=Join-Path $root 'updater/desktop/UpdatePanel.cs'
+    $updateSource=$inputsManifest.Updater | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW "/out:$preview" $refs $sources $trust $updateSource $previewTrust
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $preview)) { throw 'Licensed update preview compile failed' }
     Write-Host 'PASS .NET Framework licensed WinForms update preview compile'
+    # Keep protocol, helper and release decisions independent of the WinForms host.
+    $releaseSmoke=Join-Path $temp 'release-smoke.exe'
+    $releaseSources=@('licensing/AuthorizationState.cs','licensing/LicenseDisplay.cs',
+        'updater/desktop/ManualInstallPolicy.cs','scripts/DesktopReleaseSmoke.cs') |
+        ForEach-Object { Join-Path $root $_ }
+    $updateCore=$updateSource | Where-Object { (Split-Path $_ -Leaf) -ne 'UpdatePanel.cs' }
+    & $csc /nologo /define:CHEZHI_LICENSED "/out:$releaseSmoke" /r:System.Web.Extensions.dll $releaseSources $updateCore $previewTrust
+    if ($LASTEXITCODE) { throw 'Independent release modules failed to compile' }
+    & $releaseSmoke
+    if ($LASTEXITCODE) { throw 'Release module regression' }
     $policySmoke=Join-Path $temp 'update-policy-smoke.exe'
     $policySource=Join-Path $root 'updater/desktop/UpdatePolicySmoke.cs'
     & $csc /nologo /target:exe /platform:x64 "/out:$policySmoke" $refs $updateSource $previewTrust $policySource
@@ -225,24 +235,25 @@ internal static class CandidateTrust {
         if ($p.ExitCode -ne 0) { throw "Journal process fixture failed: $($p.ExitCode)" }
     } finally { $p.Dispose() }
     Write-Host 'PASS isolated cross-process journal regression'
+    $helper = Join-Path $temp 'CheZhi.Update.exe'
+    $updateFixture = Join-Path $root 'updater/fixture'
+    & $csc /nologo /platform:x64 "/out:$helper" (Join-Path $updateFixture 'PublicManualStub.cs')
+    if ($LASTEXITCODE) { throw 'Isolated transfer helper compile failed.' }
+    $pin = (Get-FileHash -LiteralPath $helper).Hash
+    $publicTrust = Join-Path $temp 'PublicUpdateTrust.cs'
+    "internal static class UpdateBuildInfo { internal const string Version = ""1.0.8"", HelperHash = ""$pin""; internal const bool PublicUpdatesConfigured = true; }" |
+        Set-Content -LiteralPath $publicTrust -Encoding utf8
+    $surface = Join-Path $temp 'update-surfaces.exe'
+    $manualSources=$inputsManifest.ManualInstaller |
+        ForEach-Object { (Join-Path $root $_) }
+    & $csc /nologo /platform:x64 /main:UpdateSurfaceFixture /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL `
+        "/out:$surface" "/win32manifest:$(Join-Path $root 'app.manifest')" "/win32icon:$(Join-Path $root 'chezhi.ico')" /r:System.Xml.dll $refs $sources $trust `
+        $updateSource $handoffFixture $manualSources $publicTrust (Join-Path $updateFixture 'UpdateSurfaceFixture.cs')
+    if ($LASTEXITCODE) { throw 'Update and installer surface compile failed.' }
+    Write-Host 'PASS public installer and rollback surface compile (synthetic trust)'
     if ($UpdateSurfaceEvidence) {
         $evidence = (Resolve-Path -LiteralPath $UpdateSurfaceEvidence).ProviderPath
         if (Get-ChildItem -LiteralPath $evidence -Force) { throw 'Update surface evidence directory must be empty.' }
-        $helper = Join-Path $temp 'CheZhi.Update.exe'
-        $updateFixture = Join-Path $root 'updater/fixture'
-        & $csc /nologo /platform:x64 "/out:$helper" (Join-Path $updateFixture 'PublicManualStub.cs')
-        if ($LASTEXITCODE) { throw 'Isolated transfer helper compile failed.' }
-        $pin = (Get-FileHash -LiteralPath $helper).Hash
-        $publicTrust = Join-Path $temp 'PublicUpdateTrust.cs'
-        "internal static class UpdateBuildInfo { internal const string Version = ""1.0.8"", HelperHash = ""$pin""; internal const bool PublicUpdatesConfigured = true; }" |
-            Set-Content -LiteralPath $publicTrust -Encoding utf8
-        $surface = Join-Path $temp 'update-surfaces.exe'
-        $manualSources=@('updater/desktop/ManualInstaller.cs','updater/desktop/ManualInstallerProcess.cs') |
-            ForEach-Object { (Join-Path $root $_) }
-        & $csc /nologo /platform:x64 /main:UpdateSurfaceFixture /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL `
-            "/out:$surface" "/win32manifest:$(Join-Path $root 'app.manifest')" "/win32icon:$(Join-Path $root 'chezhi.ico')" /r:System.Xml.dll $refs $sources $trust `
-            $updateSource $handoffFixture $manualSources $publicTrust (Join-Path $updateFixture 'UpdateSurfaceFixture.cs')
-        if ($LASTEXITCODE) { throw 'Update and installer surface compile failed.' }
         $surfaceArguments = @($evidence)
         if ($ManualRollbackBaseline) { $surfaceArguments += (Resolve-Path -LiteralPath $ManualRollbackBaseline).ProviderPath }
         Push-Location -LiteralPath $temp

@@ -254,7 +254,8 @@ internal static class CandidateTrust {
         "[assembly: System.Reflection.AssemblyMetadata(""SourceCommit"", ""$actualSource"")] internal static class UpdateBuildInfo { internal const string Version = ""$UpdateVersion""; internal const string HelperHash = ""$UpdateHelperSha256""; internal const bool PublicUpdatesConfigured = $($publicUpdatesConfigured.ToString().ToLowerInvariant()); }" |
             Set-Content -LiteralPath $updateStamp -Encoding UTF8
         $defines += 'CHEZHI_UPDATE_PREVIEW'
-        $sources += @((Join-Path $PSScriptRoot 'updater/desktop/UpdatePanel.cs'), $updateStamp)
+        $sources += $inputsManifest.Updater | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $_)).Path }
+        $sources += $updateStamp
     }
     if ($VelopackAssemblyPath -or $NewtonsoftAssemblyPath) {
         if (!$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath -or !$updateStamp) { throw 'Velopack requires both pinned assemblies and the signed updater configuration' }

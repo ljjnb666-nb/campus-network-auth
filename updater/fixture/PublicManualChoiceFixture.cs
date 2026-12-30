@@ -58,7 +58,7 @@ internal static class ManualChoice {
         if (failure != null) throw failure;
     }
     static bool HelperIdle() {
-        return (int)typeof(UpdatePanel).GetField("helperInUse",BindingFlags.NonPublic|BindingFlags.Static).GetValue(null)==0;
+        return (int)typeof(UpdateHelper).GetField("helperInUse",BindingFlags.NonPublic|BindingFlags.Static).GetValue(null)==0;
     }
     static void StartHangingCheck(UpdatePanel panel,int starts) {
         Environment.SetEnvironmentVariable("MANUAL_FIXTURE","hang");
@@ -77,7 +77,7 @@ internal static class ManualChoice {
         using(var stopEntered=new ManualResetEventSlim())
         using(var finishStop=new ManualResetEventSlim())
         using(var panel=new UpdatePanel(null,priorOperation:queued.Task)) {
-            UpdatePanel.FixtureTerminateHelper=process => {
+            UpdateHelper.FixtureTerminateHelper=process => {
                 stopEntered.Set();
                 finishStop.Wait(TimeSpan.FromSeconds(10));
                 throw new System.ComponentModel.Win32Exception(5);
@@ -108,7 +108,7 @@ internal static class ManualChoice {
                 finishStop.Set();
                 File.WriteAllText("helper-release","");
                 Until(HelperIdle,5,"fixture child still active");
-                UpdatePanel.FixtureTerminateHelper=null;
+                UpdateHelper.FixtureTerminateHelper=null;
             }
         }
     }

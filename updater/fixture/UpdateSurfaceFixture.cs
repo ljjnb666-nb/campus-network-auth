@@ -229,7 +229,7 @@ internal static class UpdateSurfaceFixture
         Environment.SetEnvironmentVariable("MANUAL_FIXTURE", mode);
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         if (File.Exists("stage-cancelled")) File.Delete("stage-cancelled");
-        using (var update = new UpdatePanel(new UpdatePanel.Offer {
+        using (var update = new UpdatePanel(new UpdateOffer {
             version = "1.0.9", offer_sha256 = new string('a',64), bytes = 25165824, notes = "更新传输与安装体验"
         }, onInstall: _ => System.Threading.Tasks.Task.FromResult(false)))
         using (var inspect = new System.Windows.Forms.Timer { Interval = 25 }) {
@@ -273,7 +273,7 @@ internal static class UpdateSurfaceFixture
             if (failure != null) throw failure;
             Require(captured, "download dialog did not open");
             if (mode == "interrupted") Wait(() => File.Exists("stage-cancelled") &&
-                (int)typeof(UpdatePanel).GetField("helperInUse", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) == 0,
+                (int)typeof(UpdateHelper).GetField("helperInUse", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) == 0,
                 "transfer helper was not cancelled and released");
         }
     }

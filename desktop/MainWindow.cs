@@ -583,7 +583,7 @@ internal static partial class Program
             if (!isSelfTest) trayMenu.Items.Add("检查更新", null, delegate {
 #if CHEZHI_DESKTOP_HANDOFF
                 using (var updates = new UpdatePanel(null, ObserveReleaseOffer,
-                    DesktopInstallHandoff.IsInstalled() ? (Func<UpdatePanel.Offer, Task<bool>>)(offer => PrepareUpdateHandoffAsync(offer)) : null))
+                    DesktopInstallHandoff.IsInstalled() ? (Func<UpdateOffer, Task<bool>>)(offer => PrepareUpdateHandoffAsync(offer)) : null))
                     if (updates.ShowDialog(this) == DialogResult.OK) CloseForUpdate();
 #else
                 using (var updates = new UpdatePanel(null, ObserveReleaseOffer)) updates.ShowDialog(this);

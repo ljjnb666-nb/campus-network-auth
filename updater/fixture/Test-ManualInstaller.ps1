@@ -267,18 +267,18 @@ internal static class ManualInstallerSmoke {
         TestSafeErrorMessage();
         TestPermissionBoundary(args[0]);
         const long reserve = 128L * 1024L * 1024L;
-        Require(ManualInstaller.HasMinimumSetupSpace(10, reserve + 30, 0, true));
-        Require(!ManualInstaller.HasMinimumSetupSpace(10, reserve + 29, 0, true));
-        Require(ManualInstaller.HasMinimumSetupSpace(10, 10, reserve + 20, false));
-        Require(!ManualInstaller.HasMinimumSetupSpace(10, 9, reserve + 20, false));
-        Require(!ManualInstaller.HasMinimumSetupSpace(10, 10, reserve + 19, false));
-        Require(!ManualInstaller.HasMinimumSetupSpace(Int64.MaxValue, Int64.MaxValue, Int64.MaxValue, true));
+        Require(ManualInstallPolicy.HasMinimumSetupSpace(10, reserve + 30, 0, true));
+        Require(!ManualInstallPolicy.HasMinimumSetupSpace(10, reserve + 29, 0, true));
+        Require(ManualInstallPolicy.HasMinimumSetupSpace(10, 10, reserve + 20, false));
+        Require(!ManualInstallPolicy.HasMinimumSetupSpace(10, 9, reserve + 20, false));
+        Require(!ManualInstallPolicy.HasMinimumSetupSpace(10, 10, reserve + 19, false));
+        Require(!ManualInstallPolicy.HasMinimumSetupSpace(Int64.MaxValue, Int64.MaxValue, Int64.MaxValue, true));
         var root = Path.Combine(args[0], "isolated-install");
         var current = Path.Combine(root, "current");
         var previous = Version.Parse("1.0.0");
         var target = Version.Parse("1.1.1");
         Require(ManualInstaller.ReadInstalledVersion(root) == null);
-        Require(ManualInstaller.ShouldInstall(null, target, false));
+        Require(ManualInstallPolicy.ShouldInstall(null, target, false));
         Directory.CreateDirectory(current);
         var manifest = Path.Combine(current, "sq.version");
         var good = "<package xmlns=\"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd\"><metadata><id>CheZhiCampus</id><version>1.0.0</version><mainExe>CheZhi-LicensedCandidate.exe</mainExe><os>win</os><machineArchitecture>x64</machineArchitecture></metadata></package>";
@@ -296,9 +296,9 @@ internal static class ManualInstallerSmoke {
         }
         File.WriteAllText(manifest, good);
         Require(ManualInstaller.ReadInstalledVersion(root) == previous);
-        Require(ManualInstaller.ShouldInstall(previous, target, false));
-        Require(!ManualInstaller.ShouldInstall(target, target, true));
-        Require(ManualInstaller.ShouldInstall(target, target, false));
+        Require(ManualInstallPolicy.ShouldInstall(previous, target, false));
+        Require(!ManualInstallPolicy.ShouldInstall(target, target, true));
+        Require(ManualInstallPolicy.ShouldInstall(target, target, false));
         var name = "payload.bin";
         var digest = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
         Require(!ManualInstaller.MatchesInstalledFile(current, name, digest));
@@ -306,7 +306,7 @@ internal static class ManualInstallerSmoke {
         Require(ManualInstaller.MatchesInstalledFile(current, name, digest));
         File.WriteAllBytes(Path.Combine(current, name), new byte[] { 97, 98, 100 });
         Require(!ManualInstaller.MatchesInstalledFile(current, name, digest));
-        try { ManualInstaller.ShouldInstall(target, previous, false); return 3; }
+        try { ManualInstallPolicy.ShouldInstall(target, previous, false); return 3; }
         catch (InvalidOperationException) { }
         File.WriteAllText(manifest, good.Replace("<id>CheZhiCampus</id>", "<id>DifferentProduct</id>"));
         try { ManualInstaller.ReadInstalledVersion(root); return 4; }
@@ -333,8 +333,11 @@ internal static class ManualInstallerSmoke {
 '@ | Set-Content -LiteralPath $test -Encoding utf8
     $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     $exe = Join-Path $temp 'ManualInstallerSmoke.exe'
+    $sourceRoot = (Resolve-Path -LiteralPath (Join-Path $updater '..')).Path
+    $manualSources = (Import-PowerShellDataFile (Join-Path $sourceRoot 'desktop/Sources.psd1')).ManualInstaller |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $sourceRoot $_)).Path }
     & $csc /nologo /platform:x64 /main:ManualInstallerSmoke /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll "/out:$exe" $test `
-        (Join-Path $updater 'desktop/ManualInstaller.cs') (Join-Path $updater 'desktop/ManualInstallerProcess.cs') `
+        $manualSources `
         (Join-Path $updater 'desktop/DesktopUpdateLease.cs')
     if ($LASTEXITCODE) { throw 'Manual installer policy test compilation failed.' }
     $testArguments = @($temp)

@@ -75,6 +75,14 @@
 - PreferencesPage 负责展示和编辑草稿。Settings 负责载入、保存、冲突检查和错误恢复。关闭页面时解除页面分组的尺寸变更订阅。主窗口仍负责导航、控件挂载、窗口还原及 DPI 事件。
 - ResponsiveLayout 只接收像素测量值。scripts/Test-LicensedCandidateCompile.ps1 单独编译公共界面及偏好页，并运行 scripts/DesktopLayoutSmoke.cs。在 96、120、144、168、192、240、288 DPI 下计算导航布局、页脚边界、长操作按钮和双列切换。此项不启动窗口，实际字体、缩放和绘制需另行手测。
 
+### 第五阶段的授权、更新与安装
+
+- 授权入口 DesktopLicenseGate 继续持有会话及生命周期。LicenseEnrollment、LicenseRevalidation 和 LicenseOfflineTransfer 以 partial 分别承接激活、复核和离线交互，共享同一份授权状态。ActivationDialogs 只负责交互，LicenseDisplay 分别展示卡密有效期和离线租约。授权判定仍走原有协调器及 SDK。
+- UpdatePanel 负责窗口与下载进度。UpdateProtocol 定义助手消息和面向用户的错误，UpdateHelper 负责进程互斥、校验、通信及取消，UpdatePolicyLease 管理强制更新的有效期。后台检查和弹窗使用同一个助手入口。
+- ManualInstallPolicy 负责版本和空间判断。ManualInstaller 通过 partial 共享事务上下文，ManualInstallStorage 管理存储及权限，ManualRecovery 处理恢复，ManualShellRecovery 处理首次安装构建中的 Windows 外壳状态，ManualInstallView 负责进度窗口。调整事务步骤时仍需同时检查恢复路径。
+- desktop/Sources.psd1 的 Licensed、Updater、ManualInstaller 分组供构建与隔离夹具复用。scripts/Test-LicensedCandidateCompile.ps1 在不引用 WinForms 的情况下编译并运行 DesktopReleaseSmoke，默认还会用合成信任编译安装及回滚界面。只有指定 UpdateSurfaceEvidence 才运行该界面夹具。
+- updater/fixture/Test-ManualInstaller.ps1 -TransactionOnly 覆盖临时目录中的安装事务。updater/fixture/Test-PublicManualChoice.ps1 使用本地助手替身验证更新取消、重试及安装确认。两者均不能证明正式安装包在目标设备上可用。
+
 ### 1.0.4 基线后的本地回归与手测
 
 基线为 `3cfd6b0`。本地基础版、候选版、合成信任的公开版及在线夹具编译通过。离线调度、流量边界、候选隔离测试、手动更新选择夹具及更新器 Go 测试通过。未执行真实授权、安装升级、生产联网、签名和发布。

@@ -24,24 +24,24 @@ internal static partial class Program
     internal sealed partial class MainWindow
     {
 #if CHEZHI_UPDATE_PREVIEW
-        private void ObserveReleaseOffer(UpdatePanel.Offer offer)
+        private void ObserveReleaseOffer(UpdateOffer offer)
         {
             updateQueryGeneration++;
             releasePolicy.Observe(offer, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Stopwatch.GetTimestamp());
         }
 
-        private async Task<UpdatePanel.Offer> RefreshReleaseOfferAsync()
+        private async Task<UpdateOffer> RefreshReleaseOfferAsync()
         {
             int generation = ++updateQueryGeneration;
             try {
                 using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4))) {
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                     publicDownload = timeout;
-                    UpdatePanel.Offer offer;
-                    try { offer = await UpdatePanel.Query(null, null, timeout.Token); }
+                    UpdateOffer offer;
+                    try { offer = await UpdateHelper.Query(null, null, timeout.Token); }
                     finally { publicDownload = null; }
 #else
-                    var offer = await UpdatePanel.Query(null, null, timeout.Token);
+                    var offer = await UpdateHelper.Query(null, null, timeout.Token);
 #endif
                     if (generation != updateQueryGeneration || IsDisposed || Disposing) return null;
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -124,7 +124,7 @@ internal static partial class Program
             return generation == publicUpdateConsentGeneration && DesktopInstallHandoff.IsInstalled();
         }
 
-        private async Task<bool> PreparePublicUpdateAsync(UpdatePanel.Offer offer, int generation)
+        private async Task<bool> PreparePublicUpdateAsync(UpdateOffer offer, int generation)
         {
             Func<bool> allowed = () => PublicChoiceValid(generation) && publicUpdatePanel != null;
             if (!allowed() || !await PrepareUpdateHandoffAsync(offer, allowed)) return false;
@@ -253,7 +253,7 @@ internal static partial class Program
                         });
                     running = child;
                     if (!ready.WaitOne(5000) || child.HasExited || IsIdleForUpdate()) return false;
-                    var refusal = PrepareUpdateHandoffAsync(new UpdatePanel.Offer());
+                    var refusal = PrepareUpdateHandoffAsync(new UpdateOffer());
                     if (!refusal.IsCompleted || refusal.GetAwaiter().GetResult() ||
                         updateHandoff != null || child.HasExited) return false;
                     return RequestStop(child) && stopped.WaitOne(5000) && child.WaitForExit(5000) &&
@@ -270,7 +270,7 @@ internal static partial class Program
 #endif
 #endif
 
-        private async Task<bool> PrepareUpdateHandoffAsync(UpdatePanel.Offer offer, Func<bool> allowed = null)
+        private async Task<bool> PrepareUpdateHandoffAsync(UpdateOffer offer, Func<bool> allowed = null)
         {
             if (updateHandoff != null || !IsIdleForUpdate() || exitRequested || (allowed != null && !allowed())) return false;
             DesktopInstallHandoff handoff;

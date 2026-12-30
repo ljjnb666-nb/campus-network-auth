@@ -279,12 +279,14 @@ try {
                 "internal static class UpdateBuildInfo { internal const string Version = ""$version""; internal const string HelperHash = ""$helperPin""; }" |
                     Set-Content -LiteralPath $uiStamp -Encoding UTF8
                 $ui = Join-Path $build 'UpdatePanelFixture.exe'
-                $panelSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\UpdatePanel.cs')).Path
+                $sourceRoot=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+                $panelSources=(Import-PowerShellDataFile (Join-Path $sourceRoot 'desktop/Sources.psd1')).Updater |
+                    ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $sourceRoot $_)).Path }
                 $handoffSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\DesktopInstallHandoff.cs')).Path
                 $leaseSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\DesktopUpdateLease.cs')).Path
-                Invoke-Cli $csc @('/nologo', '/platform:x64', '/target:winexe', '/define:CHEZHI_DESKTOP_HANDOFF',
+                Invoke-Cli $csc (@('/nologo', '/platform:x64', '/target:winexe', '/define:CHEZHI_DESKTOP_HANDOFF',
                     "/out:$ui", '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll',
-                    $panelSource, $handoffSource, $leaseSource, (Join-Path $PSScriptRoot 'UpdatePanelFixture.cs'), $uiStamp)
+                    $handoffSource, $leaseSource, (Join-Path $PSScriptRoot 'UpdatePanelFixture.cs'), $uiStamp) + $panelSources)
             }
         }
         if ($NativeCore) {
@@ -299,8 +301,7 @@ try {
             $shared=(Import-PowerShellDataFile (Join-Path $repo 'desktop/Sources.psd1')).Shared
             # CredentialStore is already part of the upgrade probe.
             $args += ($shared | Where-Object { $_ -ne 'CredentialStore.cs' } | ForEach-Object { Join-Path $repo $_ })
-            $args += @(
-                'updater/desktop/UpdatePanel.cs','updater/desktop/DesktopInstallHandoff.cs') |
+            $args += ((Import-PowerShellDataFile (Join-Path $repo 'desktop/Sources.psd1')).Updater + @('updater/desktop/DesktopInstallHandoff.cs')) |
                 ForEach-Object { Join-Path $repo $_ }
         }
         if ($defines.Count) { $args += ('/define:' + ($defines -join ',')) }
