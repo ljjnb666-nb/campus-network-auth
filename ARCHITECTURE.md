@@ -83,6 +83,15 @@
 - desktop/Sources.psd1 的 Licensed、Updater、ManualInstaller 分组供构建与隔离夹具复用。scripts/Test-LicensedCandidateCompile.ps1 在不引用 WinForms 的情况下编译并运行 DesktopReleaseSmoke，默认还会用合成信任编译安装及回滚界面。只有指定 UpdateSurfaceEvidence 才运行该界面夹具。
 - updater/fixture/Test-ManualInstaller.ps1 -TransactionOnly 覆盖临时目录中的安装事务。updater/fixture/Test-PublicManualChoice.ps1 使用本地助手替身验证更新取消、重试及安装确认。两者均不能证明正式安装包在目标设备上可用。
 
+### 第六阶段的异常处理与资源回收
+
+- 桌面设置在变更登录启动项前读取原始命令。仅允许创建空缺项或修改本程序的完整命令。遇到其他路径或额外参数时保留原值并提示。检查与写入是两次注册表操作，无法保证其他进程同时写入时的原子性。
+- ServiceRecovery 统一决定是否把子进程和事务交给窗口轮询。窗口已释放时只释放本地句柄，保留未确认的事务，不把超时视为操作成功。打开系统热点设置后也释放返回的进程句柄。
+- UpdateProtocol 集中处理 .NET Framework 数字转换异常。无效进度行可忽略，无法解析的最终结果按检查或下载失败处理。进度换算先限幅并使用 decimal 避免长整数乘法溢出。
+- DesktopInstallHandoff 仅接受完整的六字符确认消息。读取先完成时取消计时，超时后仍观察迟到的读取异常。只有原有审批路径能发出退出命令。
+- Test-LicensedCandidateCompile.ps1 检查桌面、授权与更新目录的编译清单及重复项。DesktopSettingsSmoke 与 DesktopReleaseSmoke 用内存数据覆盖同名命令、异常数字、极大进度值、安装交接回复和超时。服务操作退出竞态、真实注册表及安装包仍需手测。
+- 前五阶段拆出的 partial 类仍共用窗口、授权会话或安装事务状态。重复片段扫描发现 NativeLicenseClient 内有相似的缓冲区处理，保留现有 SDK 绑定。
+
 ### 1.0.4 基线后的本地回归与手测
 
 基线为 `3cfd6b0`。本地基础版、候选版、合成信任的公开版及在线夹具编译通过。离线调度、流量边界、候选隔离测试、手动更新选择夹具及更新器 Go 测试通过。未执行真实授权、安装升级、生产联网、签名和发布。

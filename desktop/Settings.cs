@@ -163,7 +163,13 @@ internal static partial class Program
                     var requested = view.Selection();
                     if (view.Login.Checked != startup)
                     {
-                        PreferenceStore.ChangeLogin(view.Login.Checked, Application.ExecutablePath);
+                        if (!PreferenceStore.ChangeLogin(view.Login.Checked, Application.ExecutablePath))
+                        {
+                            startup = view.Login.Checked = PreferenceStore.LoginEnabled(Application.ExecutablePath);
+                            DialogUI.Show(this,"同名启动项已由其他命令使用，已保留原设置。请核对后再保存。",
+                                "设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                            return;
+                        }
                         startup = view.Login.Checked;
                     }
                     PreferenceStore.Save(requested);

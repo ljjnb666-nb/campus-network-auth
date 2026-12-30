@@ -44,20 +44,34 @@ internal static class PreferenceStore
             String.Equals(registered as string, "\"" + executable + "\"", StringComparison.OrdinalIgnoreCase);
     }
 
+    // A same-name entry can belong to a different installation or include custom arguments.
+    internal static bool CanChangeLogin(object registered, string executable)
+    {
+        return !String.IsNullOrEmpty(executable) && (registered == null || OwnsLogin(registered, executable));
+    }
+
+    private static object LoginValue(RegistryKey key)
+    {
+        return key.GetValue(LoginName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+    }
+
     internal static bool LoginEnabled(string executable)
     {
         using (var key = Registry.CurrentUser.OpenSubKey(LoginPath))
-            return key != null && OwnsLogin(key.GetValue(LoginName), executable);
+            return key != null && OwnsLogin(LoginValue(key), executable);
     }
 
-    internal static void ChangeLogin(bool enable, string executable)
+    internal static bool ChangeLogin(bool enable, string executable)
     {
         using (var key = enable ? Registry.CurrentUser.CreateSubKey(LoginPath) :
             Registry.CurrentUser.OpenSubKey(LoginPath, true))
         {
+            if (key == null) return !enable;
+            var registered = LoginValue(key);
+            if (!CanChangeLogin(registered, executable)) return false;
             if (enable) key.SetValue(LoginName, "\"" + executable + "\"");
-            else if (key != null && OwnsLogin(key.GetValue(LoginName), executable))
-                key.DeleteValue(LoginName, false);
+            else if (registered != null) key.DeleteValue(LoginName, false);
+            return true;
         }
     }
 

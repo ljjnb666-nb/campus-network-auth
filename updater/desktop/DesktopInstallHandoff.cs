@@ -118,16 +118,7 @@ internal sealed class DesktopInstallHandoff : IDisposable
         var handoff = new DesktopInstallHandoff(worker);
         try
         {
-            var response = new char[6];
-            var read = worker.StandardOutput.ReadBlockAsync(response, 0, response.Length);
-            if (await Task.WhenAny(read, Task.Delay(timeout)).ConfigureAwait(false) != read ||
-                await read.ConfigureAwait(false) != response.Length)
-                throw new IOException("Update worker did not accept the handoff.");
-            string reply = new String(response);
-            if (reply == "SPACE\n") throw new DesktopUpdateSpaceException();
-            if (reply == "ACLNO\n") throw new DesktopUpdatePermissionsException();
-            if (reply != "READY\n")
-                throw new IOException("Update worker did not accept the handoff.");
+            await ReadReplyAsync(worker.StandardOutput, timeout).ConfigureAwait(false);
             return handoff;
         }
         catch
@@ -135,6 +126,32 @@ internal sealed class DesktopInstallHandoff : IDisposable
             handoff.Dispose();
             throw;
         }
+    }
+
+    internal static async Task ReadReplyAsync(TextReader reader, TimeSpan timeout)
+    {
+        var response = new char[6];
+        using (var deadline = new System.Threading.CancellationTokenSource())
+        {
+            var read = reader.ReadBlockAsync(response, 0, response.Length);
+            var timer = Task.Delay(timeout, deadline.Token);
+            if (await Task.WhenAny(read, timer).ConfigureAwait(false) != read)
+            {
+                // The pipe read can still fault when the worker sees stdin close.
+                var observed = read.ContinueWith(task => { var ignored = task.Exception; },
+                    System.Threading.CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted |
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                throw new IOException("Update worker did not accept the handoff.");
+            }
+            deadline.Cancel();
+            if (await read.ConfigureAwait(false) != response.Length)
+                throw new IOException("Update worker did not accept the handoff.");
+        }
+        string reply = new String(response);
+        if (reply == "SPACE\n") throw new DesktopUpdateSpaceException();
+        if (reply == "ACLNO\n") throw new DesktopUpdatePermissionsException();
+        if (reply != "READY\n")
+            throw new IOException("Update worker did not accept the handoff.");
     }
 
     private static Process Start(string offer, int pid, string directory)

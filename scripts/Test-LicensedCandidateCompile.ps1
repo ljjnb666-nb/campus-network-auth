@@ -54,11 +54,20 @@ internal static class CandidateTrust {
     $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.ServiceProcess.dll','/r:System.Management.dll','/r:System.Security.dll')
     $inputsManifest=Import-PowerShellDataFile (Join-Path $root 'desktop/Sources.psd1')
     # A newly split file must be listed explicitly, never globbed into a build.
-    $listedDesktop=@($inputsManifest.Shared | Where-Object { $_ -like 'desktop/*' })
-    $actualDesktop=@(Get-ChildItem -LiteralPath (Join-Path $root 'desktop') -Filter '*.cs' -File |
-        ForEach-Object { 'desktop/' + $_.Name })
-    if (Compare-Object -ReferenceObject $listedDesktop -DifferenceObject $actualDesktop -CaseSensitive) {
-        throw 'Desktop compiler inputs differ from desktop/Sources.psd1'
+    $listed=@($inputsManifest.Shared + $inputsManifest.Licensed + $inputsManifest.ManualInstaller + $inputsManifest.Updater)
+    if (($listed | Sort-Object -Unique).Count -ne $listed.Count) { throw 'Duplicate compiler input in desktop/Sources.psd1' }
+    foreach ($folder in @('desktop','licensing','updater/desktop')) {
+        $expected=@($listed | Where-Object { $_ -like "$folder/*" })
+        $actual=@(Get-ChildItem -LiteralPath (Join-Path $root $folder) -Filter '*.cs' -File |
+            Where-Object { $folder -eq 'desktop' -or $_.Name -notlike '*Smoke.cs' } |
+            ForEach-Object { "$folder/$($_.Name)" })
+        if ($folder -eq 'updater/desktop') {
+            # Handoff and health files depend on the packaging mode.
+            $expected += @('updater/desktop/DesktopInstallHandoff.cs','updater/desktop/DesktopUpdateLease.cs',
+                'updater/desktop/DesktopUpdateHealth.cs')
+        }
+        $mismatch=Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive
+        if ($mismatch) { throw "Compiler inputs differ from desktop/Sources.psd1 in $folder ($($mismatch.InputObject -join ', '))" }
     }
     $sources=(@('Program.cs') + $inputsManifest.Shared + $inputsManifest.Licensed) | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     # The reusable UI must compile without Program, the license gate or the updater.
@@ -116,12 +125,14 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $preview)) { throw 'Licensed update preview compile failed' }
     Write-Host 'PASS .NET Framework licensed WinForms update preview compile'
     # Keep protocol, helper and release decisions independent of the WinForms host.
+    $handoffFixture=@('updater/desktop/DesktopUpdateLease.cs','updater/desktop/DesktopInstallHandoff.cs') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     $releaseSmoke=Join-Path $temp 'release-smoke.exe'
     $releaseSources=@('licensing/AuthorizationState.cs','licensing/LicenseDisplay.cs',
         'updater/desktop/ManualInstallPolicy.cs','scripts/DesktopReleaseSmoke.cs') |
         ForEach-Object { Join-Path $root $_ }
     $updateCore=$updateSource | Where-Object { (Split-Path $_ -Leaf) -ne 'UpdatePanel.cs' }
-    & $csc /nologo /define:CHEZHI_LICENSED "/out:$releaseSmoke" /r:System.Web.Extensions.dll $releaseSources $updateCore $previewTrust
+    & $csc /nologo /define:CHEZHI_LICENSED "/out:$releaseSmoke" /r:System.Web.Extensions.dll $releaseSources $updateCore $previewTrust $handoffFixture
     if ($LASTEXITCODE) { throw 'Independent release modules failed to compile' }
     & $releaseSmoke
     if ($LASTEXITCODE) { throw 'Release module regression' }
@@ -176,8 +187,6 @@ internal static class CandidateTrust {
         Write-Host 'PASS licensed candidate Velopack lifecycle hooks and CLI boundary'
     }
     $fixture=Join-Path $temp 'negative-ui-fixture.exe'
-    $handoffFixture=@('updater/desktop/DesktopUpdateLease.cs','updater/desktop/DesktopInstallHandoff.cs') |
-        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     $publicCompileTrust = Join-Path $temp 'PublicCompileTrust.cs'
     'internal static class UpdateBuildInfo { internal const string Version = "1.2.0"; internal static readonly string HelperHash = new string(''0'',64); internal static readonly bool PublicUpdatesConfigured = true; }' |
         Set-Content -LiteralPath $publicCompileTrust -Encoding UTF8

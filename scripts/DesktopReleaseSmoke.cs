@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Threading.Tasks;
 using Chezhi.Licensing;
 
 internal static class DesktopReleaseSmoke
@@ -8,8 +10,34 @@ internal static class DesktopReleaseSmoke
         if (!valid) throw new InvalidOperationException(scenario);
     }
 
+    private sealed class PendingReply : TextReader
+    {
+        internal readonly TaskCompletionSource<int> Pending = new TaskCompletionSource<int>();
+        public override Task<int> ReadBlockAsync(char[] buffer, int index, int count) { return Pending.Task; }
+    }
+
+    private static void CheckReply(TextReader reader, Type errorType)
+    {
+        using (reader)
+        {
+            try { DesktopInstallHandoff.ReadReplyAsync(reader, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult(); }
+            catch (IOException error) { Check(error.GetType() == errorType, "unexpected reply error"); return; }
+            Check(errorType == null, "unexpected handoff approval");
+        }
+    }
+
     private static void Main()
     {
+        CheckReply(new StringReader("READY\n"), null);
+        CheckReply(new StringReader("SPACE\n"), typeof(DesktopUpdateSpaceException));
+        CheckReply(new StringReader("ACLNO\n"), typeof(DesktopUpdatePermissionsException));
+        CheckReply(new StringReader("READY"), typeof(IOException));
+        CheckReply(new StringReader("OTHER\n"), typeof(IOException));
+        var stalled = new PendingReply();
+        CheckReply(stalled, typeof(IOException));
+        stalled.Pending.SetException(new IOException("late pipe failure"));
+        Console.WriteLine("PASS install handoff replies, short read and timeout");
+
         var permanent = new LicenseMetadata(1, 100, 200, 0);
         var fixedTerm = new LicenseMetadata(2, 100, 200, 2000000000);
         var renewed = new LicenseMetadata(3, 150, 500, 2000000000);
@@ -30,6 +58,23 @@ internal static class DesktopReleaseSmoke
             "size overflow");
         Check(!new TransferFailedException("private-helper-output").Message.Contains("private-helper-output"),
             "unrecognized helper output");
+        foreach (string line in new[] { null, "", "noise", "{", "{\"total\":\"bad\"}",
+            "{\"downloaded\":9223372036854775808}", new string('{', 257) })
+            Check(UpdateProtocol.ReadProgress(line) == null, "malformed progress");
+        var progress = UpdateProtocol.ReadProgress("{\"total\":40,\"downloaded\":10}");
+        Check(progress != null && UpdateProtocol.ProgressValue(progress.downloaded, progress.total, 1000) == 250
+            && UpdateProtocol.ProgressValue(long.MaxValue - 1, long.MaxValue, 1000) == 999
+            && UpdateProtocol.ProgressValue(long.MaxValue, 42, 1000) == 1000
+            && UpdateProtocol.ProgressValue(-1, 42, 1000) == 0, "bounded progress");
+        try
+        {
+            UpdateProtocol.Decode<UpdateOffer>("{\"bytes\":\"private-helper-output\"}");
+            throw new Exception("invalid offer accepted");
+        }
+        catch (System.IO.IOException error)
+        {
+            Check(!error.Message.Contains("private-helper-output"), "invalid offer output leaked");
+        }
         Console.WriteLine("PASS independent license expiry, installer space and update error handling");
     }
 }

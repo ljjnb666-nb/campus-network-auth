@@ -255,14 +255,14 @@ internal static partial class Program
                 Process child = Process.Start(info);
                 if (child == null) throw new InvalidOperationException();
                 started = true;
-                bool transferred = false;
+                bool keepForPolling = false;
                 string actual = null;
                 try
                 {
                     bool exited = await Task.Run(() => child.WaitForExit(60000));
                     if (!exited)
                     {
-                        pendingServiceChild = child; pendingServiceJournal = journal; transferred = true;
+                        keepForPolling = true;
                         if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked,
                             "服务操作超时，结果待确认。已取消后续自动连接或启动，程序将继续只读检查。", DesktopTheme.ToneWarn);
                         return false;
@@ -271,8 +271,8 @@ internal static partial class Program
                     string observed = await Task.Run(readServiceState);
                     if (MapServiceState(observed) == ConnectionStates.ServiceState.Unknown || MapServiceState(observed) == ConnectionStates.ServiceState.Transitioning)
                     {
-                        pendingServiceChild = child; pendingServiceJournal = journal; transferred = true;
-                        SetHandoff(ConnectionStates.HandoffState.Blocked, "服务操作已退出，但实际服务状态仍待确认；不会自动继续。", DesktopTheme.ToneWarn);
+                        keepForPolling = true;
+                        if (!IsDisposed && !Disposing) SetHandoff(ConnectionStates.HandoffState.Blocked, "服务操作已退出，但实际服务状态仍待确认；不会自动继续。", DesktopTheme.ToneWarn);
                         return false;
                     }
                     journal.Complete(code, observed, false);
@@ -280,10 +280,20 @@ internal static partial class Program
                 }
                 catch
                 {
-                    pendingServiceChild = child; pendingServiceJournal = journal; transferred = true;
+                    keepForPolling = true;
                     throw;
                 }
-                finally { if (!transferred) child.Dispose(); }
+                finally
+                {
+                    // The window may have been disposed while awaiting the process or SCM.
+                    // Leave the journal pending for recovery, but never orphan a process handle.
+                    if (keepForPolling && !resourcesDisposed && !IsDisposed && !Disposing)
+                    {
+                        pendingServiceChild = child;
+                        pendingServiceJournal = journal;
+                    }
+                    else child.Dispose();
+                }
                 if (HandoffCancelled(generation, fromConnect)) return false;
                 state.SetService(MapServiceState(actual));
                 bool expected = forPrepare ? actual == "Stopped" || actual == "NotInstalled" : actual == "Running";

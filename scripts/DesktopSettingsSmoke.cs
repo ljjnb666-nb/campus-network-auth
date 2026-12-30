@@ -55,6 +55,12 @@ internal static class DesktopSettingsSmoke
         Check(PreferenceStore.OwnsLogin("\"" + exe.ToUpperInvariant() + "\"", exe)
             && !PreferenceStore.OwnsLogin("\"" + exe + "\" --other", exe)
             && !PreferenceStore.OwnsLogin(null, exe), "login entry ownership");
+        Check(PreferenceStore.CanChangeLogin(null, exe)
+            && PreferenceStore.CanChangeLogin("\"" + exe + "\"", exe)
+            && !PreferenceStore.CanChangeLogin("\"" + exe + "\" --other", exe)
+            && !PreferenceStore.CanChangeLogin("\"C:\\elsewhere\\app.exe\"", exe)
+            && !PreferenceStore.CanChangeLogin(42, exe)
+            && !PreferenceStore.CanChangeLogin(null, ""), "login entry conflict");
 #if CHEZHI_PUBLIC_FIRST_INSTALL
         Check(PreferenceStore.LoginName == "CheZhiCampusPublic" &&
             PreferenceStore.Path == @"Software\CheZhiTech\CampusPublic\Desktop", "public preferences");

@@ -5,7 +5,6 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 
 internal static class UpdateHelper
 {
@@ -89,9 +88,12 @@ internal static class UpdateHelper
                 };
                 using (var process = new Process { StartInfo = info }) {
                     process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) {
-                        var data = args.Data;
-                        if (progress == null || String.IsNullOrEmpty(data) || data.Length > 256 || data[0] != '{') return;
-                        try { progress.Report(new JavaScriptSerializer().Deserialize<UpdateTransfer>(data)); } catch (ArgumentException) { } catch (InvalidOperationException) { }
+                        if (progress == null) return;
+                        var value = UpdateProtocol.ReadProgress(args.Data);
+                        if (value == null) return;
+                        try { progress.Report(value); }
+                        catch (ArgumentException) { }
+                        catch (InvalidOperationException) { }
                     };
                     cancellation.ThrowIfCancellationRequested();
                     if (!process.Start()) throw new IOException("Unable to start update helper");
@@ -128,9 +130,8 @@ internal static class UpdateHelper
                             if (onCheckResult != null) onCheckResult(new UpdateCheckResult { result = result });
                             return null;
                         }
-                        var serializer = new JavaScriptSerializer();
 #if CHEZHI_PUBLIC_FIRST_INSTALL
-                        var checkResult = serializer.Deserialize<UpdateCheckResult>(result);
+                        var checkResult = UpdateProtocol.Decode<UpdateCheckResult>(result);
                         if (checkResult != null && checkResult.result == "current-release") {
                             if (approved != null) throw new OfferChangedException();
                             if (checkResult.version != UpdateBuildInfo.Version) throw new IOException("Unexpected current release version");
@@ -138,7 +139,7 @@ internal static class UpdateHelper
                             return null;
                         }
 #endif
-                        var offer = serializer.Deserialize<UpdateOffer>(result);
+                        var offer = UpdateProtocol.Decode<UpdateOffer>(result);
                         if (offer == null || String.IsNullOrWhiteSpace(offer.version) ||
                             offer.offer_sha256 == null || !OfferDigest.IsMatch(offer.offer_sha256) ||
                             (offer.required && offer.policy_valid_until <= 0)) throw new IOException("Invalid update result");

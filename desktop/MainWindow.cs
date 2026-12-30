@@ -644,7 +644,11 @@ internal static partial class Program
             prepare.Click += async delegate { await RunServiceAction(true); };
             restore.Click += async delegate { await RunServiceAction(false); };
             hotspot.Click += delegate {
-                try { Process.Start(new ProcessStartInfo { FileName = "ms-settings:network-mobilehotspot", UseShellExecute = true }); }
+                try
+                {
+                    using (Process settingsProcess = Process.Start(new ProcessStartInfo {
+                        FileName = "ms-settings:network-mobilehotspot", UseShellExecute = true })) { }
+                }
                 catch { SetStatus("打不开热点设置，请手动前往：Windows 设置 → 网络和 Internet → 移动热点。", DesktopTheme.ToneWarn); }
             };
             about.LinkClicked += delegate { ShowAbout(); };

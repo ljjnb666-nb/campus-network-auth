@@ -1,4 +1,36 @@
+using System;
 using System.IO;
+using System.Web.Script.Serialization;
+
+internal static class UpdateProtocol
+{
+    internal static T Decode<T>(string json)
+    {
+        try { return new JavaScriptSerializer().Deserialize<T>(json); }
+        catch (Exception error)
+        {
+            // Framework number converters can wrap a conversion failure in System.Exception.
+            if (!(error is ArgumentException || error is InvalidOperationException ||
+                error is FormatException || error is OverflowException || error is InvalidCastException ||
+                error.GetType() == typeof(Exception))) throw;
+            throw new IOException("Invalid update message.");
+        }
+    }
+
+    internal static UpdateTransfer ReadProgress(string line)
+    {
+        if (String.IsNullOrEmpty(line) || line.Length > 256 || line[0] != '{') return null;
+        try { return Decode<UpdateTransfer>(line); }
+        catch (IOException) { return null; }
+    }
+
+    internal static int ProgressValue(long received, long total, int maximum)
+    {
+        if (total <= 0 || received <= 0) return 0;
+        if (received >= total) return maximum;
+        return (int)((decimal)received * maximum / total);
+    }
+}
 
 internal sealed class UpdateOffer
 {

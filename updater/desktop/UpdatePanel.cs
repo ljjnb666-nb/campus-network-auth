@@ -387,7 +387,7 @@ internal sealed class UpdatePanel : Form
         {
             long total = value != null && value.total > 0 ? value.total : approved.bytes;
             long received = value == null ? 0 : Math.Max(0, Math.Min(total, value.downloaded));
-            transferBar.Value = total > 0 ? (int)(received * transferBar.Maximum / total) : 0;
+            transferBar.Value = UpdateProtocol.ProgressValue(received, total, transferBar.Maximum);
             transferBar.Invalidate();
             transferDetail.Text = total > 0 ? String.Format("{0:P1}    已下载 {1} / {2}", (double)received / total,
                 FormatTransferBytes(received), FormatTransferBytes(total)) : "正在核对文件大小…";
