@@ -164,19 +164,19 @@ internal static partial class Program
             string invalid = ValidateAuthInput(account.Text, password.Text, channel.SelectedIndex + 1);
             if (invalid != null) { SetStatus(invalid, DesktopTheme.ToneWarn); return; }
             retryTimer.Stop();
-            operations.BeginConnection();
-            activeTask = new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, remember.Checked);
+            if (!connection.TryBegin(new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, remember.Checked))) return;
             hideAfterStartup=startup && preferences.QuietStart;
             notifiedConnection=false; wasOffline=false; lastRecovery=null;
-            rememberRevoked = false; recovery.BeginConnection();
+            rememberRevoked = false;
             await CheckAndStartAsync(operations.Generation);
         }
 
         private async Task RecoverInterruptedJournalAsync()
         {
             if (isSelfTest || !CurrentPermissions().CanRecover || activeTask != null) return;
-            int generation = operations.Advance();
-            operations.ServiceBusy = true; RefreshOperationPermissions();
+            if (!operations.TryBeginService(false)) return;
+            int generation = operations.Generation;
+            RefreshOperationPermissions();
             try
             {
                 var journal = await ReadJournalAsync();
@@ -212,7 +212,7 @@ internal static partial class Program
             catch { if (!IsDisposed) SetHandoff(ConnectionStates.HandoffState.Blocked, "遗留事务核对失败，记录保持原状，请导出诊断。", DesktopTheme.ToneWarn); }
             finally
             {
-                operations.ServiceBusy = false;
+                operations.FinishService(false);
                 RefreshOperationPermissions();
             }
         }
@@ -266,7 +266,7 @@ internal static partial class Program
                 {
                     if (!ready || HandoffCancelled(generation, true))
                     {
-                        activeTask = null;
+                        connection.Release();
                         if (recovery.Checking) recovery.Cancel();
                     }
                     RefreshOperationPermissions();
@@ -347,7 +347,7 @@ internal static partial class Program
         // The actual process always uses the immutable, user-authorized task snapshot.
         private Task<bool> StartAuthProcess(string mode = "--ephemeral-auth")
         {
-            if (activeTask == null || operations.Cancelled || operations.ServiceBusy || operations.ExitRequested || operations.Suspended) return Task.FromResult(false);
+            if (!connection.MayLaunch(operations.Generation, activeTask)) return Task.FromResult(false);
 #if CHEZHI_LICENSED
             if (mode == "--ephemeral-auth" && (authorizationLocked || !licenseGate.Allowed)) throw new InvalidOperationException(LicenseRequiredMessage);
 #endif
@@ -375,13 +375,13 @@ internal static partial class Program
             {
                 if (running != null) { DisposeCoreProcess(running); running = null; }
                 completedProcess = null; EndCounting();
-                operations.Stopping = false; closingAfterStop = false; savedAfterAuth = false;
+                operations.FinishStop(); closingAfterStop = false; savedAfterAuth = false;
                 recovery.BeginRun();
                 offlineProbeReady = false; offlineProbeStopAccepted = false; lastCoreReadersDrained = false;
                 stop.Text = "停止认证"; StyleStopArmed(false); timer.Stop();
                 SetStatus("正在校验并启动认证核心……", DesktopTheme.ToneBusy, true);
-                Func<bool> current = () => !HandoffCancelled(generation, true) && !operations.ServiceBusy &&
-                    Object.ReferenceEquals(activeTask, snapshot)
+                Func<bool> current = () => !resourcesDisposed && !IsDisposed && !Disposing &&
+                    connection.MayLaunch(generation, snapshot)
 #if CHEZHI_LICENSED
                     && (mode != "--ephemeral-auth" || (!authorizationLocked && licenseGate.Allowed))
 #endif
@@ -426,8 +426,9 @@ internal static partial class Program
             {
                 state.TrySetCore(ConnectionStates.CoreState.Exited);
                 if (HandoffCancelled(generation, true)) return false;
-                activeTask = null;
+                connection.Release();
                 state.Failure = ConnectionStates.FailureKind.Runtime;
+                diagnostics.RecordIncident(state.Failure, networkChanges.LinkDown, null, DateTime.Now);
                 SetAuthState(ConnectionStates.AuthState.Failed, ex is ArgumentException ? ex.Message : "启动认证失败，请重试。", DesktopTheme.ToneFail);
                 SetStatus(ex is ArgumentException ? ex.Message : "启动认证失败，请重试。", DesktopTheme.ToneFail);
                 connect.Text = "立即连接"; RefreshOperationPermissions();
@@ -439,11 +440,10 @@ internal static partial class Program
         // Unknown failures, rejected credentials and arbitrary crashes require manual action.
         private void ScheduleAutoRetry()
         {
-            var plan = recovery.Schedule(preferences.Reconnect, activeTask != null, operations.Cancelled || operations.ExitRequested || operations.Stopping, operations.Suspended);
+            var plan = connection.Schedule(preferences.Reconnect);
             if (plan == ConnectionRecovery.Plan.AlreadyScheduled) return;
             if (plan == ConnectionRecovery.Plan.Stop)
             {
-                activeTask = null;
                 if(recovery.NetworkFailed && !operations.Cancelled)
                     SetStatus(preferences.Reconnect ? "网络恢复未成功，已停止自动重试。请检查网络后手动连接。" :
                         "网络中断，断线重试已关闭。请检查网络后手动连接。", DesktopTheme.ToneWarn);

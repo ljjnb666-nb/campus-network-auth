@@ -5,6 +5,39 @@ using System.Globalization;
 // Receives allowlisted event names and phase names only. Never retain task credentials.
 internal sealed class SessionDiagnostics
 {
+    private readonly Queue<string> incidents = new Queue<string>();
+    private string incidentHistory;
+    internal string IncidentHistory { get { return incidentHistory ?? "本次启动尚无中断记录。"; } }
+    internal string Advice { get; private set; }
+    internal int IncidentCount { get { return incidents.Count; } }
+
+    // Keep incident history separate from the current attempt and from raw
+    // heartbeat traffic. Only typed outcomes can enter this user-facing list.
+    internal void RecordIncident(ConnectionStates.FailureKind failure, bool linkDown, int? code, DateTime time)
+    {
+        string reason;
+        if (failure == ConnectionStates.FailureKind.Authentication)
+        {
+            reason = "认证失败";
+            Advice = "核对校园网账号、密码和运营商后手动连接。认证失败不会自动重试。";
+        }
+        else if (failure == ConnectionStates.FailureKind.Network)
+        {
+            reason = linkDown ? "网络探测耗尽，Windows 报告网络不可用" : "网络探测耗尽";
+            Advice = linkDown ? "检查网线或 Wi-Fi，确认连接到校园网后再试。" :
+                "点击“重新检测”核对网关和 DNS，再检查校园网认证状态。";
+        }
+        else
+        {
+            reason = code.HasValue ? "认证核心意外退出" : "认证核心启动失败";
+            Advice = "重新打开客户端后手动连接。如反复出现，请预览并导出脱敏诊断报告。";
+        }
+        if (incidents.Count == 5) incidents.Dequeue();
+        incidents.Enqueue(time.ToString("MM-dd HH:mm:ss",CultureInfo.InvariantCulture) + "  " +
+            reason + (code.HasValue ? "（退出码 " + code.Value + "）" : ""));
+        incidentHistory = String.Join(Environment.NewLine, incidents.ToArray());
+    }
+
     private readonly List<string> events = new List<string>();
     private readonly List<string> stages = new List<string>();
     private string heartbeat, firstHeartbeat;
@@ -12,12 +45,13 @@ internal sealed class SessionDiagnostics
     internal IEnumerable<string> Events { get { return events; } }
     internal long HeartbeatCount { get { return heartbeatCount; } }
     internal int Count { get { return events.Count; } }
-    internal string Timeline { get { return stages.Count == 0 ? "本次启动尚无连接记录。" :
-        String.Join("  ·  ", stages.ToArray()); } }
+    private string timeline;
+    internal string Timeline { get { return timeline ?? "本次启动尚无连接记录。"; } }
 
     internal void BeginAttempt()
     {
         stages.Clear();
+        timeline = null;
         heartbeat = null;
     }
 
@@ -26,6 +60,7 @@ internal sealed class SessionDiagnostics
         string entry = phase + " +" + elapsed + " ms";
         if (stages.Count == 12) stages.RemoveAt(0);
         stages.Add(entry);
+        timeline = String.Join("  ·  ", stages.ToArray());
         Record("连接耗时 " + entry, time);
     }
 

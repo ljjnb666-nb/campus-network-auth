@@ -7,7 +7,32 @@ internal sealed class OperationCoordinator
     private TaskCompletionSource<bool> observation;
     internal int Generation { get; private set; }
     internal bool Suspended { get; private set; }
-    internal bool Cancelled, ServiceBusy, Stopping, ExitRequested;
+    internal bool Cancelled { get; private set; }
+    internal bool Stopping { get; private set; }
+    internal bool ExitRequested { get; private set; }
+    internal bool ServiceBusy { get; private set; }
+    internal bool Quiescent { get { return !ExitRequested && !Suspended && !ServiceBusy && !Checking && !Stopping; } }
+
+    internal void RequestExit() { ExitRequested = true; }
+    internal void WithdrawExit() { ExitRequested = false; }
+    internal void BeginStop() { Stopping = true; }
+    internal void FinishStop() { Stopping = false; }
+
+    // A service operation may be nested only in the initiating preflight.
+    // Manual operations invalidate any previously queued idle observation.
+    internal bool TryBeginService(bool fromConnection)
+    {
+        if (ServiceBusy || Stopping || Suspended || ExitRequested ||
+            Checking != fromConnection || (fromConnection && Cancelled)) return false;
+        if (!fromConnection) Advance();
+        ServiceBusy = true;
+        return true;
+    }
+
+    internal void FinishService(bool pending)
+    {
+        if (!pending) ServiceBusy = false;
+    }
     internal bool Checking { get { return observation != null; } }
     internal Task ObservationCancelled { get { return observation == null ? null : observation.Task; } }
 
@@ -30,6 +55,7 @@ internal sealed class OperationCoordinator
     {
         if (Suspended == suspended) return;
         Suspended = suspended;
+        if (Checking) Cancelled = true;
         Advance();
     }
 
@@ -61,8 +87,7 @@ internal sealed class OperationCoordinator
 
     internal bool CanPrepareUpdate(int generation, bool pendingService, bool retry)
     {
-        return IsCurrent(generation, false, false) && !pendingService &&
-            !ServiceBusy && !Checking && !Stopping && !retry;
+        return generation == Generation && Quiescent && !pendingService && !retry;
     }
 
     internal bool CanFinishUpdate(bool pendingService, bool retry, bool hasTask, ConnectionStates.AuthState auth)

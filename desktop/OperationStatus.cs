@@ -67,7 +67,7 @@ internal static partial class Program
             if (IsDisposed || Disposing || resourcesDisposed) return;
             var rights = CurrentPermissions();
 #if CHEZHI_LICENSED
-            bool mayActivate = !operations.ExitRequested && !operations.Suspended && !operations.ServiceBusy && !operations.Checking && !operations.Stopping;
+            bool mayActivate = operations.Quiescent;
             bool recheck = licenseGate.CanRecheckExistingCard;
             var view = new OperationView(rights, loadingCredentials, authorizationLocked, licenseManagementPending,
                 licenseGate.Busy, mayActivate, recheck || (authorizationLocked && licenseGate.CanRetrySavedVerification));

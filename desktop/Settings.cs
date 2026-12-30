@@ -343,15 +343,26 @@ internal static partial class Program
                 today.Text="下载 "+Bytes(counters.DownToday)+"   上传 "+Bytes(counters.UpToday);
                 sampled.Text=trafficSource;
             };
-            refreshTraffic=updateTraffic;
             updateTraffic();
-            dialog.Disposed+=delegate { if(refreshTraffic==updateTraffic) refreshTraffic=null; };
-            var timeline = new PageGroup(body,"最近一次连接");
-            timeline.Add("各阶段累计耗时",diagnostics.Timeline);
-            timeline.Add("网络接口",networkChanges.LinkDown ? "Windows 报告网络不可用，请检查网线或 Wi-Fi。" :
-                "未收到网络不可用通知，实际连通性以检测结果为准。");
-            timeline.Add("恢复情况","本轮已安排重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit +
-                (String.IsNullOrEmpty(lastRecovery) ? "" : "  ·  " + lastRecovery));
+            var timeline = new PageGroup(body,"连接与中断记录");
+            var stages = timeline.Add("最近一次连接的累计耗时","");
+            var incidents = timeline.Add("最近中断（本次启动，最多 5 条）","");
+            var guidance = timeline.Add("上次中断建议","");
+            var linkStatus = timeline.Add("网络接口","");
+            var retries = timeline.Add("恢复情况","");
+            Action refreshSession = delegate {
+                if(dialog.IsDisposed) return;
+                stages.Text=diagnostics.Timeline;
+                incidents.Text=diagnostics.IncidentHistory;
+                guidance.Text=diagnostics.Advice ?? "暂无需要处理的中断。";
+                linkStatus.Text=networkChanges.LinkDown ? "Windows 报告网络不可用，请检查网线或 Wi-Fi。" :
+                    "未收到网络不可用通知，实际连通性以检测结果为准。";
+                retries.Text="本轮已安排重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit +
+                    (String.IsNullOrEmpty(lastRecovery) ? "" : "  ·  " + lastRecovery);
+            };
+            refreshSession();
+            var combined=refreshTraffic=updateTraffic+refreshSession;
+            dialog.Disposed+=delegate { if(refreshTraffic==combined) refreshTraffic=null; };
             var checks=new PageGroup(body,"检测结果");
             var adapter=checks.Add("网卡与网关","等待检测");
             var dns=checks.Add("电脑 DNS","等待检测");
@@ -364,7 +375,7 @@ internal static partial class Program
             test.Click+=async delegate {
                 if(diagnosticWork!=null && !diagnosticWork.IsCompleted)
                 { advice.Text="上次系统查询仍在结束，请稍后重试。"; return; }
-                updateTraffic();
+                updateTraffic(); refreshSession();
                 test.Enabled=false;
                 int epoch=networkEvidence.Epoch;
                 adapter.Text=dns.Text=sharing.Text="正在检测…";
@@ -444,7 +455,7 @@ internal static partial class Program
 #endif
             support.Add("使用指南与许可","了解首次连接、服务恢复和第三方组件许可。",PageControls.PageButton("阅读说明",ShowAbout));
             var app=new PageGroup(body,"");
-            app.Add("退出澈知","退出会停止认证。关闭窗口时的行为可在设置中调整。",PageControls.PageButton("退出程序",delegate { operations.ExitRequested=true; Close(); }));
+            app.Add("退出澈知","退出会停止认证。关闭窗口时的行为可在设置中调整。",PageControls.PageButton("退出程序",delegate { operations.RequestExit(); Close(); }));
             ShowDetail(page,6);
         }
 

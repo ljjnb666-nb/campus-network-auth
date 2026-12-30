@@ -172,27 +172,32 @@ internal static partial class Program
             if (!Object.ReferenceEquals(running, started) || Object.ReferenceEquals(completedProcess, started)) return;
             hideAfterStartup=false;
             completedProcess = started; EndCounting();
-            timer.Stop(); operations.Stopping = false; connect.Text = "立即连接";
+            timer.Stop(); operations.FinishStop(); connect.Text = "立即连接";
             int code = -1;
             try { code = started.ExitCode; } catch { }
-            bool crashed = code != 0 && !recovery.AuthenticationFailed && !operations.Cancelled;
+            var failure = recovery.ClassifyExit(operations.Cancelled);
+            if (failure.HasValue)
+            {
+                state.Failure = failure.Value;
+                diagnostics.RecordIncident(failure.Value, networkChanges.LinkDown, code, DateTime.Now);
+            }
+            bool crashed = code != 0 && failure.HasValue && failure != ConnectionStates.FailureKind.Authentication;
             state.TrySetCore(crashed ? ConnectionStates.CoreState.Crashed : ConnectionStates.CoreState.Exited);
             state.SetNetwork(ConnectionStates.NetworkState.Unknown);
-            if (operations.Cancelled)
+            if (!failure.HasValue)
             {
                 state.SetHandoff(ConnectionStates.HandoffState.None);
                 SetAuthState(ConnectionStates.AuthState.Idle, "认证已停止。服务器会话状态待确认。", DesktopTheme.ToneInfo);
-                activeTask = null;
+                connection.Release();
             }
-            else if (recovery.AuthenticationFailed)
+            else if (failure == ConnectionStates.FailureKind.Authentication)
             {
                 if (preferences.NotifyFailed) Notice("认证失败，请检查校园网账号及网络状态。",true);
                 SetAuthState(ConnectionStates.AuthState.Failed, "认证失败，进程已退出；服务器会话状态未知。", DesktopTheme.ToneFail);
-                activeTask = null;
+                connection.Release();
             }
             else
             {
-                state.Failure = recovery.NetworkFailed ? ConnectionStates.FailureKind.Network : ConnectionStates.FailureKind.Runtime;
                 SetAuthState(ConnectionStates.AuthState.Failed, (recovery.NetworkFailed ? "网络探测失败" : "认证核心运行中断") + "（退出码 " + code + "），服务器会话状态未知。", DesktopTheme.ToneFail);
                 ScheduleAutoRetry();
             }
@@ -217,7 +222,7 @@ internal static partial class Program
                 return;
             }
             if (operations.Stopping) return;
-            operations.Stopping = true; grace = Stopwatch.StartNew(); RefreshOperationPermissions();
+            operations.BeginStop(); grace = Stopwatch.StartNew(); RefreshOperationPermissions();
             state.TrySetCore(ConnectionStates.CoreState.Stopping);
             SetAuthState(ConnectionStates.AuthState.LoggingOut, "正在停止认证……", DesktopTheme.ToneWarn, true);
             timer.Start();

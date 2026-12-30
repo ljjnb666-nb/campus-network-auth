@@ -12,9 +12,8 @@ internal static partial class Program
         // before showing it and recheck the context afterwards.
         private bool LicenseManagementContextValid()
         {
-            return !resourcesDisposed && !IsDisposed && !Disposing && !operations.ExitRequested &&
-                !operations.Suspended && !operations.ServiceBusy && !operations.Checking &&
-                !retryTimer.Enabled && !operations.Stopping && activeTask == null &&
+            return !resourcesDisposed && !IsDisposed && !Disposing && operations.Quiescent &&
+                !retryTimer.Enabled && activeTask == null &&
                 (running == null || Object.ReferenceEquals(running, completedProcess)) &&
                 !licenseGate.Busy;
         }
@@ -84,7 +83,7 @@ internal static partial class Program
             try
             {
                 retryTimer.Stop();
-                if (running == null || Object.ReferenceEquals(running, completedProcess)) activeTask = null;
+                if (running == null || Object.ReferenceEquals(running, completedProcess)) connection.Release();
                 tray.Visible = true;
                 if (!Visible && !isSelfTest) ShowFromTray();
                 Text = "澈知科技 - 正在核验授权";

@@ -189,9 +189,10 @@ internal static partial class Program
 #if CHEZHI_LICENSED
             if (forPrepare && (authorizationLocked || licenseManagementPending || licenseGate.Busy)) return false;
 #endif
-            if (!fromConnect) { operations.Advance(); state.TrySetAuth(ConnectionStates.AuthState.Idle, "handoff request"); }
+            if (!operations.TryBeginService(fromConnect)) return false;
+            if (!fromConnect) state.TrySetAuth(ConnectionStates.AuthState.Idle, "handoff request");
             int generation = operations.Generation;
-            operations.ServiceBusy = true; RefreshOperationPermissions();
+            RefreshOperationPermissions();
             ServiceJournal journal = null;
             int? code = null;
             try
@@ -357,7 +358,7 @@ internal static partial class Program
             }
             finally
             {
-                operations.ServiceBusy = serviceProcess.Pending;
+                operations.FinishService(serviceProcess.Pending);
                 if (!operations.ServiceBusy && !IsDisposed && !Disposing && !operations.ExitRequested && generation != operations.Generation)
                     SetHandoff(ConnectionStates.HandoffState.Blocked, "系统状态已变化，服务操作后续步骤已取消；请重新检查。", DesktopTheme.ToneWarn);
                 RefreshOperationPermissions();
@@ -385,7 +386,7 @@ internal static partial class Program
             {
                 if (!serviceProcess.Pending && !IsDisposed && !Disposing)
                 {
-                    operations.ServiceBusy = false;
+                    operations.FinishService(false);
                     RefreshOperationPermissions();
                 }
             }

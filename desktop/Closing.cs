@@ -138,22 +138,18 @@ internal static partial class Program
 
         private void CancelConnectionWork()
         {
-            recovery.Cancel();
             retryTimer.Stop();
-            activeTask = null;
-            operations.Cancel();
+            connection.Cancel();
         }
 
         private void OnClosing(object sender, FormClosingEventArgs e)
         {
 #if CHEZHI_DESKTOP_HANDOFF
-            if (updateHandoff != null)
+            if (installation.Ready)
             {
-                var handoff = updateHandoff;
-                updateHandoff = null;
-                using (handoff)
+                using (var handoff = installation.Take(running, operations.Generation))
                 {
-                    if (e.CloseReason == CloseReason.UserClosing && operations.ExitRequested && IsIdleForUpdate()
+                    if (handoff != null && e.CloseReason == CloseReason.UserClosing && operations.ExitRequested && IsIdleForUpdate()
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                         && PublicChoiceValid(publicHandoffConsent)
 #endif
@@ -175,7 +171,7 @@ internal static partial class Program
                 if (e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
-                    operations.ExitRequested = false;
+                    operations.WithdrawExit();
 #if CHEZHI_UPDATE_PREVIEW
                     RecordUpdate(UpdateActivity.HandoffCancelled);
 #endif
@@ -186,10 +182,10 @@ internal static partial class Program
 #endif
             bool systemExit = e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.TaskManagerClosing;
             bool userClose = e.CloseReason == CloseReason.UserClosing;
-            if (userClose && !preferences.CloseToTray && !isSelfTest) operations.ExitRequested=true;
+            if (userClose && !preferences.CloseToTray && !isSelfTest) operations.RequestExit();
             if(userClose && operations.ExitRequested && !MayLeavePreferences())
             {
-                e.Cancel=true; operations.ExitRequested=false; RefreshOperationPermissions(); return;
+                e.Cancel=true; operations.WithdrawExit(); RefreshOperationPermissions(); return;
             }
             if (userClose && operations.ExitRequested && state.Core == ConnectionStates.CoreState.Starting)
             {
@@ -215,7 +211,7 @@ internal static partial class Program
                     return;
                 case WindowLifetime.CloseAction.WaitForService:
                     e.Cancel = true;
-                    operations.ExitRequested = false;
+                    operations.WithdrawExit();
                     RefreshOperationPermissions();
                     SetStatus("正在处理服务操作，请稍候……", DesktopTheme.ToneWarn, true);
                     return;
@@ -229,7 +225,7 @@ internal static partial class Program
                 DialogUI.Show(this, "退出将断开校园网认证，共享的热点也会断网。确定退出？", "退出澈知科技",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, confirm:"退出") != DialogResult.Yes)
             {
-                operations.ExitRequested = false;
+                operations.WithdrawExit();
                 RefreshOperationPermissions();
                 return;
             }
@@ -237,7 +233,7 @@ internal static partial class Program
             if (resourcesDisposed || IsDisposed || Disposing) return;
             if (operations.ServiceBusy || !Object.ReferenceEquals(target, running))
             {
-                operations.ExitRequested = false;
+                operations.WithdrawExit();
                 RefreshOperationPermissions();
                 SetStatus("操作状态已变化，请重新确认退出。", DesktopTheme.ToneWarn);
                 return;
@@ -245,18 +241,17 @@ internal static partial class Program
             if (target.HasExited)
             {
                 CancelConnectionWork();
-                operations.Stopping = false;
+                operations.FinishStop();
                 e.Cancel = false;
                 return;
             }
-            operations.Cancelled = true;
             retryTimer.Stop();
             closingAfterStop = true;
             ShowFromTray();
             try { BeginStop(); }
             catch
             {
-                operations.ExitRequested = false;
+                operations.WithdrawExit();
                 closingAfterStop = false;
                 RefreshOperationPermissions();
                 SetStatus("停止请求发送失败，窗口将保持开启。", DesktopTheme.ToneFail);
@@ -280,7 +275,7 @@ internal static partial class Program
                     updateChecks.Dispose();
 #endif
 #if CHEZHI_DESKTOP_HANDOFF
-                    if (updateHandoff != null) { updateHandoff.Dispose(); updateHandoff = null; }
+                    installation.Dispose();
 #endif
                     idleMonitor.Dispose();
                     handoffMonitor.Dispose();

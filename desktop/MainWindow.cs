@@ -89,20 +89,13 @@ internal static partial class Program
         private string credentialLoadError;
         private bool loadedCredential;
         private Process running;
-        private readonly OperationCoordinator operations = new OperationCoordinator();
+        private readonly ConnectionController connection = new ConnectionController();
+        private OperationCoordinator operations { get { return connection.Operations; } }
         private bool closingAfterStop;
         // —— 有界自动恢复（A06，不变量：用户主动停止/退出后绝不自动重启）——
-        private readonly ConnectionRecovery recovery = new ConnectionRecovery();
+        private ConnectionRecovery recovery { get { return connection.Recovery; } }
         private readonly Timer retryTimer = new Timer();
-        private sealed class AuthTask
-        {
-            internal readonly string Username, Password;
-            internal readonly int Channel;
-            internal readonly bool Remember;
-            internal AuthTask(string username, string password, int channel, bool remember)
-            { Username = username; Password = password; Channel = channel; Remember = remember; }
-        }
-        private AuthTask activeTask;
+        private AuthTask activeTask { get { return connection.Active; } }
         private bool rememberRevoked;
         private Func<HandoffObservation> observeHandoff = ObserveHandoff;
         private bool offlineLifecycleProbe;
@@ -623,7 +616,7 @@ internal static partial class Program
             });
 #endif
 #endif
-            trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); operations.ExitRequested = true; Close(); });
+            trayMenu.Items.Add("退出程序", null, delegate { ShowFromTray(); operations.RequestExit(); Close(); });
             tray.ContextMenuStrip = trayMenu;
             tray.BalloonTipClicked += delegate {
 #if CHEZHI_PUBLIC_FIRST_INSTALL
@@ -692,7 +685,7 @@ internal static partial class Program
                 catch { if (!resourcesDisposed) SetStatus("打不开热点设置，请手动前往：Windows 设置 → 网络和 Internet → 移动热点。", DesktopTheme.ToneWarn); }
             };
             about.LinkClicked += delegate { ShowAbout(); };
-            exit.LinkClicked += delegate { operations.ExitRequested = true; Close(); };
+            exit.LinkClicked += delegate { operations.RequestExit(); Close(); };
             BindWindowEvents();
             BuildWorkspace(dashboard);
             ApplyWindowTheme(this);

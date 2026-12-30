@@ -91,6 +91,13 @@ internal sealed class ConnectionRecovery
         if (!Terminal) failure = kind;
     }
 
+    // An unclassified process exit cannot authorize automatic retry.
+    internal ConnectionStates.FailureKind? ClassifyExit(bool stopped)
+    {
+        if (stopped) return null;
+        return failure ?? ConnectionStates.FailureKind.Runtime;
+    }
+
     internal void IncompleteOutput()
     {
         // An unfinished read must never be used to justify another attempt.

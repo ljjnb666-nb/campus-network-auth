@@ -27,20 +27,12 @@ internal static partial class Program
 
         private async void RunRetry(bool immediate)
         {
-            if (!retryTimer.Enabled || operations.Cancelled || operations.ExitRequested || operations.Suspended || operations.ServiceBusy ||
-                operations.Stopping || operations.Checking || activeTask == null || isSelfTest || resourcesDisposed ||
-                state.Auth != ConnectionStates.AuthState.RetryScheduled) return;
-            long now = evidenceClock.ElapsedMilliseconds;
-            if (recovery.HoldForLink(networkChanges.LinkDown, now, immediate))
+            if (!retryTimer.Enabled || isSelfTest || resourcesDisposed) return;
+            int wait;
+            if (!connection.TryRetry(state.Auth,networkChanges.LinkDown,evidenceClock.ElapsedMilliseconds,immediate,out wait))
             {
-                retryTimer.Interval = 1000;
-                RefreshHomeMessage();
-                return;
-            }
-            if (!recovery.TryConsume(now, immediate))
-            {
-                // A timer message already queued before suspend can arrive after rearming.
-                if (recovery.Waiting) retryTimer.Interval = (int)Math.Max(1, recovery.Deadline - now);
+                if (wait>0) retryTimer.Interval=wait;
+                if (recovery.WaitingForLink) RefreshHomeMessage();
                 return;
             }
             retryTimer.Stop();
@@ -126,7 +118,7 @@ internal static partial class Program
             {
                 // Already-started helpers remain owned and supervised; never clear their journal.
                 // A generation change prevents automatically launching a client afterwards.
-                if (operations.Checking) { operations.Cancelled = true; activeTask = null; }
+                if (operations.Checking) connection.Release();
                 RefreshOperationPermissions();
                 return;
             }
@@ -144,7 +136,7 @@ internal static partial class Program
             }
             else if (operations.Checking)
             {
-                operations.Cancelled = true; activeTask = null; retryTimer.Stop(); recovery.Cancel();
+                connection.Release(); retryTimer.Stop(); recovery.Cancel();
                 operations.SignalCancellation();
                 state.SetHandoff(ConnectionStates.HandoffState.None);
                 SetAuthState(ConnectionStates.AuthState.Idle, "系统电源状态变化，已取消待执行连接或重试，请重新连接。", DesktopTheme.ToneWarn);
@@ -196,6 +188,9 @@ internal static partial class Program
                 sb.AppendLine("== 非法状态迁移记录（应恒为空） ==");
                 foreach (string r in state.RejectedTransitions) sb.AppendLine(r);
                 sb.AppendLine();
+                sb.AppendLine("== 最近中断（本次启动） ==");
+                sb.AppendLine(diagnostics.IncidentHistory);
+                if (diagnostics.Advice != null) sb.AppendLine(diagnostics.Advice);
                 sb.AppendLine("== 核心事件归档（最近 " + diagnostics.Count + " 条） ==");
                 foreach (string ev in diagnostics.Events) sb.AppendLine(ev);
                 sb.AppendLine();

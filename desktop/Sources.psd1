@@ -26,6 +26,8 @@
         'desktop/Controls.cs',
         'desktop/OperationView.cs',
         'desktop/OperationCoordinator.cs',
+        'desktop/ConnectionController.cs',
+        'desktop/InstallCoordinator.cs',
         'desktop/SessionDiagnostics.cs',
         'desktop/WindowLifetime.cs',
         'desktop/WindowPreferences.cs',

@@ -215,20 +215,20 @@ internal static partial class Program
         }
 
 #if CHEZHI_DESKTOP_HANDOFF
-        private DesktopInstallHandoff updateHandoff;
-        private bool preparingUpdate;
+        private readonly InstallCoordinator<DesktopInstallHandoff> installation =
+            new InstallCoordinator<DesktopInstallHandoff>();
         private string installFailure;
 
 #if CHEZHI_LICENSED_TEST
         internal bool CheckUpdateAdmissionForTest()
         {
             if (!isSelfTest || !IsIdleForUpdate()) return false;
-            activeTask = new AuthTask("fixture-user", "fixture-only", 1, false);
+            connection.AttachForTest(new AuthTask("fixture-user", "fixture-only", 1, false));
             try { if (IsIdleForUpdate()) return false; }
-            finally { activeTask = null; }
-            operations.ServiceBusy = true;
+            finally { connection.Release(); }
+            if (!operations.TryBeginService(operations.Checking)) return false;
             try { if (IsIdleForUpdate()) return false; }
-            finally { operations.ServiceBusy = false; }
+            finally { operations.FinishService(false); }
             state.TrySetAuth(ConnectionStates.AuthState.Authenticating, "update fixture");
             state.TrySetAuth(ConnectionStates.AuthState.Authenticated, "update fixture");
             bool refused = state.Auth == ConnectionStates.AuthState.Authenticated && !IsIdleForUpdate();
@@ -257,7 +257,7 @@ internal static partial class Program
                     if (!ready.WaitOne(5000) || child.HasExited || IsIdleForUpdate()) return false;
                     var refusal = PrepareUpdateHandoffAsync(new UpdateOffer());
                     if (!refusal.IsCompleted || refusal.GetAwaiter().GetResult() ||
-                        updateHandoff != null || child.HasExited) return false;
+                        installation.Ready || child.HasExited) return false;
                     return RequestStop(child) && stopped.WaitOne(5000) && child.WaitForExit(5000) &&
                         child.ExitCode == 0 && IsIdleForUpdate();
                 }
@@ -275,8 +275,7 @@ internal static partial class Program
         private async Task<bool> PrepareUpdateHandoffAsync(UpdateOffer offer, Func<bool> allowed = null)
         {
             installFailure = "有其他操作尚未结束，请稍后重试。";
-            if (preparingUpdate || updateHandoff != null) return false;
-            preparingUpdate = true;
+            if (!installation.TryBegin()) return false;
             DesktopInstallHandoff handoff = null;
             try
             {
@@ -294,7 +293,9 @@ internal static partial class Program
                 installFailure = "安装准备已失效或认证退出未确认。请确认网络可用后重试。";
                 if (!await StopAfterInstallReadyAsync(owner, generation,
                     () => handoff.IsWaiting && (allowed == null || allowed()))) return false;
-                updateHandoff = handoff;
+                if (!Object.ReferenceEquals(owner, running) || !IsIdleForUpdate() ||
+                    !handoff.IsWaiting || (allowed != null && !allowed()) ||
+                    !installation.TryRetain(handoff, owner, operations.Generation)) return false;
                 handoff = null;
                 return true;
             }
@@ -308,15 +309,15 @@ internal static partial class Program
             }
             finally
             {
-                preparingUpdate = false;
+                installation.AbortPreparation();
                 if (handoff != null) handoff.Dispose();
             }
         }
 
         private void CloseForUpdate()
         {
-            if (updateHandoff == null) return;
-            operations.ExitRequested = true;
+            if (!installation.Ready) return;
+            operations.RequestExit();
             Close();
         }
 #endif

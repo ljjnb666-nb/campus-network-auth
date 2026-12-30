@@ -11,6 +11,12 @@ internal static class DesktopEnduranceSmoke
         if (!ok) throw new Exception(scenario);
     }
 
+    private sealed class Lease : IDisposable
+    {
+        internal int Disposals;
+        public void Dispose() { Disposals++; }
+    }
+
     private static void Main()
     {
         var flow = new OperationCoordinator();
@@ -18,10 +24,29 @@ internal static class DesktopEnduranceSmoke
         var retry = new ConnectionRecovery();
         var history = new SessionDiagnostics();
         var notices = new NoticePolicy();
+        var install = new InstallCoordinator<Lease>();
+        var owner = new object();
+        var session = new ConnectionController();
+        var first = new AuthTask("fixture","fixture",1,false);
+        var other = new AuthTask("other","fixture",1,false);
         var start = new DateTime(2025,1,1);
         for (int i=0;i<10000;i++)
         {
             long now = i*120000L;
+            Check(session.TryBegin(first) && !session.TryBegin(other),"duplicate task");
+            int old=session.Operations.Generation;
+            Check(session.MayLaunch(old,first) && !session.MayLaunch(old,other),"snapshot identity");
+            session.Recovery.Fail(Failure.Network);
+            Check(session.Schedule(true)==ConnectionRecovery.Plan.StartTimer && session.Recovery.Arm(now),"scheduled");
+            int wait;
+            Check(!session.TryRetry(Auth.RetryScheduled,true,now+10000,false,out wait) && wait==1000,"link wait");
+            Check(session.TryRetry(Auth.RetryScheduled,false,now+11000,false,out wait) &&
+                !session.TryRetry(Auth.RetryScheduled,false,now+11000,true,out wait),"retry admission");
+            session.Cancel();
+            Check(!session.MayLaunch(old,first) && session.Active==null && session.TryBegin(first) &&
+                !session.MayLaunch(old,first),"late completion");
+            session.Recovery.Fail(Failure.Authentication);
+            Check(session.Schedule(true)==ConnectionRecovery.Plan.Stop && session.Active==null,"credential release");
             flow.BeginConnection();
             int generation = flow.Generation;
             Check(flow.TryBeginCheck(generation) && !flow.TryBeginCheck(generation), "duplicate");
@@ -35,25 +60,27 @@ internal static class DesktopEnduranceSmoke
             Check(flow.Permissions(false,false,false).CanConnect, "idle");
             flow.BeginConnection();
             Check(!flow.TryBeginCheck(generation), "old generation");
-            flow.ServiceBusy=true;
+            Check(flow.TryBeginService(false) && !flow.TryBeginService(false),"duplicate service");
+            flow.FinishService(true);
+            Check(flow.ServiceBusy,"unconfirmed service");
             Check(!flow.TryBeginCheck(flow.Generation) &&
                 !flow.CanFinishUpdate(false,false,false,Auth.Idle), "service");
-            flow.ServiceBusy=false;
+            flow.FinishService(false);
             Check(state.TrySetCore(Core.Starting) && state.TrySetCore(Core.Running) &&
                 state.TrySetAuth(Auth.Authenticating,"test") && state.TrySetAuth(Auth.Authenticated,"test"), "start");
-            flow.Stopping=true;
+            flow.BeginStop();
             Check(flow.Permissions(false,true,false).Stop==Stop.None &&
                 flow.Permissions(false,true,true).Stop==Stop.ForceCore, "stop grace");
             Check(state.TrySetCore(Core.Stopping) && state.TrySetAuth(Auth.LoggingOut,"test") &&
                 state.TrySetCore(Core.Exited) && state.TrySetAuth(Auth.Idle,"test"), "exit");
-            flow.Stopping=false;
+            flow.FinishStop();
             Check(flow.CanFinishUpdate(false,false,false,Auth.Failed) &&
                 !flow.CanFinishUpdate(false,false,true,Auth.Failed) &&
                 !flow.CanFinishUpdate(true,false,false,Auth.Idle), "install gate");
-            flow.ExitRequested=true;
+            flow.RequestExit();
             Check(!flow.CanPrepareUpdate(flow.Generation,false,false) &&
                 flow.CanFinishUpdate(false,false,false,Auth.Idle),"approved exit");
-            flow.ExitRequested=false;
+            flow.WithdrawExit();
             retry.BeginConnection();
             retry.Fail(Failure.Network);
             Check(retry.Schedule(true,true,false,false)==ConnectionRecovery.Plan.StartTimer &&
@@ -71,7 +98,17 @@ internal static class DesktopEnduranceSmoke
             retry.BeginRun();
             retry.Fail(Failure.Authentication);
             Check(retry.Schedule(true,true,false,false)==ConnectionRecovery.Plan.Stop, "auth rejection");
+            var lease = new Lease();
+            Check(install.TryBegin() && !install.TryBegin() &&
+                install.TryRetain(lease,owner,flow.Generation), "install reservation");
+            var result = install.Take(i%3==1 ? new object() : owner, flow.Generation+(i%3==2 ? 1 : 0));
+            Check((result!=null)==(i%3==0) && install.Take(owner,flow.Generation)==null,"stale or duplicate exit");
+            if(result!=null) result.Dispose();
+            Check(lease.Disposals==1,"helper ownership");
             var time=start.AddMilliseconds(now);
+            Check(retry.ClassifyExit(true)==null && retry.ClassifyExit(false)==Failure.Authentication,"exit cause");
+            history.RecordIncident((Failure)(i%3),false,i,time);
+            Check(history.IncidentCount<=5 && !String.IsNullOrEmpty(history.Advice),"bounded advice");
             history.BeginAttempt();
             history.Mark("start",0,time);
             history.Record("network_online",time);
@@ -80,6 +117,11 @@ internal static class DesktopEnduranceSmoke
             Check(notices.Admit("test",now) && !notices.Admit("test",now+29999) &&
                 notices.Admit("test",now+30000), "notice interval");
         }
+        Check(history.IncidentCount==5 && history.IncidentHistory.Contains("9999") &&
+            !history.IncidentHistory.Contains("9994"),"incident eviction");
+        Check(install.TryBegin(),"prepare before close");
+        install.Dispose();
+        Check(!install.TryBegin() && !install.TryRetain(new Lease(),owner,0),"late install");
         Check(history.Count==200 && state.RejectedTransitions.Count==0, "long run");
         Console.WriteLine("DESKTOP_ENDURANCE_PASS simulated_cycles=10000");
     }

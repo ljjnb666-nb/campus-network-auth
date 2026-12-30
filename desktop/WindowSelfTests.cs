@@ -481,13 +481,13 @@ internal static partial class Program
                     stop.Enabled == canStop && trayStop.Enabled == canStop && trayRecover.Enabled == recover &&
                     stop.Text == label && trayStop.Text == label;
             };
-            operations.Cancelled = false;
+            operations.BeginConnection();
             check(true, false, true, "停止认证");
             if (!operations.TryBeginCheck(operations.Generation)) return false;
             check(false, true, false, "取消连接");
-            operations.ServiceBusy = true;
+            if (!operations.TryBeginService(operations.Checking)) return false;
             check(false, false, false, "停止认证");
-            operations.ServiceBusy = false; operations.Cancelled = true;
+            operations.FinishService(false); operations.Cancel();
             check(false, false, false, "停止认证");
             operations.EndCheck();
             check(true, false, true, "停止认证");
@@ -504,9 +504,9 @@ internal static partial class Program
             // Exercise the actual asynchronous preflight with injected observations.
             // Never invoke authentication, elevation, or a real network operation.
             account.Text = "test-user"; password.Text = "test-password";
-            activeTask = new AuthTask(account.Text, password.Text, 1, false);
-            operations.Cancelled = false;
-            int generation = operations.Advance();
+            connection.AttachForTest(new AuthTask(account.Text, password.Text, 1, false));
+            operations.BeginConnection();
+            int generation = operations.Generation;
             observeHandoff = delegate { return new HandoffObservation(ConnectionStates.ServiceState.Running, 1); };
             var original = preferences;
             if (disableRetry)
@@ -545,7 +545,7 @@ internal static partial class Program
             {
                 account.Text = "old-user"; password.Text = "old-password"; channel.SelectedIndex = 0;
                 remember.Checked = true; rememberRevoked = false; savedAfterAuth = false;
-                activeTask = new AuthTask(account.Text, password.Text, 1, true);
+                connection.AttachForTest(new AuthTask(account.Text, password.Text, 1, true));
                 account.Text = "new-user"; password.Text = "new-password";
                 if (!SaveCredentials(false)) return false;
                 SaveAfterAuth();
@@ -558,7 +558,7 @@ internal static partial class Program
                 Console.WriteLine(ok ? "CREDENTIAL_ORDER_PASS" : "CREDENTIAL_ORDER_FAIL");
                 return ok;
             }
-            finally { activeTask = null; rememberRevoked = false; savedAfterAuth = false; }
+            finally { connection.Release(); rememberRevoked = false; savedAfterAuth = false; }
         }
 
         private static Process StartOfflineStub()
@@ -636,9 +636,9 @@ internal static partial class Program
                         release.Wait(5000);
                         return new HandoffObservation(ConnectionStates.ServiceState.Running, 1);
                     };
-                    operations.Cancelled = false;
-                    activeTask = new AuthTask("fixture-user","fixture-pass",1,false);
-                    var work = CheckAndStartAsync(operations.Advance());
+                    operations.BeginConnection();
+                    connection.AttachForTest(new AuthTask("fixture-user","fixture-pass",1,false));
+                    var work = CheckAndStartAsync(operations.Generation);
                     if (!handoffMonitor.Busy) return false;
                     BeginStop();
                     if (!PumpTaskForTest(work, 1000) || !handoffMonitor.Busy ||
@@ -657,10 +657,10 @@ internal static partial class Program
             if (!isSelfTest || running != null || InvokeRequired) return false;
             int ui = System.Threading.Thread.CurrentThread.ManagedThreadId;
             var began = new TaskCompletionSource<bool>();
-            int generation = operations.Advance();
-            operations.Cancelled = false;
+            operations.BeginConnection();
+            int generation = operations.Generation;
             if (!operations.TryBeginCheck(operations.Generation)) return false;
-            activeTask = new AuthTask("fixture-user", "fixture-pass", 1, false);
+            connection.AttachForTest(new AuthTask("fixture-user", "fixture-pass", 1, false));
             RefreshOperationPermissions();
             using (var release = new System.Threading.ManualResetEventSlim())
             {
@@ -690,7 +690,7 @@ internal static partial class Program
                     release.Set();
                     PumpTaskForTest(launch, 7000);
                     operations.EndCheck();
-                    activeTask = null;
+                    connection.Release();
                     RefreshOperationPermissions();
                 }
                 return responsive && operations.Cancelled && generation != operations.Generation && launch.IsCanceled && !admittedAgain;
@@ -705,18 +705,20 @@ internal static partial class Program
                 try
                 {
                     running = stub;
-                    operations.Cancelled = false;
+                    operations.BeginConnection();
                     recovery.BeginConnection();
                     lastCoreReadersDrained = false;
-                    activeTask = new AuthTask("fixture-user", "fixture-pass", 1, false);
+                    connection.AttachForTest(new AuthTask("fixture-user", "fixture-pass", 1, false));
                     if (!state.TrySetCore(ConnectionStates.CoreState.Starting) ||
                         !state.TrySetCore(ConnectionStates.CoreState.Running) ||
                         !state.TrySetAuth(ConnectionStates.AuthState.Authenticating, "fixture") ||
                         !state.TrySetAuth(ConnectionStates.AuthState.Authenticated, "fixture")) return false;
                     int generation = operations.Generation;
-                    operations.ServiceBusy = true;
-                    bool busy = CanPrepareInstall(stub, generation);
-                    operations.ServiceBusy = false;
+                    if (!operations.TryBeginService(operations.Checking)) return false;
+                    bool busy = CanPrepareInstall(stub, operations.Generation);
+                    operations.FinishService(false);
+                    if (CanPrepareInstall(stub, generation)) return false;
+                    generation = operations.Generation;
                     if (busy || !CanPrepareInstall(stub, generation) || IsIdleForUpdate() ||
                         StopAfterInstallReadyAsync(stub, generation, () => false).Result ||
                         StopAfterInstallReadyAsync(stub, generation-1, () => true).Result ||
@@ -729,9 +731,9 @@ internal static partial class Program
                         !IsIdleForUpdate() || retryTimer.Enabled) return false;
                     if (!state.TrySetAuth(ConnectionStates.AuthState.Failed, "fixture") ||
                         !CanPrepareInstall(stub, operations.Generation)) return false;
-                    operations.ServiceBusy = true;
+                    if (!operations.TryBeginService(operations.Checking)) return false;
                     bool unsafeFailure = CanPrepareInstall(stub, operations.Generation);
-                    operations.ServiceBusy = false;
+                    operations.FinishService(false);
                     if (unsafeFailure || !state.TrySetAuth(ConnectionStates.AuthState.Idle, "fixture")) return false;
                     Console.WriteLine("FAILED_SESSION_INSTALL_PASS");
                     Console.WriteLine("INSTALL_READY_THEN_STOP_PASS");
@@ -752,8 +754,8 @@ internal static partial class Program
             try
             {
                 running = stub; completedProcess = null;
-                activeTask = new AuthTask("dummy-user", "dummy-pass", 1, false);
-                operations.Cancelled = false; operations.Stopping = false; recovery.BeginRun();
+                connection.AttachForTest(new AuthTask("dummy-user", "dummy-pass", 1, false));
+                operations.BeginConnection(); operations.FinishStop(); recovery.BeginRun();
                 if (!state.TrySetCore(ConnectionStates.CoreState.Starting) ||
                     !state.TrySetCore(ConnectionStates.CoreState.Running)) return false;
                 SetAuthState(ConnectionStates.AuthState.Authenticating, "test", DesktopTheme.ToneInfo);
@@ -982,7 +984,7 @@ internal static partial class Program
             finally
             {
                 offlineLifecycleProbe = false; observeHandoff = ObserveHandoff;
-                operations.Cancelled = true; operations.Advance(); retryTimer.Stop(); activeTask = null;
+                operations.Cancel(); retryTimer.Stop(); connection.Release();
                 if (running != null)
                 {
                     Process owned = running;
@@ -1044,10 +1046,10 @@ internal static partial class Program
             var task = new AuthTask("dummy-user", "dummy-pass", 1, false);
             try
             {
-                operations.Cancelled = false;
+                operations.BeginConnection();
                 recovery.BeginConnection();
                 recovery.Fail(ConnectionStates.FailureKind.Network);
-                activeTask = task;
+                connection.AttachForTest(task);
                 SetAuthState(ConnectionStates.AuthState.Authenticating, "", DesktopTheme.ToneInfo);
                 SetAuthState(ConnectionStates.AuthState.Failed, "", DesktopTheme.ToneWarn);
                 ScheduleAutoRetry();
@@ -1066,8 +1068,8 @@ internal static partial class Program
                 await ApplyPowerTransitionAsync(false);
                 if (retryTimer.Enabled || activeTask != null || state.Auth != ConnectionStates.AuthState.Idle) return false;
 
-                operations.Cancelled = false;
-                activeTask = task;
+                operations.BeginConnection();
+                connection.AttachForTest(task);
                 recovery.BeginRun();
                 recovery.Fail(ConnectionStates.FailureKind.Network);
                 SetAuthState(ConnectionStates.AuthState.Authenticating, "", DesktopTheme.ToneInfo);
@@ -1079,9 +1081,9 @@ internal static partial class Program
                 if (!retryTimer.Enabled || retryTimer.Interval != 40000 || recovery.Attempts != 2) return false;
                 BeginStop();
 
-                operations.Cancelled = false;
+                operations.BeginConnection();
                 recovery.BeginRun();
-                activeTask = task;
+                connection.AttachForTest(task);
                 await ApplyPowerTransitionAsync(true);
                 ScheduleAutoRetry();
                 await ApplyPowerTransitionAsync(false);
@@ -1089,7 +1091,7 @@ internal static partial class Program
             }
             finally
             {
-                retryTimer.Stop(); activeTask = null; recovery.BeginConnection();
+                retryTimer.Stop(); connection.Release(); recovery.BeginConnection();
                 operations.ChangePower(false);
                 state.TrySetAuth(ConnectionStates.AuthState.Idle, "offline power test cleanup");
                 RefreshOperationPermissions();
@@ -1167,7 +1169,8 @@ internal static partial class Program
                 var journal = ServiceJournal.Load(path);
                 journal.Begin("prepare", "Running");
                 // Inject the same ownership transfer state as a timed-out helper.
-                serviceProcess.Track(stub, (exitCode, observedState) => journal.Complete(exitCode, observedState, false)); operations.ServiceBusy = true;
+                if (!operations.TryBeginService(false)) return false;
+                serviceProcess.Track(stub, (exitCode, observedState) => journal.Complete(exitCode, observedState, false));
                 RefreshOperationPermissions();
                 readServiceState = delegate { return "StopPending"; };
                 if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000) || !operations.ServiceBusy) return false;
@@ -1191,7 +1194,7 @@ internal static partial class Program
             {
                 if (serviceProcess.Pending)
                 {
-                    operations.ServiceBusy = false;
+                    operations.FinishService(false);
                     try { if (!stub.HasExited) { RequestStop(stub); if (!stub.WaitForExit(5000)) stub.Kill(); } } catch { }
                     serviceProcess.Dispose();
                 }
@@ -1206,7 +1209,7 @@ internal static partial class Program
         private bool CheckLicensePageForTest()
         {
             bool previousStopped = operations.Cancelled;
-            operations.Cancelled = false;
+            operations.BeginConnection();
             if (!operations.TryBeginCheck(operations.Generation)) return false;
             RefreshOperationPermissions();
             navigation[4].PerformClick();
@@ -1241,7 +1244,7 @@ internal static partial class Program
             {
                 licenseClickProbe = null;
                 operations.EndCheck();
-                operations.Cancelled = previousStopped;
+                if (previousStopped) operations.Cancel(); else operations.BeginConnection();
                 RefreshOperationPermissions();
                 Navigate(Workspace.Home);
             }
@@ -1267,8 +1270,8 @@ internal static partial class Program
             if (trayLicenseReplace.Enabled || trayLicenseForget.Enabled) return false;
             operations.ChangePower(false);
             RefreshOperationPermissions();
-            activeTask = new AuthTask("dummy-user", "dummy-pass", 1, false);
-            operations.Cancelled = false;
+            connection.AttachForTest(new AuthTask("dummy-user", "dummy-pass", 1, false));
+            operations.BeginConnection();
             bool denied = false;
             try { StartAuthProcess(); }
             catch (InvalidOperationException ex) { denied = ex.Message == LicenseRequiredMessage; }
@@ -1318,8 +1321,8 @@ internal static partial class Program
             RequireFixture(await RunAuthorizationEntryAsync(true) && licenseGate.Allowed &&
                 licenseGate.FixtureDialogCount == startupDialogs && !authorizationLocked,
                 "startup silent recheck displayed a second activation dialog");
-            activeTask = new AuthTask("dummy-user", "dummy-pass", 1, false);
-            operations.Cancelled = false;
+            connection.AttachForTest(new AuthTask("dummy-user", "dummy-pass", 1, false));
+            operations.BeginConnection();
             bool offlineDenied = false;
             try { StartAuthProcess(); }
             catch (InvalidOperationException ex) { offlineDenied = ex.Message == "Offline test cannot authenticate."; }
@@ -1333,14 +1336,14 @@ internal static partial class Program
             RefreshOperationPermissions();
             RequireFixture(!licenseGate.Allowed && operations.Cancelled && activeTask == null && restore.Enabled,
                 "main window cancellation failed to invalidate authorization");
-            activeTask = new AuthTask("dummy-user", "dummy-pass", 1, false);
-            operations.Cancelled = false;
+            connection.AttachForTest(new AuthTask("dummy-user", "dummy-pass", 1, false));
+            operations.BeginConnection();
             bool denied = false;
             try { StartAuthProcess(); }
             catch (InvalidOperationException ex) { denied = ex.Message == LicenseRequiredMessage; }
             RequireFixture(denied && running == null && corePath == null,
                 "invalidated main window admission");
-            activeTask = null;
+            connection.Release();
             RequireFixture(await licenseGate.VerifyAsync(this, false) && licenseGate.Allowed,
                 "main window fresh online verification");
             await ApplyPowerTransitionAsync(true);
@@ -1363,8 +1366,8 @@ internal static partial class Program
             licenseGate.FixtureCancel = true;
             // Pending retry is canceled before entering activation; no
             // actual campus authentication in this hosted fixture.
-            activeTask = new AuthTask("dummy-user", "dummy-pass", 1, false);
-            operations.Cancelled = false;
+            connection.AttachForTest(new AuthTask("dummy-user", "dummy-pass", 1, false));
+            operations.BeginConnection();
             await HandleAuthorizationRejectionAsync();
             RequireFixture(operations.Cancelled && activeTask == null && !retryTimer.Enabled &&
                 !authorizationLocked && licenseGate.RequiresReactivation,
@@ -1481,7 +1484,7 @@ internal static partial class Program
             SavedCredential dummy = DummyCredential(Path.GetDirectoryName(credentials.FilePath));
             bool ok = loadedCredential && account.Text == dummy.Username && password.Text == dummy.Password &&
                 channel.SelectedIndex + 1 == dummy.Channel && password.UseSystemPasswordChar && reveal.Text == "显示";
-            operations.ExitRequested = true; Close(); Application.DoEvents();
+            operations.RequestExit(); Close(); Application.DoEvents();
             return ok && IsDisposed;
         }
 
@@ -1492,12 +1495,12 @@ internal static partial class Program
         {
             ExtractCore(); // 本测试要真实启动核心（--self-test-ui 主入口不预释放核心）
             account.Text = "retry-user"; password.Text = "retry-pass";
-            operations.Cancelled = false; recovery.BeginConnection();
-            activeTask = new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, false);
+            operations.BeginConnection(); recovery.BeginConnection();
+            connection.AttachForTest(new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, false));
             if (!PumpTaskForTest(StartAuthProcess("--ephemeral-crash"), 15000)) return false;
             if (running == null) return false;
             for (int i = 0; i < 80 && !running.HasExited; i++) { System.Threading.Thread.Sleep(100); Application.DoEvents(); }
-            if (!running.HasExited) { operations.Cancelled = true; retryTimer.Stop(); return false; }
+            if (!running.HasExited) { operations.Cancel(); retryTimer.Stop(); return false; }
             // 泵消息让 Exited 回调（BeginInvoke）落地并执行 OnCoreExit → ScheduleAutoRetry
             for (int i = 0; i < 10; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
             bool ok = recovery.Attempts == 1 && retryTimer.Enabled && state.Auth == ConnectionStates.AuthState.RetryScheduled &&
@@ -1510,7 +1513,7 @@ internal static partial class Program
             RetryTimerTick(null, EventArgs.Empty);
             ok &= running != null && running.HasExited;
             try { if (running != null) { running.Dispose(); running = null; } } catch { }
-            operations.ExitRequested = true; Close(); Application.DoEvents();
+            operations.RequestExit(); Close(); Application.DoEvents();
             return ok && IsDisposed && !retryTimer.Enabled;
         }
 
