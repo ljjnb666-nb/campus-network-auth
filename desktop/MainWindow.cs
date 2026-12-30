@@ -479,8 +479,8 @@ internal static partial class Program
                         footer.ColumnStyles[2].Width = MeasureLine(g, settings.Text, settings.Font).Width + px(12);
                         footer.ColumnStyles[3].Width = MeasureLine(g, exit.Text, exit.Font).Width + px(12);
                         dashboard.RowStyles[0].Height = Math.Max(px(48), 2 * MeasureLine(g, "网关延迟", gatewayLatency.Font).Height + px(10));
-                        graph.Visible = chartEnabled;
-                        dashboard.RowStyles[1].Height = chartEnabled ? px(42) : 0;
+                        graph.Visible = preferences.Chart;
+                        dashboard.RowStyles[1].Height = preferences.Chart ? px(42) : 0;
                         layout.RowStyles[8].Height = dashboard.RowStyles[0].Height + dashboard.RowStyles[1].Height +
                             MeasureWrapped(g, "在线 100:59:59    ·    今日下载 999.9 GB   上传 999.9 GB    ·    热点状态未知",totals.Font,available) + px(14);
                         layout.RowStyles[10].Height = Math.Max(px(30), Math.Max(
@@ -656,123 +656,10 @@ internal static partial class Program
             };
             about.LinkClicked += delegate { ShowAbout(); };
             exit.LinkClicked += delegate { exitRequested = true; Close(); };
-            Shown += async delegate {
-                if (!isSelfTest)
-                {
-                    SetStatus("正在读取本机账号…", ToneInfo);
-                    await LoadAccountAsync();
-                    if (resourcesDisposed || exitRequested) return;
-                    loadingCredentials = false;
-                    RefreshOperationPermissions();
-                }
-                // A11：WMI 检查（冷启动可达数秒）移出 UI 线程，先给即时提示
-                if (credentialLoadError != null) SetStatus(credentialLoadError, ToneWarn);
-                else if (loadedCredential) SetStatus("已载入保存的账号，正在检查天翼服务状态……", ToneOk);
-                else SetStatus("正在检查天翼服务状态……", ToneInfo);
-                if (!isSelfTest)
-                {
-#if CHEZHI_LICENSED
-                    await RunAuthorizationEntryAsync(true);
-                    if (IsDisposed || Disposing || resourcesDisposed || exitRequested) return;
-#endif
-                    SubscribeNetworkChanges(); RunStartupChecksAsync();
-                }
-#if CHEZHI_UPDATE_PREVIEW
-                if (!isSelfTest)
-                {
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                    publicUpdateTimer.Interval = (int)TimeSpan.FromHours(6).TotalMilliseconds;
-                    publicUpdateTimer.Tick += delegate { CheckStartupUpdate(); };
-                    if (UpdateBuildInfo.PublicUpdatesConfigured) publicUpdateTimer.Start();
-#endif
-                    CheckStartupUpdate();
-                }
-#endif
-            };
-            evidenceTimer.Interval = 5000;
-            evidenceTimer.Tick += async delegate {
-                if (IsDisposed || Disposing) return;
-                if (counters.RollDay(DateTime.Today))
-                {
-                    daily.Text = "今日下载  0 B    上传 0 B";
-                    totals.Text = "今日下载  0 B   上传 0 B";
-                }
-                // Expiry must not wait behind a slow WMI/SCM observation.
-                ExpireNetworkEvidence(evidenceClock.ElapsedMilliseconds);
-#if CHEZHI_LICENSED
-                if (!isSelfTest) await RecheckLicenseEvidenceAsync();
-                if (IsDisposed || Disposing || resourcesDisposed) return;
-                if (ForegroundMetrics && refreshLicensePage != null) refreshLicensePage();
-#endif
-                if (pendingServiceChild != null) await PollTimedOutServiceAsync();
-                else if (!isSelfTest && !serviceBusy && !connectCheckPending && !retryTimer.Enabled && activeTask == null)
-                {
-                    if (ForegroundMetrics || evidenceClock.ElapsedMilliseconds-lastIdleSample>=30000)
-                    {
-                        lastIdleSample=evidenceClock.ElapsedMilliseconds;
-                        await RunPreConnectCheckAsync(false,true);
-                    }
-                }
-                if (!isSelfTest && !ForegroundMetrics && !powerSuspended && !samplingLink &&
-                    evidenceClock.ElapsedMilliseconds-lastTrafficPoll >= 15000)
-                    await ReadBackgroundTraffic();
-            };
-            evidenceTimer.Start();
-            if (!isSelfTest)
-            {
-                metricsTimer.Interval = 1000;
-                metricsTimer.Tick += async delegate { await RefreshLinkMetricsAsync(); };
-                VisibleChanged += delegate {
-                    SyncSampling();
-#if CHEZHI_LICENSED
-                    if (ForegroundMetrics && !resourcesDisposed && refreshLicensePage != null) refreshLicensePage();
-#endif
-                };
-                Resize += delegate {
-                    if (ForegroundMetrics != metricsTimer.Enabled) SyncSampling();
-                };
-            }
-            timer.Interval = 1000;
-            timer.Tick += delegate {
-                if (stopping && running != null && !running.HasExited && grace.Elapsed.TotalSeconds >= 100)
-                {
-                    timer.Stop(); RefreshOperationPermissions();
-                    SetStatus("等待停止已超过 100 秒。可点“强制结束”，服务器上的会话可能稍后才释放。", ToneFail);
-                }
-            };
+            BindWindowEvents();
             BuildWorkspace(dashboard);
             FormClosing += OnClosing;
             RefreshOperationPermissions();
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            try
-            {
-                if (disposing && !resourcesDisposed)
-                {
-                    resourcesDisposed = true;
-#if CHEZHI_LICENSED
-                    licenseGate.Dispose();
-#endif
-                    userStopped = true; taskGeneration++; activeTask = null;
-                    idleMonitor.Dispose();
-                    SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-                    SystemEvents.SessionSwitch -= OnSessionSwitch;
-                    UnsubscribeNetworkChanges();
-                    timer.Stop(); animTimer.Stop(); retryTimer.Stop(); evidenceTimer.Stop();
-                    timer.Dispose(); animTimer.Dispose(); retryTimer.Dispose(); evidenceTimer.Dispose();
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-                    publicUpdateTimer.Dispose();
-#endif
-                    metricsTimer.Dispose(); SaveCounters();
-                    password.Clear(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); tips.Dispose();
-                    if (running != null) DisposeCoreProcess(running);
-                    if (pendingServiceChild != null) pendingServiceChild.Dispose();
-                    if (appIcon != null) { appIcon.Dispose(); appIcon = null; }
-                }
-            }
-            finally { base.Dispose(disposing); }
         }
 
         private static Label CreateMetricLabel(string caption)

@@ -51,25 +51,31 @@ internal static partial class Program
             }
         }
 
-        private const string LoginPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-        private const string LoginName = "CheZhiCampusPublic";
-#else
-        private const string LoginName = "CheZhiCampus";
-#endif
-        private static string LoginCommand { get { return "\"" + Application.ExecutablePath + "\""; } }
-        private static bool LoginEnabled()
+        private DesktopPreferences preferences = DesktopPreferences.Defaults;
+
+        private void ReadPreferences()
         {
-            using (var key = Registry.CurrentUser.OpenSubKey(LoginPath))
-                return key != null && String.Equals(key.GetValue(LoginName) as string, LoginCommand, StringComparison.OrdinalIgnoreCase);
-        }
-        internal static void ChangeLogin(bool enable)
-        {
-            using (var key = Registry.CurrentUser.CreateSubKey(LoginPath))
+            if (isSelfTest) return;
+            try { preferences = PreferenceStore.Load(); }
+            catch (Exception) { ArchiveCoreEvent("preferences_read_failed"); }
+            try
             {
-                if (enable) key.SetValue(LoginName,LoginCommand);
-                else if (LoginEnabled()) key.DeleteValue(LoginName,false);
+                long down, up;
+                if (DesktopPreferences.TryReadDaily(PreferenceStore.LoadDaily(),
+                    counters.Day, out down, out up))
+                {
+                    counters.DownToday = down;
+                    counters.UpToday = up;
+                }
             }
+            catch (Exception) { ArchiveCoreEvent("traffic_read_failed"); }
+        }
+
+        private void ApplyPreferences(DesktopPreferences saved)
+        {
+            preferences = saved;
+            if (!saved.Reconnect && state.Auth == ConnectionStates.AuthState.RetryScheduled) BeginStop();
+            ResetLinkMetrics();
         }
 
         // A group owns its controls. Text reflows before the action moves below
@@ -327,14 +333,14 @@ internal static partial class Program
             var dialog=DetailPanel("偏好设置",out body);
 
             bool startup=false;
-            try { if (!isSelfTest) startup=LoginEnabled(); } catch (Exception) { }
+            try { if (!isSelfTest) startup=PreferenceStore.LoginEnabled(Application.ExecutablePath); } catch (Exception) { }
             var startupGroup=new PageGroup(body,"启动与连接");
             var login=Option(startupGroup,"登录时启动","登录 Windows 后打开澈知。",startup);
-            var auto=Option(startupGroup,"自动连接","启动后使用已保存的账号。切换服务仍需确认。",autoConnect);
-            var retry=Option(startupGroup,"断线重试","网络探测失败后最多重试两次。",reconnect);
+            var auto=Option(startupGroup,"自动连接","启动后使用已保存的账号。切换服务仍需确认。",preferences.AutoConnect);
+            var retry=Option(startupGroup,"断线重试","网络探测失败后最多重试两次。",preferences.Reconnect);
             var display=new PageGroup(body,"网络显示");
-            var chart=Option(display,"实时网速","在主页显示最近 60 秒的上传和下载曲线。",chartEnabled);
-            var latency=Option(display,"公网延迟","联网时每 5 秒探测 223.5.5.5，关闭后显示网关延迟。",publicPing);
+            var chart=Option(display,"实时网速","在主页显示最近 60 秒的上传和下载曲线。",preferences.Chart);
+            var latency=Option(display,"公网延迟","联网时每 5 秒探测 223.5.5.5，关闭后显示网关延迟。",preferences.PublicPing);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
             var updatesGroup=new PageGroup(body,"软件更新");
             bool initialUpdates=!isSelfTest && PublicUpdatesEnabled;
@@ -381,28 +387,46 @@ internal static partial class Program
 #endif
                 try
                 {
-                    if (login.Checked!=startup) ChangeLogin(login.Checked);
-                    using (var key=Registry.CurrentUser.CreateSubKey(PrefPath))
+                    var requested = new DesktopPreferences(latency.Checked, chart.Checked, retry.Checked, auto.Checked);
+                    if (login.Checked != startup)
                     {
-                        key.SetValue("PublicPing",latency.Checked?1:0);
-                        key.SetValue("Chart",chart.Checked?1:0);
-                        key.SetValue("Reconnect",retry.Checked?1:0);
-                        key.SetValue("AutoConnect",auto.Checked?1:0);
+                        PreferenceStore.ChangeLogin(login.Checked, Application.ExecutablePath);
+                        startup = login.Checked;
                     }
-                    publicPing=latency.Checked; chartEnabled=chart.Checked; reconnect=retry.Checked; autoConnect=auto.Checked;
-                    if (!reconnect && state.Auth==ConnectionStates.AuthState.RetryScheduled) BeginStop();
+                    PreferenceStore.Save(requested);
+                    ApplyPreferences(requested);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                     bool updatesChanged=automaticUpdates.Checked!=initialUpdates &&
                         automaticUpdates.Checked!=PublicUpdatesEnabled;
                     if (updatesChanged && !SetPublicUpdatesEnabled(automaticUpdates.Checked))
                         throw new IOException("无法保存更新设置。");
 #endif
-                    ResetLinkMetrics(); Navigate(Workspace.Home);
+                    Navigate(Workspace.Home);
 #if CHEZHI_PUBLIC_FIRST_INSTALL
                     if (updatesChanged && PublicUpdatesEnabled) CheckStartupUpdate();
 #endif
                 }
-                catch (Exception) { DialogUI.Show(this,"部分设置未能保存，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
+                catch (Exception)
+                {
+                    bool reloaded = false;
+                    try
+                    {
+                        ApplyPreferences(PreferenceStore.Load());
+                        latency.Checked = preferences.PublicPing;
+                        chart.Checked = preferences.Chart;
+                        retry.Checked = preferences.Reconnect;
+                        auto.Checked = preferences.AutoConnect;
+                        startup = login.Checked = PreferenceStore.LoginEnabled(Application.ExecutablePath);
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+                        initialUpdates = automaticUpdates.Checked = UpdateBuildInfo.PublicUpdatesConfigured && PreferenceStore.AutomaticUpdates();
+                        settingsUpdateGeneration = publicUpdateConsentGeneration;
+#endif
+                        reloaded = true;
+                    }
+                    catch (Exception) { ArchiveCoreEvent("preferences_reload_failed"); }
+                    DialogUI.Show(this, reloaded ? "部分设置未能保存，已重新读取当前值，请核对。" :
+                        "部分设置未能保存或读取，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                }
             };
             ShowDetail(dialog,5);
         }

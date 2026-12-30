@@ -210,7 +210,7 @@ internal static partial class Program
 #if CHEZHI_LICENSED
             licenseGate.Invalidate();
 #endif
-            userStopped = true; taskGeneration++; retryTimer.Stop(); activeTask = null;
+            CancelConnectionWork();
             state.SetNetwork(ConnectionStates.NetworkState.Unknown); UpdateConnectionPill();
             if (running == null || running.HasExited)
             {

@@ -51,52 +51,44 @@ internal static partial class Program
         private ConnectionStates.OperationPermissions CurrentPermissions()
         {
             bool owned = running != null && !Object.ReferenceEquals(running, completedProcess);
-            bool force = stopping && grace != null && grace.Elapsed.TotalSeconds >= 100;
+            bool force = stopping && grace != null && grace.Elapsed.TotalSeconds >= WindowLifetime.StopGraceSeconds;
             return ConnectionStates.DecideOperations(serviceBusy, connectCheckPending, retryTimer.Enabled,
                 owned, stopping, force, exitRequested || powerSuspended, userStopped);
         }
+
+        private bool showingAuthorizationCommand;
 
         private void RefreshOperationPermissions()
         {
             if (IsDisposed || Disposing || resourcesDisposed) return;
             var rights = CurrentPermissions();
-            connect.Enabled = rights.CanConnect;
-            prepare.Enabled = restore.Enabled = rights.CanSwitch;
 #if CHEZHI_LICENSED
-            if (authorizationLocked)
-            {
-                connect.Text = licenseManagementPending ? "核验中…" :
-                    (licenseGate.CanRecheckExistingCard || licenseGate.CanRetrySavedVerification ? "重新核验授权" : "激活软件");
-                connect.Enabled = !licenseManagementPending && !licenseGate.Busy && !exitRequested && !powerSuspended &&
-                    !serviceBusy && !connectCheckPending && !stopping;
-                prepare.Enabled = false;
-            }
-            else if (connect.Text == "激活软件" || connect.Text == "核验中…" || connect.Text == "重新核验授权")
-                connect.Text = running != null && !Object.ReferenceEquals(running, completedProcess) ? "运行中…" : "立即连接";
-            if (licenseManagementPending || licenseGate.Busy)
-            {
-                connect.Enabled = false; prepare.Enabled = false;
-            }
+            bool mayActivate = !exitRequested && !powerSuspended && !serviceBusy && !connectCheckPending && !stopping;
+            bool recheck = licenseGate.CanRecheckExistingCard;
+            var view = new OperationView(rights, loadingCredentials, authorizationLocked, licenseManagementPending,
+                licenseGate.Busy, mayActivate, recheck || (authorizationLocked && licenseGate.CanRetrySavedVerification));
             if (trayLicenseActivate != null)
             {
-                trayLicenseActivate.Text = licenseGate.CanRecheckExistingCard ? "重新核验授权" : "激活软件";
-                trayLicenseActivate.Enabled = !licenseManagementPending && !licenseGate.Busy &&
-                    !serviceBusy && !connectCheckPending && !stopping && !exitRequested && !powerSuspended;
+                trayLicenseActivate.Text = recheck ? "重新核验授权" : "激活软件";
+                trayLicenseActivate.Enabled = view.Activate;
             }
             bool manage = !licenseManagementPending && LicenseManagementContextValid();
             if (trayLicenseReplace != null) trayLicenseReplace.Enabled = manage;
             if (trayLicenseForget != null) trayLicenseForget.Enabled = manage;
+#else
+            var view = new OperationView(rights, loadingCredentials, locked: false, managing: false,
+                verifying: false, mayActivate: false, canRecheck: false);
 #endif
-            if (loadingCredentials) connect.Enabled = prepare.Enabled = false;
-            stop.Enabled = rights.Stop != ConnectionStates.StopIntent.None;
-            switch (rights.Stop)
-            {
-                case ConnectionStates.StopIntent.CancelConnection: stop.Text = "取消连接"; break;
-                case ConnectionStates.StopIntent.CancelRetry: stop.Text = "取消重试"; break;
-                case ConnectionStates.StopIntent.ForceCore: stop.Text = "强制结束"; break;
-                default: stop.Text = rights.Phase == ConnectionStates.OperationPhase.Stopping ? "正在停止…" : "停止认证"; break;
-            }
-            StyleStopArmed(rights.Stop == ConnectionStates.StopIntent.ForceCore);
+            if (view.AuthorizationCaption != null) connect.Text = view.AuthorizationCaption;
+            else if (showingAuthorizationCommand)
+                connect.Text = running != null && !Object.ReferenceEquals(running, completedProcess) ? "运行中…" : "立即连接";
+            showingAuthorizationCommand = view.AuthorizationCaption != null;
+            connect.Enabled = view.Connect;
+            prepare.Enabled = view.Prepare;
+            restore.Enabled = view.Restore;
+            stop.Enabled = view.Stop;
+            stop.Text = view.StopCaption;
+            StyleStopArmed(view.Force);
             SyncMainAction();
             if (trayStop != null) { trayStop.Enabled = stop.Enabled; trayStop.Text = stop.Text; }
             if (trayRecover != null) trayRecover.Enabled = rights.CanRecover;

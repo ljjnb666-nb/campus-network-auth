@@ -33,9 +33,10 @@
 | 修改内容 | 从哪里开始 |
 |---|---|
 | 主窗体与托盘 | desktop/MainWindow.cs、Layout.cs、Controls.cs、DialogUI.cs、Settings.cs |
-| 连接和退出 | desktop/Connection.cs、ConnectionRecovery.cs、Closing.cs |
+| 连接和退出 | desktop/Connection.cs、ConnectionRecovery.cs、Closing.cs、WindowLifetime.cs |
+| 设置读写 | desktop/DesktopPreferences.cs、PreferenceStore.cs、Settings.cs |
 | 网络变化和空闲检查 | desktop/NetworkEvents.cs、NetworkEvidence.cs、IdleEnvironmentMonitor.cs |
-| 状态提示和操作按钮 | desktop/OperationStatus.cs |
+| 状态提示和操作按钮 | desktop/OperationStatus.cs、OperationView.cs |
 | 核心进程和事件 | desktop/CoreProcess.cs、CoreEvents.cs |
 | 服务和恢复 | desktop/ServiceOperations.cs、ServiceRecovery.cs |
 | 账号与授权 | desktop/Credentials.cs、Authorization.cs、LicenseReview.cs、licensing/ |
@@ -56,6 +57,14 @@
 
 `scripts/Test-LicensedCandidateCompile.ps1` 会先核对 `desktop/Sources.psd1` 与桌面目录中的源码，再编译运行 `scripts/DesktopPolicySmoke.cs` 和流量回归。新增桌面文件需要更新清单。测试夹具单独放在 scripts 下。
 
+### 第三阶段的设置、操作状态与窗口生命周期
+
+- DesktopPreferences 保存已应用的四个偏好项，并解析已有的每日流量格式。PreferenceStore 单独处理当前用户的注册表读写。公开版与标准版保留各自的设置路径和登录启动项。自动更新同意状态仍单独读取，不从普通偏好设置推断。
+- 多项写入不具备事务性。保存失败后重新读取并显示实际值，读取也失败时明确提示用户核对。删除登录启动项前只匹配当前可执行文件的完整带引号命令。
+- OperationView 从操作权限和授权状态产生按钮状态。OperationStatus 将结果应用到控件。按钮文字不参与授权判断，所有受保护操作仍使用原有准入检查。
+- WindowLifetime 决定关闭方式、启动偏好、后台检查间隔和停止等待时间。Closing 负责订阅窗口事件、托盘隐藏、确认退出、系统结束与资源释放。退出确认后再次核对原进程及服务状态。安装交接仍独立核验。
+- scripts/DesktopSettingsSmoke.cs 通过内存模拟保存和读取，在标准版与公开版两个编译分支中覆盖 16 种偏好组合、部分写入失败、异常流量值、启动项归属、按钮权限和关闭方式。该测试不读写真实注册表。
+
 ### 1.0.4 基线后的本地回归与手测
 
 基线为 `3cfd6b0`。本地基础版、候选版、合成信任的公开版及在线夹具编译通过。离线调度、流量边界、候选隔离测试、手动更新选择夹具及更新器 Go 测试通过。未执行真实授权、安装升级、生产联网、签名和发布。
@@ -65,7 +74,8 @@
 1. 打开、最小化到托盘、恢复窗口，检查授权页、设置页和流量显示。跨日后确认今日计数清零，持续会话的累计值保留。
 2. 在授权测试环境验证临时占用后的复核。已激活上下文按 15、30、60 秒退避，受定时器和网络变化影响。持续占用后提示手动重试。拒绝和损坏记录不得借此获得授权。
 3. 在配置了获准测试源的版本中检查关于页的自动检查结果。中断下载后确认没有新进展时最多重试八次，恢复后手动续传。取消时检查助手退出前不能并发启动。
-4. 核对退出及恢复流程。安装升级、保留账号与设备身份、失败回退另按发布清单验收。
+4. 在候选环境切换实时网速、断线重试等偏好，核对取消、保存、重启后的显示及托盘与设置页更新开关的一致性。核对关闭窗口隐藏到托盘、取消退出、服务操作期间退出提示、正常退出和重新打开。
+5. 核对退出及恢复流程。安装升级、保留账号与设备身份、失败回退另按发布清单验收。
 
 ## A25 预留（多设备网络管理，仅接口设计）
 

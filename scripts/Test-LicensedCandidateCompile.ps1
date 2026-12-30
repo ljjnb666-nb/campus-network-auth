@@ -69,6 +69,16 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Independent desktop policies failed to compile' }
     & $policyProbe
     if ($LASTEXITCODE) { throw 'Desktop policy regression' }
+    $settingsFiles=@('ConnectionStates.cs','desktop/DesktopPreferences.cs','desktop/PreferenceStore.cs',
+        'desktop/TrafficCounters.cs','desktop/OperationView.cs','desktop/WindowLifetime.cs',
+        'scripts/DesktopSettingsSmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    foreach ($flavor in @('STANDARD','CHEZHI_PUBLIC_FIRST_INSTALL')) {
+        $settingsProbe=Join-Path $temp ("settings-$flavor.exe")
+        & $csc /nologo /target:exe "/define:$flavor" "/out:$settingsProbe" $settingsFiles
+        if ($LASTEXITCODE) { throw "Settings policy compile failed ($flavor)" }
+        & $settingsProbe
+        if ($LASTEXITCODE) { throw "Settings policy regression ($flavor)" }
+    }
     $trafficProbe=Join-Path $temp 'traffic.exe'
     & $csc /nologo /target:exe "/out:$trafficProbe" (Join-Path $root 'desktop/TrafficCounters.cs') (Join-Path $PSScriptRoot 'TrafficCountersSmoke.cs')
     if ($LASTEXITCODE) { throw 'Traffic policy test compile failed' }

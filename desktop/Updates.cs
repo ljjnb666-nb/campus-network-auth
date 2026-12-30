@@ -89,8 +89,7 @@ internal static partial class Program
                 if (!UpdateBuildInfo.PublicUpdatesConfigured) return false;
                 try
                 {
-                    using (var key = Registry.CurrentUser.OpenSubKey(PrefPath))
-                        return key != null && Object.Equals(key.GetValue("AutomaticUpdates"), 1);
+                    return PreferenceStore.AutomaticUpdates();
                 }
                 catch (UnauthorizedAccessException) { return false; }
                 catch (System.Security.SecurityException) { return false; }
@@ -103,8 +102,7 @@ internal static partial class Program
             if (!UpdateBuildInfo.PublicUpdatesConfigured) return false;
             try
             {
-                using (var key = Registry.CurrentUser.CreateSubKey(PrefPath))
-                    key.SetValue("AutomaticUpdates", enabled ? 1 : 0, RegistryValueKind.DWord);
+                PreferenceStore.SetAutomaticUpdates(enabled);
             }
             catch (UnauthorizedAccessException) { SetStatus("无法保存更新设置。", ToneWarn); return false; }
             catch (System.Security.SecurityException) { SetStatus("无法保存更新设置。", ToneWarn); return false; }
@@ -211,7 +209,7 @@ internal static partial class Program
 
         private bool IsIdleForUpdate()
         {
-            if (IsDisposed || Disposing || serviceBusy || connectCheckPending || activeTask != null ||
+            if (resourcesDisposed || IsDisposed || Disposing || serviceBusy || connectCheckPending || activeTask != null ||
                 retryTimer.Enabled || stopping || powerSuspended || pendingServiceChild != null ||
                 state.Auth != ConnectionStates.AuthState.Idle) return false;
             try { return running == null || running.HasExited; }

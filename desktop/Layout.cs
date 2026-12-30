@@ -290,7 +290,7 @@ internal static partial class Program
             status.TextChanged+=delegate { connectionDetail.Text=status.Text; PlaceHome(); };
             connectionDetail.Text=status.Text;
             gatewayLatency.TextChanged+=delegate {
-                latencyTitle.Text=publicPing ? "公网延迟" : "网关延迟";
+                latencyTitle.Text=preferences.PublicPing ? "公网延迟" : "网关延迟";
                 latency.Text=gatewayLatency.Text.Split('\n').Last();
             };
             downloadRate.TextChanged+=delegate { received.Text=downloadRate.Text.Split('\n').Last(); };
@@ -340,7 +340,7 @@ internal static partial class Program
                 int topBand=px(31);
                 chartTitle.SetBounds(pad,px(8),inner/2,px(24));
                 chartPeriod.SetBounds(pad+inner/2,px(8),inner/2,px(24));
-                chartPeriod.Text=chartEnabled ? "最近 60 秒" : "曲线已关闭";
+                chartPeriod.Text=preferences.Chart ? "最近 60 秒" : "曲线已关闭";
                 received.SetBounds(pad,topBand,narrow ? inner : inner/2,narrow ? rates/2 : rates);
                 sent.SetBounds(narrow ? pad : pad+inner/2,topBand+(narrow ? rates/2 : 0),narrow ? inner : inner/2,narrow ? rates/2 : rates);
                 rates+=topBand-px(10);
@@ -348,8 +348,8 @@ internal static partial class Program
                 // Share the same bottom inset as the sidebar and the detail pages.
                 int insetBottom=px(8);
                 int reserved=header+px(14)+connectionCard.Height+rates+gap*2+footer+px(6)+insetBottom;
-                int chart=chartEnabled ? Math.Max(px(56),home.ClientSize.Height-reserved) : 0;
-                graph.Visible=chartEnabled;
+                int chart=preferences.Chart ? Math.Max(px(56),home.ClientSize.Height-reserved) : 0;
+                graph.Visible=preferences.Chart;
                 graph.SetBounds(pad,rates+gap,inner,chart);
                 int bottom=rates+chart+gap*2;
                 flowRule.SetBounds(pad,bottom-gap/2,inner,1);

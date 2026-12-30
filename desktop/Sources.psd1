@@ -16,6 +16,8 @@
         'desktop/WindowSelfTests.cs',
         'desktop/Credentials.cs',
         'desktop/Controls.cs',
+        'desktop/OperationView.cs',
+        'desktop/WindowLifetime.cs',
         'desktop/OperationStatus.cs',
         'desktop/Authorization.cs',
         'desktop/LicenseReview.cs',
@@ -28,6 +30,8 @@
         'desktop/Updates.cs',
         'desktop/Closing.cs',
         'desktop/ServiceRecovery.cs',
+        'desktop/DesktopPreferences.cs',
+        'desktop/PreferenceStore.cs',
         'desktop/Settings.cs'
     )
     Licensed = @(

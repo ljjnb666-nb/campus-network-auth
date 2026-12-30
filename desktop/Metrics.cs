@@ -37,12 +37,6 @@ internal static partial class Program
         [System.Runtime.InteropServices.DllImport("iphlpapi.dll")]
         private static extern uint GetBestInterface(uint destination, out uint index);
 
-#if CHEZHI_PUBLIC_FIRST_INSTALL
-        private const string PrefPath = @"Software\CheZhiTech\CampusPublic\Desktop";
-#else
-        private const string PrefPath = @"Software\CheZhiTech\Campus\Desktop";
-#endif
-        private bool publicPing, autoConnect, chartEnabled = true, reconnect = true;
         private long lastIdleSample = -30000, lastHotspotSample = -15000;
         private readonly ThroughputGraph graph = new ThroughputGraph();
         private readonly Label totals = CreateMetricLabel("流量");
@@ -199,32 +193,9 @@ internal static partial class Program
             lastCounterSave = evidenceClock.ElapsedMilliseconds;
             try
             {
-                using (var key = Registry.CurrentUser.CreateSubKey(PrefPath))
-                    key.SetValue("Daily", counters.Day.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture)+"|"+counters.DownToday+"|"+counters.UpToday);
+                PreferenceStore.SaveDaily(counters);
             }
             catch (Exception) { ArchiveCoreEvent("traffic_save_failed"); }
-        }
-        private void ReadPreferences()
-        {
-            if (isSelfTest) return;
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(PrefPath))
-                {
-                    if (key==null) return;
-                    publicPing = Object.Equals(key.GetValue("PublicPing"),1);
-                    autoConnect = Object.Equals(key.GetValue("AutoConnect"),1);
-                    chartEnabled = !Object.Equals(key.GetValue("Chart"),0);
-                    reconnect = !Object.Equals(key.GetValue("Reconnect"),0);
-                    string[] saved = Convert.ToString(key.GetValue("Daily","")).Split('|');
-                    long down, up;
-                    if (saved.Length==3 && saved[0]==counters.Day.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture)
-                        && long.TryParse(saved[1],out down) && long.TryParse(saved[2],out up)
-                        && down>=0 && up>=0 && down<long.MaxValue/2 && up<long.MaxValue/2)
-                    { counters.DownToday=down; counters.UpToday=up; }
-                }
-            }
-            catch (Exception) { ArchiveCoreEvent("preferences_read_failed"); }
         }
 
         private static string ReadHotspot()
@@ -412,7 +383,7 @@ internal static partial class Program
             lastGatewayProbe = 0;
             downloadRate.Text = "下行\r\n—";
             uploadRate.Text = "上行\r\n—";
-            gatewayLatency.Text = (publicPing ? "公网延迟" : "网关延迟")+"\r\n—";
+            gatewayLatency.Text = (preferences.PublicPing ? "公网延迟" : "网关延迟")+"\r\n—";
             sessionTime.Text="—"; hotspotValue.Text="待检查";
             daily.Text="今日下载  "+Bytes(counters.DownToday)+"    上传 "+Bytes(counters.UpToday);
             totals.Text = "在线 —    ·    今日下载 " + Bytes(counters.DownToday)+"   上传 "+Bytes(counters.UpToday)+"    ·    热点待检查";
@@ -456,7 +427,7 @@ internal static partial class Program
             int generation = metricsGeneration;
             var previous = previousLinkSample;
             bool probe = previous == null || evidenceClock.ElapsedMilliseconds - lastGatewayProbe >= 5000;
-            bool remote = publicPing && state.Network == ConnectionStates.NetworkState.InternetAvailable;
+            bool remote = preferences.PublicPing && state.Network == ConnectionStates.NetworkState.InternetAvailable;
             if (evidenceClock.ElapsedMilliseconds - lastHotspotSample >= 15000) RefreshHotspotAsync();
             try
             {
@@ -465,7 +436,7 @@ internal static partial class Program
                 if (current == null) { ResetLinkMetrics(); counters.ResetBaseline(); return; }
                 if (previous != null && previous.Route != current.Route && !current.ProbedGateway)
                 {
-                    gatewayLatency.Text=(publicPing ? "公网延迟" : "网关延迟")+"\r\n—";
+                    gatewayLatency.Text=(preferences.PublicPing ? "公网延迟" : "网关延迟")+"\r\n—";
                     lastGatewayProbe=-5000;
                 }
                 RecordTraffic(current);
@@ -473,7 +444,7 @@ internal static partial class Program
                 double seconds = sameRoute ? (current.Timestamp - previous.Timestamp) / (double)Stopwatch.Frequency : 0;
                 downloadRate.Text = "下行\r\n" + (sameRoute ? FormatRate(previous.Received, current.Received, seconds) : "—");
                 uploadRate.Text = "上行\r\n" + (sameRoute ? FormatRate(previous.Sent, current.Sent, seconds) : "—");
-                if (chartEnabled && seconds>0 && seconds<2 && previous.Received<=current.Received && previous.Sent<=current.Sent)
+                if (preferences.Chart && seconds>0 && seconds<2 && previous.Received<=current.Received && previous.Sent<=current.Sent)
                     graph.Push((current.Received-previous.Received)/seconds,(current.Sent-previous.Sent)/seconds);
                 else graph.ResetGraph();
                 TimeSpan elapsed = onlineClock.Elapsed;
@@ -484,8 +455,8 @@ internal static partial class Program
                 if (current.ProbedGateway)
                 {
                     lastGatewayProbe = evidenceClock.ElapsedMilliseconds;
-                    gatewayLatency.Text = (publicPing ? "公网延迟" : "网关延迟") + "\r\n" + Latency(publicPing ? current.RemoteMs : current.LatencyMs);
-                    tips.SetToolTip(gatewayLatency, "默认网关 " + Latency(current.LatencyMs) + (publicPing ? "。公网测量目标为 223.5.5.5。" : "。可在设置中启用公网延迟。") + " 无响应显示 —。");
+                    gatewayLatency.Text = (preferences.PublicPing ? "公网延迟" : "网关延迟") + "\r\n" + Latency(preferences.PublicPing ? current.RemoteMs : current.LatencyMs);
+                    tips.SetToolTip(gatewayLatency, "默认网关 " + Latency(current.LatencyMs) + (preferences.PublicPing ? "。公网测量目标为 223.5.5.5。" : "。可在设置中启用公网延迟。") + " 无响应显示 —。");
                 }
                 previousLinkSample = current;
             }

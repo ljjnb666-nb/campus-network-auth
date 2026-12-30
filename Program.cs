@@ -138,7 +138,7 @@ internal static partial class Program
             args[0] == "--veloapp-obsolete" || args[0] == "--veloapp-uninstall"))
         {
             if (args[0] == "--veloapp-uninstall")
-                try { MainWindow.ChangeLogin(false); } catch (Exception) { }
+                try { PreferenceStore.ChangeLogin(false, Application.ExecutablePath); } catch (Exception) { }
             Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
             return 2;
         }

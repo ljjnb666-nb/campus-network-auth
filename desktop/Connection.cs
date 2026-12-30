@@ -24,7 +24,7 @@ internal static partial class Program
     internal sealed partial class MainWindow
     {
         internal static bool ShouldAutoConnectAtStartup(bool enabled, bool skipForThisLaunch)
-        { return enabled && !skipForThisLaunch; }
+        { return WindowLifetime.AllowStartup(enabled, skipForThisLaunch); }
 
         private async void RunStartupChecksAsync()
         {
@@ -32,10 +32,11 @@ internal static partial class Program
             await RunPreConnectCheckAsync(false);
             if (!HandoffCancelled(generation, false) && !connectCheckPending && !serviceBusy && activeTask == null)
                 await PromptPendingServiceRecovery();
+            if (resourcesDisposed || HandoffCancelled(generation, false)) return;
 #if CHEZHI_LICENSED
             if (authorizationLocked || licenseManagementPending || !licenseGate.Allowed) return;
 #endif
-            if (ShouldAutoConnectAtStartup(autoConnect, skipStartupAutoConnect) && loadedCredential && loadedAtChange == credentialChanges && remember.Checked && !isSelfTest &&
+            if (ShouldAutoConnectAtStartup(preferences.AutoConnect, skipStartupAutoConnect) && loadedCredential && loadedAtChange == credentialChanges && remember.Checked && !isSelfTest &&
                 !HandoffCancelled(generation,false) && !connectCheckPending && !serviceBusy && activeTask==null &&
                 !userStopped && connect.Enabled && Visible)
                 await ConnectCommandAsync();
@@ -370,7 +371,7 @@ internal static partial class Program
         // Unknown failures, rejected credentials and arbitrary crashes require manual action.
         private void ScheduleAutoRetry()
         {
-            var plan = recovery.Schedule(reconnect, activeTask != null, userStopped || exitRequested || stopping, powerSuspended);
+            var plan = recovery.Schedule(preferences.Reconnect, activeTask != null, userStopped || exitRequested || stopping, powerSuspended);
             if (plan == ConnectionRecovery.Plan.Stop) { activeTask = null; return; }
             if (plan == ConnectionRecovery.Plan.WaitForResume)
             {
