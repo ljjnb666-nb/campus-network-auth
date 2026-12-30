@@ -4,7 +4,19 @@ internal enum ButtonKind { Primary, Normal, Inline, Danger, DangerFilled }
 
 internal static class DesktopTheme
 {
-    internal static bool Dark { get; set; }
+    private static bool dark;
+    internal static event System.Action Changed;
+    internal static bool Dark
+    {
+        get { return dark; }
+        set
+        {
+            if (dark==value) return;
+            dark=value;
+            var changed=Changed;
+            if (changed!=null) changed();
+        }
+    }
     internal static Color Ink { get { return Dark ? Color.FromArgb(227,234,248) : Color.FromArgb(23,30,54); } }
     internal static Color Secondary { get { return Dark ? Color.FromArgb(184,199,222) : Color.FromArgb(79,93,119); } }
     internal static Color Navigation { get { return Dark ? Color.FromArgb(28,38,59) : Color.FromArgb(218,224,255); } }

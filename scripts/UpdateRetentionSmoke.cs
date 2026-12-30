@@ -37,6 +37,25 @@ internal static class UpdateRetentionSmoke
                 panel.ShowInTaskbar=false;
                 panel.Opacity=0;
                 panel.Show();
+#if CHEZHI_LICENSED
+                var state=(Label)typeof(UpdatePanel).GetField("state",Hidden).GetValue(panel);
+                var notes=(RichTextBox)typeof(UpdatePanel).GetField("notes",Hidden).GetValue(panel);
+                panel.Size=panel.MinimumSize;
+                foreach (bool dark in new[]{true,false})
+                {
+                    DesktopTheme.Dark=dark;
+                    state.Text="更新已核验，正在停止认证。正常退出后将自动安装，交接剩余约 125 秒。请等待当前认证任务正常退出。";
+                    state.Parent.PerformLayout();
+                    if (state.Height<state.GetPreferredSize(new System.Drawing.Size(state.Width,0)).Height ||
+                        state.Bottom>notes.Top || notes.Height<notes.Font.Height || notes.BackColor!=DesktopTheme.CardBgColor ||
+                        notes.ForeColor!=DesktopTheme.Ink || state.BackColor!=notes.BackColor)
+                        throw new Exception("Update status clipped or stale palette: "+state.Bounds+" notes "+notes.Bounds);
+                    int expanded=state.Height;
+                    state.Text="正在检查";
+                    state.Parent.PerformLayout();
+                    if (state.Height>=expanded) throw new Exception("Update status did not shrink");
+                }
+#endif
                 var install=(Button)typeof(UpdatePanel).GetField("install",Hidden).GetValue(panel);
                 install.Visible=install.Enabled=true;
                 var check=(Task)typeof(UpdatePanel).GetMethod("Check",Hidden).Invoke(panel,null);

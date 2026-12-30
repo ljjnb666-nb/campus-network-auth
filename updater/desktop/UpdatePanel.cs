@@ -50,9 +50,14 @@ internal sealed class UpdatePanel : Form
             int height = Math.Min(track.Height, Math.Max(8, Font.Height / 2));
             track.Y += (track.Height - height) / 2;
             track.Height = height;
-            using (var background = new SolidBrush(Color.FromArgb(227, 233, 247))) e.Graphics.FillRectangle(background, track);
+#if CHEZHI_LICENSED
+            Color backgroundColor=DesktopTheme.Divider, progressColor=DesktopTheme.StatusInk(DesktopTheme.ToneBusy);
+#else
+            Color backgroundColor=Color.FromArgb(227,233,247), progressColor=Color.FromArgb(55,126,245);
+#endif
+            using (var background = new SolidBrush(backgroundColor)) e.Graphics.FillRectangle(background, track);
             track.Width = (int)((long)track.Width * Value / Maximum);
-            using (var fill = new SolidBrush(Color.FromArgb(55, 126, 245))) e.Graphics.FillRectangle(fill, track);
+            using (var fill = new SolidBrush(progressColor)) e.Graphics.FillRectangle(fill, track);
         }
     }
 
@@ -137,7 +142,8 @@ internal sealed class UpdatePanel : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        layout.Controls.Add(new Label { Text = "当前版本 " + UpdateBuildInfo.Version, Dock = DockStyle.Fill, AutoEllipsis = true }, 0, 0);
+        var versionLabel=new Label { Text = "当前版本 " + UpdateBuildInfo.Version, Dock = DockStyle.Fill, AutoEllipsis = true };
+        layout.Controls.Add(versionLabel, 0, 0);
         state.Dock = DockStyle.Fill;
         layout.Controls.Add(state, 0, 1);
         notes.Multiline = true;
@@ -170,6 +176,14 @@ internal sealed class UpdatePanel : Form
 #endif
 #if CHEZHI_LICENSED
         layout.BackColor=notes.BackColor=DesktopTheme.CardBgColor;
+        layout.RowStyles[0].SizeType=layout.RowStyles[1].SizeType=SizeType.AutoSize;
+        versionLabel.AutoSize=true;
+        state.AutoSize=true;
+        state.UseMnemonic=false;
+        state.Margin=new Padding(3,4,3,8);
+        layout.ClientSizeChanged+=delegate {
+            state.MaximumSize=new Size(Math.Max(1,layout.ClientSize.Width-state.Margin.Horizontal),0);
+        };
         notes.ForeColor=DesktopTheme.Ink;
         layout.Padding=Padding.Empty;
         layout.RowStyles[3].Height=0;

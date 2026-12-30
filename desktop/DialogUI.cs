@@ -37,7 +37,7 @@ internal static class DialogUI
     {
         return new RichTextBox {
             DetectUrls=false, ReadOnly=true, Multiline=true, BorderStyle=BorderStyle.None,
-            BackColor=DesktopTheme.CardBgColor, ForeColor=DesktopTheme.Dark ? DesktopTheme.Ink : Color.FromArgb(50,62,90), Dock=DockStyle.Fill,
+            BackColor=DesktopTheme.CardBgColor, ForeColor=DesktopTheme.Ink, Dock=DockStyle.Fill,
             ScrollBars=RichTextBoxScrollBars.Vertical, WordWrap=true, TabStop=false,
             Margin=Padding.Empty, Text=value ?? "" };
     }
@@ -70,6 +70,18 @@ internal static class DialogUI
         form.Controls.Add(footer);
         form.Controls.Add(title);
         form.ResumeLayout(true);
+        // Modal windows run a nested message loop and are outside the main control tree.
+        var themes=new ThemeManager();
+        Action repaint=delegate {
+            if (form.IsDisposed || form.Disposing) return;
+            themes.Apply(form,null,null);
+            themes.ApplyCaption(form);
+            form.Invalidate(true);
+        };
+        form.HandleCreated+=delegate { themes.ApplyCaption(form); };
+        DesktopTheme.Changed+=repaint;
+        form.Disposed+=delegate { DesktopTheme.Changed-=repaint; };
+        repaint();
         form.Load+=delegate {
             Size limit=Screen.FromControl(form).WorkingArea.Size;
             form.Size=new Size(Math.Min(limit.Width,form.Width),Math.Min(limit.Height,form.Height));
@@ -112,6 +124,19 @@ internal static class DialogUI
             var result=form.ShowDialog(owner);
             return result==DialogResult.Cancel ? cancel.DialogResult : result;
         }
+    }
+
+    internal static Form UnsavedSettings()
+    {
+        var form=new Form { FormBorderStyle=FormBorderStyle.FixedDialog };
+        var save=ActionButton("保存并离开",true,DialogResult.Yes);
+        var discard=ActionButton("放弃修改",false,DialogResult.No);
+        var stay=ActionButton("继续编辑",false,DialogResult.Cancel);
+        Frame(form,"未保存的设置",478,220,Reading("要保存本次修改吗？放弃修改会恢复已保存的设置和主题。"),
+            save,discard,stay);
+        form.AcceptButton=form.CancelButton=stay;
+        form.ActiveControl=stay;
+        return form;
     }
 
     internal static DialogResult Document(IWin32Window owner,string heading,string text,bool save)

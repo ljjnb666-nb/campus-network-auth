@@ -129,6 +129,12 @@ internal static class CandidateTrust {
     if ($LASTEXITCODE) { throw 'Update retention fixture compile failed' }
     & $panelProbe
     if ($LASTEXITCODE) { throw 'Update retention regression' }
+    $themedPanel=Join-Path $temp 'retention-themed.exe'
+    & $csc /nologo /target:exe /define:CHEZHI_LICENSED,CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL "/out:$themedPanel" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll $panelFiles $uiFiles
+    if ($LASTEXITCODE) { throw 'Themed update panel fixture compile failed' }
+    & $themedPanel
+    if ($LASTEXITCODE) { throw 'Themed update panel regression' }
+    Write-Host 'UPDATE_DIALOG_LAYOUT_PASS'
     $settingsFiles=@('ConnectionStates.cs','desktop/DesktopPreferences.cs','desktop/SettingsController.cs','desktop/PreferenceStore.cs',
         'desktop/TrafficCounters.cs','desktop/OperationView.cs','desktop/WindowLifetime.cs',
         'scripts/DesktopSettingsSmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
@@ -139,6 +145,11 @@ internal static class CandidateTrust {
         & $settingsProbe
         if ($LASTEXITCODE) { throw "Settings policy regression ($flavor)" }
     }
+    $registryProbe=Join-Path $temp 'settings-registry.exe'
+    & $csc /nologo /target:exe /main:DesktopRegistrySmoke "/out:$registryProbe" $settingsFiles (Join-Path $PSScriptRoot 'DesktopRegistrySmoke.cs')
+    if ($LASTEXITCODE) { throw 'Settings registry fixture compile failed' }
+    & $registryProbe
+    if ($LASTEXITCODE) { throw 'Settings crash recovery regression' }
     $trafficProbe=Join-Path $temp 'traffic.exe'
     & $csc /nologo /target:exe "/out:$trafficProbe" (Join-Path $root 'desktop/TrafficCounters.cs') (Join-Path $PSScriptRoot 'TrafficCountersSmoke.cs')
     if ($LASTEXITCODE) { throw 'Traffic policy test compile failed' }

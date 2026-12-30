@@ -228,7 +228,9 @@ internal static partial class Program
                         reloaded = true;
                     }
                     catch (Exception) { ArchiveCoreEvent("preferences_reload_failed"); }
-                    DialogUI.Show(this, error is SettingsController.RollbackException ?
+                    DialogUI.Show(this, error is PreferenceStore.TransactionException ?
+                        "Windows 未能提交设置。请检查当前用户的注册表写入权限，重新打开设置核对后重试。" :
+                        error is SettingsController.RollbackException ?
                         "保存失败，未能确认全部恢复。请重新打开设置，核对登录启动、自动更新和其他选项。" :
                         reloaded ? "部分设置未能保存，已重新读取当前值，请核对。" :
                         "部分设置未能保存或读取，请重新打开设置核对。","设置",MessageBoxButtons.OK,MessageBoxIcon.Warning);
@@ -246,9 +248,10 @@ internal static partial class Program
 #endif
                 if(!isSelfTest && view.Changed(preferences,startup,currentUpdates))
                 {
-                    var answer=MessageBox.Show(this,"设置尚未保存。选择“是”保存并离开，“否”放弃修改，或取消并继续编辑。",
-                        "未保存的设置",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button3);
-                    if(answer==DialogResult.Cancel || (answer==DialogResult.Yes && !saveDraft())) return false;
+                    DialogResult answer;
+                    using (var prompt=DialogUI.UnsavedSettings()) answer=prompt.ShowDialog(this);
+                    if(answer!=DialogResult.Yes && answer!=DialogResult.No) return false;
+                    if(answer==DialogResult.Yes && !saveDraft()) return false;
                     if(answer==DialogResult.No)
                     {
                         view.Reload(preferences);

@@ -12,6 +12,9 @@
 - `NETWORK_SAMPLER_PASS` 用阻塞夹具检查同类查询共享、超时、跨网络隔离和迟到异常恢复。`SAMPLE_EXPIRY_PASS` 检查过期速率与热点状态清除。超时仅结束界面等待，系统调用返回前同类查询不会重复启动。
 - `LINK_WAIT_POLICY_PASS` 覆盖退避后断网等待的默认 1 分钟和可选 5 分钟上限。`RECOVERY_DIAGNOSTICS_PASS` 验证恢复记录。更新交接测试覆盖空闲 50 秒、停止认证 125 秒的倒计时边界。以上均为隔离验证，不代表真实断网或安装验收。
 
+- `SETTINGS_CRASH_RECOVERY_PASS` 在当前用户注册表的 `Software\CheZhiTransactionTest-<GUID>` 临时子树中模拟偏好、同意记录和启动项，检查子进程未提交退出、主动取消、成功提交。父进程在 finally 中删除本次临时子树，不操作实际启动项或应用设置。
+- `ADAPTIVE_DETAILS_PASS` 检查未保存设置的三个选项和默认继续编辑、弹窗换色及窄栏长按钮文字伸缩。`UPDATE_DIALOG_LAYOUT_PASS` 使用授权版界面与模拟更新助手，检查更新说明、长短提示及主题切换。
+
 这些结果只说明有限轮次的隔离回归情况。真实认证、系统服务变更、长时间实机运行及正式更新安装仍需单独验收。
 
 ## 冻结基线的离线自测范围

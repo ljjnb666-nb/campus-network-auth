@@ -54,8 +54,11 @@ internal sealed class ModernButton : Button
             }
         }
 
+        bool wrap=Height>=2*Font.Height && ControlDrawing.MeasureLine(e.Graphics,Text,Font).Width>rect.Width-8;
+        if (wrap) rect.Inflate(-4,0);
         TextRenderer.DrawText(e.Graphics, Text, Font, rect, colors.Text,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+            (wrap ? TextFormatFlags.WordBreak : TextFormatFlags.SingleLine));
     }
 }
 

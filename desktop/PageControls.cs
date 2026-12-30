@@ -65,8 +65,12 @@ internal sealed class PageGroup : Panel
         {
             action.AutoSize=false;
             Controls.Add(action);
+            action.TextChanged+=delegate { Arrange(); };
+            action.FontChanged+=delegate { Arrange(); };
         }
         entry.Description.TextChanged+=delegate { Arrange(); };
+        entry.Description.FontChanged+=delegate { Arrange(); };
+        entry.Title.FontChanged+=delegate { Arrange(); };
         Arrange();
         return entry.Description;
     }
@@ -99,8 +103,16 @@ internal sealed class PageGroup : Panel
                     int left=pad+(columns && row!=rows[0] ? cell+gap : 0);
                     int right=left+cell;
                     var button=row.Action;
+                    var combo=button as AdaptiveDeviceCombo;
+                    int labelWidth=button==null ? 0 : ControlDrawing.MeasureLine(g,button.Text,button.Font).Width;
+                    if (combo!=null)
+                    {
+                        combo.ApplyItemMetrics(g);
+                        foreach (object item in combo.Items)
+                            labelWidth=Math.Max(labelWidth,ControlDrawing.MeasureLine(g,combo.GetItemText(item),combo.Font).Width);
+                    }
                     int actionWidth=button==null ? 0 : button is CheckBox ? px(52) :
-                        Math.Min(width,Math.Max(px(88),ControlDrawing.MeasureLine(g,button is ComboBox ? "跟随系统" : button.Text,button.Font).Width+px(button is ComboBox ? 44 : 28)));
+                        Math.Max(px(88),labelWidth+px(combo!=null ? 44 : 28));
                     var geometry = new ResponsiveLayout.PageRow(cell,actionWidth,gap,g.DpiY);
                     bool stack=geometry.Stacked;
                     actionWidth=geometry.ActionWidth;
@@ -112,6 +124,9 @@ internal sealed class PageGroup : Panel
                         Math.Max(row.Description.GetPreferredSize(new Size(measuredWidth,0)).Height,
                             ControlDrawing.MeasureWrapped(g,row.Description.Text,row.Description.Font,measuredWidth))+px(4);
                     int ah=button==null ? 0 : Math.Max(px(35),button.Font.Height+px(12));
+                    if (combo!=null) ah=Math.Max(ah,combo.PreferredHeight);
+                    if (button is ModernButton && actionWidth< labelWidth+px(28))
+                        ah=Math.Max(ah,ControlDrawing.MeasureWrapped(g,button.Text,button.Font,Math.Max(1,actionWidth-px(16)))+px(14));
                     int breathing=Math.Min(px(16),Math.Max(0,(Parent.ClientSize.Height-px(525))/10));
                     int h=Math.Max(th+dh,stack ? 0 : ah)+px(14)+breathing;
                     int top=y+(h-th-dh)/2;

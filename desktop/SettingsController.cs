@@ -8,16 +8,22 @@ internal static class SettingsController
     internal static bool SaveSettings(DesktopPreferences settings, DesktopPreferences original, string executable, bool originalLogin,
         bool requestedLogin, bool? updates, bool? priorUpdates)
     {
-        Func<bool> readLogin = () => PreferenceStore.LoginEnabled(executable);
-        return Commit(originalLogin, requestedLogin, enable => PreferenceStore.ChangeLogin(enable,executable),
-            () => PreferenceStore.WithValues((read,write) => SaveValues(settings, read, write, () => {
-                if (readLogin() != requestedLogin) throw new System.IO.IOException("Login entry changed");
-            }, updates, priorUpdates, original)), readLogin);
+        return PreferenceStore.AtomicSave(originalLogin!=requestedLogin,(key,login) => {
+            Func<bool> readLogin = () => login==null ? PreferenceStore.LoginEnabled(executable) :
+                PreferenceStore.OwnsLogin(PreferenceStore.LoginValue(login),executable);
+            return Commit(originalLogin, requestedLogin, enable => PreferenceStore.ChangeLogin(login,enable,executable),
+                () => PreferenceStore.WithValues(key,(read,write) => SaveValues(settings, read, write, () => {
+                    if (readLogin() != requestedLogin) throw new System.IO.IOException("Login entry changed");
+                }, updates, priorUpdates, original)), readLogin);
+        });
     }
 
     internal static void SetAutomaticUpdates(bool enabled)
     {
-        PreferenceStore.WithValues((read,write) => SaveValues(null,read,write,delegate {},enabled));
+        PreferenceStore.AtomicSave(false,(key,login) => {
+            PreferenceStore.WithValues(key,(read,write) => SaveValues(null,read,write,delegate {},enabled));
+            return true;
+        });
     }
 
     internal sealed class RollbackException : System.IO.IOException

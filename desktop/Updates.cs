@@ -83,6 +83,7 @@ internal static partial class Program
                 SetStatus("自动更新设置无法确认，请重新打开设置核对。", DesktopTheme.ToneWarn);
                 return false;
             }
+            catch (PreferenceStore.TransactionException) { SetStatus("Windows 未能提交更新设置，请核对权限后重试。", DesktopTheme.ToneWarn); return false; }
             catch (IOException) { SetStatus("无法保存更新设置。", DesktopTheme.ToneWarn); return false; }
             UpdateConsentSaved();
             return true;

@@ -27,7 +27,7 @@ internal sealed class PreferencesPage
         retry.CheckedChanged+=delegate { ExtendedWait.Enabled=retry.Checked; };
         connection.Add("启动检查",startupStatus,PageControls.PageButton("账号设置",openAccount));
         var display = new PageGroup(Body, "外观与网络显示");
-        Theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "界面主题" };
+        Theme = new AdaptiveDeviceCombo { AccessibleName = "界面主题" };
         Theme.Items.AddRange(new object[] { "明亮", "暗夜", "跟随系统" });
         Theme.SelectedIndex = (int)preferences.Theme;
         display.Add("界面主题", "选择后预览，保存后保留。跟随系统时同步 Windows 应用模式。", Theme);

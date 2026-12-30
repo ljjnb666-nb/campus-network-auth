@@ -74,7 +74,7 @@
 ### 第三阶段的设置、操作状态与窗口生命周期
 
 - DesktopPreferences 保存已应用的偏好项，并解析已有的每日流量格式。PreferenceStore 单独处理当前用户的注册表读写。公开版与标准版保留各自的设置路径和登录启动项。自动更新同意状态仍单独读取，不从普通偏好设置推断。
-- SettingsController 对偏好项与更新同意状态执行快照、读回和补偿，并核对启动项归属。跨注册表项的写入仍无法保证进程崩溃时的原子性。保存失败后重新读取并显示实际值，读取也失败时明确提示用户核对。删除登录启动项前只匹配当前可执行文件的完整带引号命令。
+- SettingsController 对偏好项与更新同意状态执行快照、读回和补偿，并核对启动项归属。PreferenceStore 通过 Windows KTM 注册表事务统一提交本次更改的偏好、更新同意和登录启动项。仅修改启动项时才在事务中打开 Run 键，删除前只匹配当前可执行文件的完整带引号命令。未提交就退出时由 Windows 放弃写入。事务不可用时报告失败，不降级为分步写入。保存失败后重新读取实际值。每日流量和窗口位置独立保存。
 - OperationView 从操作权限和授权状态产生按钮状态。OperationStatus 将结果应用到控件。按钮文字不参与授权判断，所有受保护操作仍使用原有准入检查。
 - WindowLifetime 决定关闭方式、启动偏好、后台检查间隔和停止等待时间。Closing 负责订阅窗口事件、托盘隐藏、确认退出、系统结束与资源释放。退出确认后再次核对原进程及服务状态。安装交接仍独立核验。
 - scripts/DesktopSettingsSmoke.cs 通过内存模拟保存和读取，在标准版与公开版两个编译分支中覆盖 16 种偏好组合、部分写入失败、异常流量值、启动项归属、按钮权限和关闭方式。该测试不读写真实注册表。
@@ -83,6 +83,7 @@
 
 - DesktopTheme 管理通用色、按钮交互色和状态卡配色。ControlDrawing 提供圆角、单行测量和换行测量。ButtonLayout 根据控件字体和最长候选文案判断是否需要纵向排列。
 - Controls、WorkspaceControls、ThroughputGraph、PageControls 和 DialogUI 可脱离 Program 与 MainWindow 编译。授权与更新弹窗直接使用 DialogUI。控件不持有授权、认证进程或注册表对象。
+- DialogUI 创建的模态窗口独立订阅主题变化，释放时取消订阅。偏好页和设备选择共用自绘下拉控件。PageGroup 按选项、操作文案和字体测量行高，文案改变时重新排列。更新面板的状态行随文字换行增减高度。
 - PreferencesPage 负责展示和编辑草稿。Settings 负责载入、调用 SettingsController 保存和向用户反馈冲突或恢复结果。关闭页面时解除页面分组的尺寸变更订阅。主窗口仍负责导航、控件挂载、窗口还原及 DPI 事件。
 - ResponsiveLayout 只接收像素测量值。scripts/Test-LicensedCandidateCompile.ps1 单独编译公共界面及偏好页，并运行 scripts/DesktopLayoutSmoke.cs。在 96、120、144、168、192、240、288 DPI 下计算导航布局、页脚边界、长操作按钮和双列切换。此项不启动窗口，实际字体、缩放和绘制需另行手测。
 

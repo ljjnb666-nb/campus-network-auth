@@ -5,6 +5,47 @@ using System.Windows.Forms;
 // Exercise only form layout and synthetic counters. Never launch the service or core.
 internal static class DesktopExperienceSmoke
 {
+    private static void CheckAdaptiveDetails(bool dark)
+    {
+        using (var prompt=DialogUI.UnsavedSettings())
+        {
+            if (prompt.AcceptButton!=prompt.CancelButton || prompt.CancelButton.DialogResult!=DialogResult.Cancel)
+                throw new Exception("Unsaved settings must default to continuing the edit");
+            int outcomes=0;
+            foreach (Control child in prompt.Controls)
+                if (child is FlowLayoutPanel)
+                    foreach (Button action in child.Controls)
+                        outcomes|=1<<(int)action.DialogResult;
+            if (outcomes!=((1<<(int)DialogResult.Cancel)|(1<<(int)DialogResult.Yes)|(1<<(int)DialogResult.No)))
+                throw new Exception("Missing settings choice");
+        }
+        using (var modal=new Form())
+        {
+            var body=DialogUI.Reading("测试");
+            DialogUI.Frame(modal,"确认安装更新",478,240,body,DialogUI.ActionButton("继续",true));
+            foreach (bool mode in new[]{!dark,dark})
+            {
+                DesktopTheme.Dark=mode;
+                if (modal.BackColor!=DesktopTheme.FormBgColor || body.BackColor!=DesktopTheme.CardBgColor ||
+                    body.ForeColor!=DesktopTheme.Ink || body.Parent.BackColor!=body.BackColor)
+                    throw new Exception("Stale dialog theme");
+            }
+        }
+        using (var body=new FlowLayoutPanel { Width=245,Height=480 })
+        {
+            var group=new PageGroup(body,"诊断");
+            var action=DialogUI.ActionButton("刷新");
+            var description=group.Add("连接状态","请核对当前网络",action);
+            int shortHeight=group.Height;
+            action.Text="重新检查本机网络连接与移动热点共享状态并查看诊断报告";
+            if (group.Height<=shortHeight || action.Top<description.Bottom || action.Right>group.ClientSize.Width ||
+                action.Bottom>group.Height || action.Height<2*action.Font.Height)
+                throw new Exception("Long action did not reflow");
+            action.Text="刷新";
+            if (group.Height!=shortHeight) throw new Exception("Stale row height");
+        }
+        Console.WriteLine("ADAPTIVE_DETAILS_PASS dark="+dark);
+    }
     private static bool CheckReceipt(string display, string reply, string expected)
     {
         string nonce = new string('a', 64);
@@ -106,6 +147,7 @@ internal static class DesktopExperienceSmoke
         foreach (bool dark in new[] { false, true })
         {
             DesktopTheme.Dark = dark;
+            CheckAdaptiveDetails(dark);
             var saved = new DesktopPreferences(true, false, true, false,
                 quietStart:true, closeToTray:false, notifyConnected:true, notifyOffline:false,
                 notifyFailed:true, notifyRestored:false, trayHint:true, binaryUnits:true,
@@ -114,6 +156,7 @@ internal static class DesktopExperienceSmoke
             using (page.Window)
             {
                 if (page.Changed(saved, false, true)) return 6;
+                if (!(page.Theme is AdaptiveDeviceCombo) || page.Theme.ItemHeight<page.Theme.Font.Height) return 30;
                 page.ExtendedWait.Checked=true;
                 if (!page.Changed(saved,false,true) || !page.Selection().ExtendedWait) return 28;
                 page.Reload(saved);
