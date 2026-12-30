@@ -95,10 +95,7 @@ internal static partial class Program
 #endif
         // —— 有界自动恢复（A06，不变量：用户主动停止/退出后绝不自动重启）——
         private bool userStopped;      // 用户主动停止或退出：取消一切待执行重试
-        private bool runSawProgress;   // 本轮核心是否到达过"等待网络/认证成功/已联网"（未到达即失败=疑似凭据问题，不自动重试）
-        private bool runtimeFailureSeen;
-        private bool authFailureSeen;  // 本轮收到过 AUTH_FAILED（受控失败，退出不算崩溃，也不自动重试）
-        private int autoRetryCount;   // 自动重试计数（每次用户发起的连接最多 2 次：10s、40s 指数退避）
+        private readonly ConnectionRecovery recovery = new ConnectionRecovery();
         private readonly Timer retryTimer = new Timer();
         private sealed class AuthTask
         {
@@ -109,15 +106,14 @@ internal static partial class Program
             { Username = username; Password = password; Channel = channel; Remember = remember; }
         }
         private AuthTask activeTask;
-        private bool connectCheckPending, retryEligible, rememberRevoked;
+        private bool connectCheckPending, rememberRevoked;
         private Func<HandoffObservation> observeHandoff = ObserveHandoff;
         private bool offlineLifecycleProbe;
         private bool powerSuspended;
-        private int networkEvidenceEpoch, networkChangeQueued;
+        private int networkChangeQueued;
+        private readonly NetworkEvidence networkEvidence = new NetworkEvidence();
         private bool addressEventsSubscribed, availabilityEventsSubscribed;
-        private const long NetworkEvidenceTtlMs = 45000;
         private bool offlineProbeReady, offlineProbeStopAccepted, lastCoreReadersDrained;
-        private long lastNetworkEvidence;
         private readonly Stopwatch evidenceClock = Stopwatch.StartNew();
         private int taskGeneration;
         private Process completedProcess;
@@ -760,8 +756,7 @@ internal static partial class Program
                     licenseGate.Dispose();
 #endif
                     userStopped = true; taskGeneration++; activeTask = null;
-                    idleCheckLifetime.Cancel();
-                    idleCheckLifetime.Dispose();
+                    idleMonitor.Dispose();
                     SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                     SystemEvents.SessionSwitch -= OnSessionSwitch;
                     UnsubscribeNetworkChanges();

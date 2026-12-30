@@ -53,7 +53,22 @@ internal static class CandidateTrust {
     $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.ServiceProcess.dll','/r:System.Management.dll','/r:System.Security.dll')
     $inputsManifest=Import-PowerShellDataFile (Join-Path $root 'desktop/Sources.psd1')
+    # A newly split file must be listed explicitly, never globbed into a build.
+    $listedDesktop=@($inputsManifest.Shared | Where-Object { $_ -like 'desktop/*' })
+    $actualDesktop=@(Get-ChildItem -LiteralPath (Join-Path $root 'desktop') -Filter '*.cs' -File |
+        ForEach-Object { 'desktop/' + $_.Name })
+    if (Compare-Object -ReferenceObject $listedDesktop -DifferenceObject $actualDesktop -CaseSensitive) {
+        throw 'Desktop compiler inputs differ from desktop/Sources.psd1'
+    }
     $sources=(@('Program.cs') + $inputsManifest.Shared + $inputsManifest.Licensed) | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    $policyProbe=Join-Path $temp 'desktop-policy.exe'
+    $policyFiles=@('ConnectionStates.cs','desktop/ConnectionRecovery.cs','desktop/NetworkEvidence.cs',
+        'desktop/IdleEnvironmentMonitor.cs','desktop/LicenseReview.cs','licensing/AuthorizationState.cs','licensing/LicenseRenewalSchedule.cs',
+        'scripts/DesktopPolicySmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:exe /define:CHEZHI_LICENSED "/out:$policyProbe" $policyFiles
+    if ($LASTEXITCODE) { throw 'Independent desktop policies failed to compile' }
+    & $policyProbe
+    if ($LASTEXITCODE) { throw 'Desktop policy regression' }
     $trafficProbe=Join-Path $temp 'traffic.exe'
     & $csc /nologo /target:exe "/out:$trafficProbe" (Join-Path $root 'desktop/TrafficCounters.cs') (Join-Path $PSScriptRoot 'TrafficCountersSmoke.cs')
     if ($LASTEXITCODE) { throw 'Traffic policy test compile failed' }

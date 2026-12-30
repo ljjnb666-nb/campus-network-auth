@@ -359,7 +359,7 @@ internal static partial class Program
                     const string expectedSession = "网络连接正常，已自动沿用现有校园网会话。";
                     if (state.Auth != ConnectionStates.AuthState.AuthenticatedBySession ||
                         state.PillText != "已联网" || status.Text != expectedSession) return false;
-                    ExpireNetworkEvidence(lastNetworkEvidence + NetworkEvidenceTtlMs);
+                    ExpireNetworkEvidence(networkEvidence.LastReceived + NetworkEvidence.LifetimeMs);
                     if (state.Network != ConnectionStates.NetworkState.Unknown) return false;
                     send("network_online");
                     if (state.Network != ConnectionStates.NetworkState.InternetAvailable ||
@@ -439,11 +439,11 @@ internal static partial class Program
             if (readingHotspot || isSelfTest) return;
             readingHotspot = true;
             lastHotspotSample = evidenceClock.ElapsedMilliseconds;
-            int epoch = System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0);
+            int epoch = networkEvidence.Epoch;
             try {
                 string summary = await Task.Run((Func<string>)ReadHotspot);
                 if (resourcesDisposed || hotspotReading.IsDisposed ||
-                    epoch != System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0)) return;
+                    epoch != networkEvidence.Epoch) return;
                 hotspotSummary = summary;
                 hotspotReading.Text = summary;
             }

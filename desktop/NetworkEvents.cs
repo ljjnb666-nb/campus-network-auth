@@ -32,15 +32,10 @@ internal static partial class Program
             await CheckAndStartAsync(taskGeneration);
         }
 
-        private static bool NetworkEvidenceIsFresh(long received, long now)
-        {
-            return received >= 0 && now >= received && now - received < NetworkEvidenceTtlMs;
-        }
-
         private void ExpireNetworkEvidence(long now)
         {
             if (IsDisposed || Disposing || state.Network != ConnectionStates.NetworkState.InternetAvailable ||
-                NetworkEvidenceIsFresh(lastNetworkEvidence, now)) return;
+                networkEvidence.Current(now)) return;
             InvalidateNetworkEvidence("正在重新检测互联网连接，请稍候。");
         }
 
@@ -50,7 +45,7 @@ internal static partial class Program
             state.SetNetwork(ConnectionStates.NetworkState.Unknown);
             UpdateConnectionPill();
             if (hadPositiveEvidence && !serviceBusy && !connectCheckPending && !stopping &&
-                !userStopped && !authFailureSeen && !runtimeFailureSeen && !retryEligible &&
+                !userStopped && !recovery.Terminal &&
                 (state.Auth == ConnectionStates.AuthState.Authenticated || state.Auth == ConnectionStates.AuthState.AuthenticatedBySession))
                 SetStatus(message, ToneWarn);
         }
@@ -93,7 +88,7 @@ internal static partial class Program
         private void QueueNetworkChange()
         {
             if (IsDisposed || Disposing || !IsHandleCreated) return;
-            System.Threading.Interlocked.Increment(ref networkEvidenceEpoch);
+            networkEvidence.Invalidate();
             // Coalesce a burst of interface notifications into one pending UI callback.
             if (System.Threading.Interlocked.Exchange(ref networkChangeQueued, 1) != 0) return;
             try
@@ -101,7 +96,7 @@ internal static partial class Program
                 BeginInvoke((Action)delegate {
                     System.Threading.Interlocked.Exchange(ref networkChangeQueued, 0);
                     if (IsDisposed || Disposing || resourcesDisposed) return;
-                    lastIdleObservation = null;
+                    idleMonitor.Invalidate();
                     ResetLinkMetrics(); counters.ResetBaseline(); lastHotspotSample = -15000;
                     hotspotSummary = "热点待检查";
                     hotspotReading.Text = hotspotSummary;
@@ -120,7 +115,7 @@ internal static partial class Program
         {
             if ((e.Mode != PowerModes.Suspend && e.Mode != PowerModes.Resume) || IsDisposed || Disposing) return;
             // Invalidate positive events already queued before the notification arrived.
-            System.Threading.Interlocked.Increment(ref networkEvidenceEpoch);
+            networkEvidence.Invalidate();
             bool suspended = e.Mode == PowerModes.Suspend;
             try
             {
@@ -147,7 +142,7 @@ internal static partial class Program
             licenseGate.Invalidate(recheckWhenIdle: !suspended);
 #endif
             taskGeneration++; // revoke stale environment checks and post-service continuation
-            lastIdleObservation = null;
+            idleMonitor.Invalidate();
             state.SetNetwork(ConnectionStates.NetworkState.Unknown);
             UpdateConnectionPill();
             password.UseSystemPasswordChar = true; reveal.Text = "显示";
@@ -176,7 +171,7 @@ internal static partial class Program
                 SetAuthState(ConnectionStates.AuthState.Idle, "系统电源状态变化，已取消待执行连接或重试，请重新连接。", ToneWarn);
             }
             else if (running != null && !Object.ReferenceEquals(running, completedProcess) && !stopping &&
-                !userStopped && !authFailureSeen && !runtimeFailureSeen && !retryEligible)
+                !userStopped && !recovery.Terminal)
             {
                 // Existing core may continue its own recovery; no new authentication is launched here.
                 SetStatus(suspended ? "系统即将休眠，网络可达性待确认。" : "系统已唤醒，网络可达性待确认。", ToneWarn);
@@ -215,7 +210,7 @@ internal static partial class Program
 #if CHEZHI_LICENSED
                 sb.AppendLine(licenseGate.DiagnosticSummary);
 #endif
-                sb.AppendLine("自动恢复: 重试 " + autoRetryCount + "/2, 用户已停止=" + userStopped + ", 本轮曾见网络=" + runSawProgress);
+                sb.AppendLine("自动恢复: 重试 " + recovery.Attempts + "/" + ConnectionRecovery.Limit + ", 用户已停止=" + userStopped + ", 本轮曾见网络=" + recovery.SawProgress);
                 sb.AppendLine();
                 sb.AppendLine("== 非法状态迁移记录（应恒为空） ==");
                 foreach (string r in state.RejectedTransitions) sb.AppendLine(r);

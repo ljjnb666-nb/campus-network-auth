@@ -23,6 +23,9 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
+        internal static bool ShouldAutoConnectAtStartup(bool enabled, bool skipForThisLaunch)
+        { return enabled && !skipForThisLaunch; }
+
         private async void RunStartupChecksAsync()
         {
             int generation = taskGeneration;
@@ -46,46 +49,41 @@ internal static partial class Program
 #endif
         }
 
+        private readonly IdleEnvironmentMonitor idleMonitor = new IdleEnvironmentMonitor();
+
+        private bool presentingIdleResult;
+        private bool CanReadIdleEnvironment()
+        {
+            return !resourcesDisposed && !IsDisposed && !Disposing && !exitRequested &&
+                !powerSuspended && !serviceBusy && !connectCheckPending && !retryTimer.Enabled &&
+                activeTask == null && (running == null || Object.ReferenceEquals(running, completedProcess)) &&
+                CanShowIdleEnvironmentStatus();
+        }
+
         private async Task RunPreConnectCheckAsync(bool showMessage, bool quiet = false)
         {
-            if (!CanShowIdleEnvironmentStatus() || resourcesDisposed || checkingBlocked || powerSuspended || serviceBusy || connectCheckPending ||
-                retryTimer.Enabled || activeTask != null || (idleCheckWorker != null && !idleCheckWorker.IsCompleted)) return;
-            var cancellation = idleCheckLifetime.Token;
+            if (presentingIdleResult || !CanReadIdleEnvironment() || idleMonitor.Busy) return;
             int generation = taskGeneration;
-            int observationEpoch = System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0);
-            checkingBlocked = true;
+            int observationEpoch = networkEvidence.Epoch;
             try
             {
-                var observer = observeHandoff;
-                var worker = Task.Run(() => SampleIdleEnvironment(observer), cancellation);
-                idleCheckWorker = worker;
-                using (var deadline = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+                var result = await idleMonitor.ReadAsync(observeHandoff);
+                if (result == null || generation != taskGeneration || observationEpoch != networkEvidence.Epoch ||
+                    !CanReadIdleEnvironment()) return;
+                presentingIdleResult = true;
+                if (result.TimedOut)
                 {
-                    var timeout = Task.Delay(5000, deadline.Token);
-                    if (await Task.WhenAny(worker, timeout) != worker)
-                    {
-                        if (CanShowIdleEnvironmentStatus() && !cancellation.IsCancellationRequested &&
-                            observationEpoch == System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) &&
-                            !HandoffCancelled(generation, false) && !serviceBusy && !connectCheckPending && activeTask == null)
-                            SetStatus("环境状态检查超时，请稍后重试。", ToneWarn);
-                        return;
-                    }
-                    deadline.Cancel();
+                    SetStatus("环境状态检查超时，请稍后重试。", ToneWarn);
+                    return;
                 }
-                var observation = await worker;
-                if (!CanShowIdleEnvironmentStatus() || cancellation.IsCancellationRequested ||
-                    observationEpoch != System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) ||
-                    HandoffCancelled(generation, false) || serviceBusy || connectCheckPending ||
-                    (running != null && !Object.ReferenceEquals(running, completedProcess))) return;
+                var observation = result.Observation;
                 if (observation == null)
                 {
                     SetHandoff(ConnectionStates.HandoffState.Blocked, "环境状态检查失败，请稍后重试。", ToneWarn);
                     return;
                 }
                 state.SetService(observation.Service);
-                bool changed = lastIdleObservation == null || lastIdleObservation.Service != observation.Service ||
-                    lastIdleObservation.Clients != observation.Clients || lastIdleObservation.VisibleClient != observation.VisibleClient;
-                lastIdleObservation = observation;
+                bool changed = idleMonitor.Remember(observation);
                 if (quiet && (!changed || state.Auth != ConnectionStates.AuthState.Idle)) return;
                 if (!JournalAllowsNewAction()) return;
                 var decision = observation.Decide(ConnectionStates.HandoffIntent.Connect);
@@ -111,20 +109,10 @@ internal static partial class Program
             }
             catch
             {
-                if (CanShowIdleEnvironmentStatus() && !cancellation.IsCancellationRequested &&
-                    observationEpoch == System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) &&
-                    !HandoffCancelled(generation, false) && !serviceBusy && !connectCheckPending && activeTask == null)
+                if (generation == taskGeneration && observationEpoch == networkEvidence.Epoch && CanReadIdleEnvironment())
                     SetHandoff(ConnectionStates.HandoffState.Blocked, "环境状态检查失败，请稍后重试。", ToneWarn);
             }
-            finally { checkingBlocked = false; }
-        }
-
-        private static HandoffObservation SampleIdleEnvironment(Func<HandoffObservation> observer)
-        {
-            // The UI may stop waiting while the read-only query is still
-            // running. Observe its exception here without posting to the UI.
-            try { return observer(); }
-            catch { return null; }
+            finally { presentingIdleResult = false; }
         }
 
         private async void ConnectClicked(object sender, EventArgs e)
@@ -155,7 +143,7 @@ internal static partial class Program
             retryTimer.Stop();
             taskGeneration++;
             activeTask = new AuthTask(account.Text, password.Text, channel.SelectedIndex + 1, remember.Checked);
-            userStopped = false; rememberRevoked = false; autoRetryCount = 0;
+            userStopped = false; rememberRevoked = false; recovery.BeginConnection();
             await CheckAndStartAsync(taskGeneration);
         }
 
@@ -224,7 +212,7 @@ internal static partial class Program
                 RefreshOperationPermissions();
                 return;
             }
-            bool automaticRetry = autoRetryCount > 0;
+            bool automaticRetry = recovery.Attempts > 0;
             connectionClock.Restart();
             measureFirstOnline = true;
             MarkStage("开始");
@@ -337,7 +325,7 @@ internal static partial class Program
                 if (running != null) { DisposeCoreProcess(running); running = null; }
                 completedProcess = null; EndCounting(); heartbeat = null;
                 stopping = false; closingAfterStop = false; savedAfterAuth = false;
-                runSawProgress = false; authFailureSeen = false; runtimeFailureSeen = false; retryEligible = false;
+                recovery.BeginRun();
                 offlineProbeReady = false; offlineProbeStopAccepted = false; lastCoreReadersDrained = false;
                 stop.Text = "停止认证"; StyleStopArmed(false); timer.Stop();
 #if CHEZHI_LICENSED
@@ -348,7 +336,7 @@ internal static partial class Program
 #endif
                 password.UseSystemPasswordChar = true; reveal.Text = "显示";
                 connect.Text = "连接中…"; RefreshOperationPermissions();
-                lastNetworkEvidence = 0;
+                networkEvidence.Reset();
                 state.SetCore(ConnectionStates.CoreState.Running);
                 state.SetNetwork(ConnectionStates.NetworkState.Unknown);
                 SetAuthState(ConnectionStates.AuthState.Authenticating, "正在连接校园网……", ToneBusy, true);
@@ -361,7 +349,7 @@ internal static partial class Program
                         bool drained = false;
                         try { started.WaitForExit(); drained = DrainCoreReaders(started, 5000); } catch { }
                         if (!IsDisposed && IsHandleCreated) try {
-                            BeginInvoke((Action)delegate { if (!Object.ReferenceEquals(running, started) || Object.ReferenceEquals(completedProcess, started)) return; lastCoreReadersDrained = drained; if (!drained) retryEligible = false; OnCoreExit(started); });
+                            BeginInvoke((Action)delegate { if (!Object.ReferenceEquals(running, started) || Object.ReferenceEquals(completedProcess, started)) return; lastCoreReadersDrained = drained; if (!drained) recovery.IncompleteOutput(); OnCoreExit(started); });
                         } catch (InvalidOperationException) { }
                     });
                 };
@@ -382,10 +370,9 @@ internal static partial class Program
         // Unknown failures, rejected credentials and arbitrary crashes require manual action.
         private void ScheduleAutoRetry()
         {
-            if (!reconnect || userStopped || exitRequested || stopping || activeTask == null ||
-                !retryEligible || authFailureSeen || autoRetryCount >= 2) { activeTask = null; return; }
-            autoRetryCount++;
-            if (powerSuspended)
+            var plan = recovery.Schedule(reconnect, activeTask != null, userStopped || exitRequested || stopping, powerSuspended);
+            if (plan == ConnectionRecovery.Plan.Stop) { activeTask = null; return; }
+            if (plan == ConnectionRecovery.Plan.WaitForResume)
             {
                 SetAuthState(ConnectionStates.AuthState.RetryScheduled, "系统休眠期间网络连接中断，唤醒后将自动重试。", ToneWarn);
                 return;
@@ -395,10 +382,11 @@ internal static partial class Program
 
         private void ArmAutoRetry()
         {
-            int delay = autoRetryCount == 1 ? 10000 : 40000;
+            int delay = recovery.DelayMilliseconds;
+            if (delay == 0) { retryTimer.Stop(); activeTask = null; return; }
             retryTimer.Stop(); retryTimer.Interval = delay; retryTimer.Start();
             RefreshOperationPermissions();
-            SetAuthState(ConnectionStates.AuthState.RetryScheduled, "网络连接中断，" + (delay / 1000) + " 秒后自动重试（第 " + autoRetryCount + "/2 次）。", ToneWarn, true);
+            SetAuthState(ConnectionStates.AuthState.RetryScheduled, "网络连接中断，" + (delay / 1000) + " 秒后自动重试（第 " + recovery.Attempts + "/" + ConnectionRecovery.Limit + " 次）。", ToneWarn, true);
         }
     }
 }

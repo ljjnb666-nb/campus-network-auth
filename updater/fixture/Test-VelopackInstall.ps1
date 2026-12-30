@@ -239,9 +239,8 @@ try {
                 (Join-Path $PSScriptRoot 'LicenseUpgradeProbe.cs'),
                 (Join-Path $PSScriptRoot 'CredentialStoreUpgradeProbe.cs'),
                 (Join-Path $repo 'CredentialStore.cs'))
-            $args += @('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs',
-                'LicenseCoordinator.cs','DesktopLicenseGate.cs','LicenseCardStore.cs','LicenseRenewalSchedule.cs','LicenseCardInput.cs','OfflineLicenseStore.cs') |
-                ForEach-Object { Join-Path $repo ('licensing/'+$_) }
+            $licensedSources=(Import-PowerShellDataFile (Join-Path $repo 'desktop/Sources.psd1')).Licensed
+            $args += $licensedSources | ForEach-Object { Join-Path $repo $_ }
             Copy-Item -LiteralPath $sdkDll -Destination $build
         }
         Copy-Item -LiteralPath $VelopackAssembly, $JsonAssembly -Destination $build

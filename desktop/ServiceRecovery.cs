@@ -23,6 +23,43 @@ internal static partial class Program
 {
     internal sealed partial class MainWindow
     {
+        private Process pendingServiceChild;
+        private ServiceJournal pendingServiceJournal;
+        private bool pollingService;
+        private Func<string> readServiceState = CurrentServiceState;
+
+        private void SetHandoff(ConnectionStates.HandoffState phase, string message, Color tone, bool pulse = false)
+        {
+            state.SetHandoff(phase); SetStatus(message, tone, pulse); UpdateConnectionPill();
+        }
+        private bool HandoffCancelled(int generation, bool connectionTask)
+        {
+            return IsDisposed || Disposing || exitRequested || powerSuspended || generation != taskGeneration ||
+                (connectionTask && (userStopped || activeTask == null));
+        }
+        private async Task<HandoffObservation> WaitForHandoffAsync(ConnectionStates.HandoffIntent intent, int generation, bool connectionTask)
+        {
+            var clock = Stopwatch.StartNew();
+            while (!HandoffCancelled(generation, connectionTask))
+            {
+                var observation = await Task.Run(observeHandoff);
+                if (HandoffCancelled(generation, connectionTask)) return null;
+                state.SetService(observation.Service);
+                var decision = observation.Decide(intent);
+                if (decision != ConnectionStates.HandoffDecision.WaitForClient &&
+                    decision != ConnectionStates.HandoffDecision.WaitForService) return observation;
+                if (clock.Elapsed.TotalSeconds >= 25) return observation;
+                int remaining = Math.Max(1, 25 - (int)clock.Elapsed.TotalSeconds);
+                SetHandoff(decision == ConnectionStates.HandoffDecision.WaitForClient ?
+                    ConnectionStates.HandoffState.WaitingForClient : ConnectionStates.HandoffState.WaitingForService,
+                    (decision == ConnectionStates.HandoffDecision.WaitForClient ?
+                        "等待天翼或旧认证进程正常退出（" + observation.Clients + " 个），" : "等待后台服务完成切换，") +
+                    "剩余约 " + remaining + " 秒。", ToneBusy, true);
+                await Task.Delay(1000);
+            }
+            return null;
+        }
+
         // A09：程序重启后识别未完成的服务切换，向用户提供"经授权的恢复选项"（不擅自操作服务）
         private async Task PromptPendingServiceRecovery()
         {

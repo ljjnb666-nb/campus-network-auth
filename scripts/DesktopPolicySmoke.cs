@@ -1,0 +1,138 @@
+using System;
+using System.Threading.Tasks;
+using Failure = ConnectionStates.FailureKind;
+using Plan = ConnectionRecovery.Plan;
+using Result = LicenseReview.Action;
+
+// Compiled without WinForms, registry, native SDK, credentials or a network.
+internal static class DesktopPolicySmoke
+{
+    private static void Check(bool ok, string reason)
+    {
+        if (!ok) throw new InvalidOperationException(reason);
+    }
+
+    private static void Recovery()
+    {
+        var r = new ConnectionRecovery();
+        Check(r.Schedule(true, true, false, false) == Plan.Stop, "unknown exit");
+        foreach (var failure in new[] { Failure.Runtime, Failure.Authentication })
+        {
+            r.BeginRun();
+            r.Fail(failure);
+            r.Fail(Failure.Network);
+            Check(r.Terminal && !r.NetworkFailed && r.Schedule(true, true, false, false) == Plan.Stop,
+                "terminal failure replaced");
+        }
+        r.BeginRun();
+        r.Fail(Failure.Network);
+        Check(r.Schedule(false, true, false, false) == Plan.Stop &&
+              r.Schedule(true, false, false, false) == Plan.Stop &&
+              r.Schedule(true, true, true, true) == Plan.Stop && r.Attempts == 0, "cancelled retry");
+        r.IncompleteOutput();
+        Check(r.Schedule(true, true, false, false) == Plan.Stop, "incomplete output");
+        r.BeginRun();
+        r.Progress();
+        r.Fail(Failure.Network);
+        Check(r.Schedule(true, true, false, true) == Plan.WaitForResume &&
+              r.DelayMilliseconds == 10000 && r.Attempts == 1, "suspended retry");
+        r.BeginRun();
+        Check(!r.Terminal && !r.SawProgress && r.Attempts == 1, "run reset");
+        r.Fail(Failure.Network);
+        Check(r.Schedule(true, true, false, false) == Plan.StartTimer &&
+              r.DelayMilliseconds == 40000 && r.Attempts == 2, "second retry");
+        r.BeginRun();
+        r.Fail(Failure.Network);
+        Check(r.Schedule(true, true, false, false) == Plan.Stop, "retry limit");
+        r.BeginConnection();
+        Check(r.Attempts == 0 && r.DelayMilliseconds == 0 && !r.Terminal, "new connection");
+    }
+
+    private static void Evidence()
+    {
+        var e = new NetworkEvidence();
+        int epoch = e.Epoch;
+        Check(!e.Current(0) && !e.TryRecord(epoch, -1, 0, false) &&
+              !e.TryRecord(epoch, 110, 109, false) && !e.TryRecord(epoch, 1, 2, true), "invalid observation");
+        Check(e.TryRecord(epoch, 20, 21, false) && e.Current(45019) && !e.Current(45020), "TTL boundary");
+        e.Invalidate();
+        Check(!e.Current(22) && !e.TryRecord(epoch, 30, 31, false), "stale callback");
+        Check(e.TryRecord(e.Epoch, 30, 31, false), "fresh observation");
+        e.Reset();
+        Check(!e.Current(32), "old process evidence");
+    }
+
+    private static async Task Reviews()
+    {
+        var review = new LicenseReview();
+        bool current = true;
+        int calls = 0;
+        var pending = new TaskCompletionSource<bool>();
+        Func<bool, Task<bool>> delayed = active => { calls++; return pending.Task; };
+        var first = review.CheckAsync(true, false, delayed, () => current,
+            () => { throw new Exception("stale review read"); });
+        Check(await review.CheckAsync(true, false, delayed, () => true,
+            () => DesktopAuthorizationAccess.Rejected) == Result.None && calls == 1, "overlapping timer");
+        current = false;
+        pending.SetResult(true);
+        Check(await first == Result.None, "stale response");
+        Func<bool, Task<bool>> done = active => Task.FromResult(true);
+        Check(await review.CheckAsync(false, true, active => Task.FromResult(!active), () => true,
+            () => DesktopAuthorizationAccess.Online) == Result.Unlock, "idle recovery");
+        Check(await review.CheckAsync(false, true, active => Task.FromResult(false), () => true,
+            () => DesktopAuthorizationAccess.Offline) == Result.None, "unlock without review");
+        Check(await review.CheckAsync(true, false, done, () => true,
+            () => DesktopAuthorizationAccess.RecoveryOnly) == Result.Warn, "transport failure");
+        Check(await review.CheckAsync(true, true, done, () => true,
+            () => DesktopAuthorizationAccess.SecurityBlocked) == Result.Warn, "security failure");
+        Check(await review.CheckAsync(true, false, active => Task.FromResult(false), () => true,
+            () => DesktopAuthorizationAccess.Rejected) == Result.Reject, "authoritative denial");
+    }
+
+    private static async Task IdleChecks()
+    {
+        var gate = new TaskCompletionSource<bool>();
+        var observed = new HandoffObservation(ConnectionStates.ServiceState.Stopped, 0);
+        using (var monitor = new IdleEnvironmentMonitor())
+        {
+            try
+            {
+                var result = await monitor.ReadAsync(() => {
+                    gate.Task.Wait(5000);
+                    throw new InvalidOperationException("late fixture fault");
+                }, 10);
+                Check(result.TimedOut && monitor.Busy && monitor.Last == null, "slow read ownership");
+                Check(await monitor.ReadAsync(() => observed) == null, "duplicate idle worker");
+            }
+            finally { gate.TrySetResult(true); }
+            for (int i = 0; i < 200 && monitor.Busy; i++) await Task.Delay(10);
+            Check(!monitor.Busy && monitor.Last == null, "late result adopted");
+            var fresh = await monitor.ReadAsync(() => observed);
+            Check(!fresh.TimedOut && fresh.Observation.Decide(ConnectionStates.HandoffIntent.Connect)
+                == ConnectionStates.HandoffDecision.Ready, "fresh idle check");
+            Check(monitor.Remember(observed) && !monitor.Remember(observed), "idle change detection");
+            Check(monitor.Remember(new HandoffObservation(observed.Service, 0, true)), "client visibility");
+            monitor.Invalidate();
+            Check(monitor.Last == null, "cache survived network change");
+        }
+        var closing = new IdleEnvironmentMonitor();
+        var release = new TaskCompletionSource<bool>();
+        try
+        {
+            var pending = closing.ReadAsync(() => { release.Task.Wait(5000); return observed; });
+            closing.Dispose();
+            Check(await pending == null && await closing.ReadAsync(() => observed) == null, "read after close");
+        }
+        finally { release.TrySetResult(true); closing.Dispose(); }
+        Console.WriteLine("PASS idle query timeout, overlap, late fault, invalidation and shutdown");
+    }
+
+    private static void Main()
+    {
+        Recovery();
+        Evidence();
+        Reviews().GetAwaiter().GetResult();
+        IdleChecks().GetAwaiter().GetResult();
+        Console.WriteLine("PASS independent recovery, network evidence, overlapping and stale license review");
+    }
+}

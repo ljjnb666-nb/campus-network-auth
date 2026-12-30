@@ -33,15 +33,28 @@
 | 修改内容 | 从哪里开始 |
 |---|---|
 | 主窗体与托盘 | desktop/MainWindow.cs、Layout.cs、Controls.cs、DialogUI.cs、Settings.cs |
-| 连接和退出 | desktop/Connection.cs、NetworkEvents.cs、Closing.cs |
+| 连接和退出 | desktop/Connection.cs、ConnectionRecovery.cs、Closing.cs |
+| 网络变化和空闲检查 | desktop/NetworkEvents.cs、NetworkEvidence.cs、IdleEnvironmentMonitor.cs |
+| 状态提示和操作按钮 | desktop/OperationStatus.cs |
 | 核心进程和事件 | desktop/CoreProcess.cs、CoreEvents.cs |
 | 服务和恢复 | desktop/ServiceOperations.cs、ServiceRecovery.cs |
-| 账号与授权 | desktop/Credentials.cs、Authorization.cs、licensing/ |
+| 账号与授权 | desktop/Credentials.cs、Authorization.cs、LicenseReview.cs、licensing/ |
 | 采样和流量 | desktop/Metrics.cs、TrafficCounters.cs |
 | 更新 | desktop/Updates.cs、updater/desktop/UpdatePanel.cs、updater/ |
 | 自测 | desktop/CoreSelfTests.cs、WindowSelfTests.cs 及各模块的局部测试 |
 
 桌面编排代码沿用 Program 和 MainWindow 的 partial 类，仍共享实例状态。改动异步处理时须核对退出、代次变化、授权复核及服务恢复。TrafficCounters 独立于 WinForms、网卡和注册表，由调用方传入日期和计数。跨日区间只计入持续中的会话，无法确定归属的字节不计入当天。
+
+### 第二阶段的独立逻辑与测试
+
+以下四个类由主窗体调用，均可在不加载 WinForms 或本机 SDK 的情况下测试。主窗体保留控件、定时器、进程句柄和取消操作的所有权。
+
+- `ConnectionRecovery` 按一次用户连接管理重试次数。新核心进程只重置本轮失败状态。仅明确的网络失败允许重试，等待时间依次为 10 秒、40 秒。休眠后再启动计时，不增加次数。未读完进程输出时取消重试资格。
+- `NetworkEvidence` 记录网络变化序号与最近一次有效观测。通知线程只递增序号，界面线程负责接收和过期判断。休眠期间、旧序号、时间倒退或已满 45 秒的观测不能更新可达状态。
+- `IdleEnvironmentMonitor` 负责空闲环境查询。等待 5 秒超时后保留对旧查询的跟踪，结束前禁止重复查询。窗口核对任务、网络序号和状态后才能写入缓存。该缓存只用于显示。
+- `LicenseReview` 合并重叠定时检查，对失效的异步结果不做界面操作。网络中断仅提示。明确拒绝沿用原有安全停止流程。所有受保护操作仍由 `DesktopLicenseGate` 当场检查。
+
+`scripts/Test-LicensedCandidateCompile.ps1` 会先核对 `desktop/Sources.psd1` 与桌面目录中的源码，再编译运行 `scripts/DesktopPolicySmoke.cs` 和流量回归。新增桌面文件需要更新清单。测试夹具单独放在 scripts 下。
 
 ### 1.0.4 基线后的本地回归与手测
 

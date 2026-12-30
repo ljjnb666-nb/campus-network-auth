@@ -221,7 +221,7 @@ internal sealed class DesktopLicenseGate : IDisposable
             renewal.ArmStartupRecovery(coordinator.Phase);
     }
     private bool OnlineAllowed {get{return !closed&&coordinator!=null&&coordinator.CanStartProtectedOperation;}}
-    private DesktopAuthorizationAccess Access
+    internal DesktopAuthorizationAccess Access
     {
         get
         {

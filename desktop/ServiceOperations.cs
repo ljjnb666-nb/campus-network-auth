@@ -51,15 +51,6 @@ internal static partial class Program
     private static bool CanConnect(ServiceControllerStatus service, int count)
     { return service == ServiceControllerStatus.Stopped && count == 0; }
 
-    private sealed class HandoffObservation
-    {
-        internal readonly ConnectionStates.ServiceState Service;
-        internal readonly int Clients;
-        internal readonly bool VisibleClient;
-        internal HandoffObservation(ConnectionStates.ServiceState service, int clients, bool visible = false) { Service = service; Clients = clients; VisibleClient = visible; }
-        internal ConnectionStates.HandoffDecision Decide(ConnectionStates.HandoffIntent intent)
-        { return ConnectionStates.DecideHandoff(intent, Service, Clients, VisibleClient); }
-    }
     private static ConnectionStates.ServiceState MapServiceState(string value)
     {
         switch (value)

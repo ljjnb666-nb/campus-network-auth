@@ -48,7 +48,7 @@ internal static partial class Program
         private void OnCoreStatus(Process sender, string token)
         {
             if (IsDisposed || !IsHandleCreated) return;
-            int observedEpoch = System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0);
+            int observedEpoch = networkEvidence.Epoch;
             long receivedAt = evidenceClock.ElapsedMilliseconds;
             try { BeginInvoke((Action)delegate {
                 if (!Object.ReferenceEquals(running, sender) || Object.ReferenceEquals(completedProcess, sender)) return;
@@ -62,13 +62,12 @@ internal static partial class Program
                 if (isSelfTest && offlineLifecycleProbe && stopping && token == "stop_accepted") offlineProbeStopAccepted = true;
                 bool stopEvent = token == "stop_accepted" || token == "stop_channel_failed";
                 if (stopEvent && !stopping) return;
-                if ((stopping || userStopped || authFailureSeen || runtimeFailureSeen || retryEligible) && !stopEvent) return;
+                if ((stopping || userStopped || recovery.Terminal) && !stopEvent) return;
                 if ((token == "network_online" || token == "online") &&
-                    (powerSuspended || observedEpoch != System.Threading.Interlocked.CompareExchange(ref networkEvidenceEpoch, 0, 0) ||
-                        !NetworkEvidenceIsFresh(receivedAt, evidenceClock.ElapsedMilliseconds))) return;
+                    !networkEvidence.TryRecord(observedEpoch, receivedAt, evidenceClock.ElapsedMilliseconds, powerSuspended)) return;
                 if (token == "core_failed")
                 {
-                    runtimeFailureSeen = true;
+                    recovery.Fail(ConnectionStates.FailureKind.Runtime);
                     state.Failure = ConnectionStates.FailureKind.Runtime;
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown);
                     SetAuthState(ConnectionStates.AuthState.Failed, "认证核心运行中断，正在等待进程退出。", ToneFail);
@@ -76,7 +75,7 @@ internal static partial class Program
                 }
                 if (token == "network_retry_exhausted" || (token == "test_crash" && isSelfTest))
                 {
-                    retryEligible = true;
+                    recovery.Fail(ConnectionStates.FailureKind.Network);
                     state.Failure = ConnectionStates.FailureKind.Network;
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown);
                     SetAuthState(ConnectionStates.AuthState.Failed, "网络探测已耗尽，等待核心退出。", ToneWarn);
@@ -87,7 +86,6 @@ internal static partial class Program
                     StartCounting();
                     if (measureFirstOnline) { MarkStage("首次可达"); measureFirstOnline = false; }
                     bool recovered = state.Network != ConnectionStates.NetworkState.InternetAvailable;
-                    lastNetworkEvidence = receivedAt;
                     state.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
                     UpdateConnectionPill();
                     if (recovered && state.Auth == ConnectionStates.AuthState.Authenticated)
@@ -133,7 +131,7 @@ internal static partial class Program
                 {
                     if (state.Auth != ConnectionStates.AuthState.Authenticating && state.Auth != ConnectionStates.AuthState.WaitingForNetwork &&
                         state.Auth != ConnectionStates.AuthState.Reauthenticating) return; // duplicate auth_ok cannot invalidate newer network evidence
-                    connect.Text = "运行中…"; runSawProgress = true;
+                    connect.Text = "运行中…"; recovery.Progress();
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown); // authentication is not a reachability probe
                     SetAuthState(ConnectionStates.AuthState.Authenticated, "校园网认证成功，正在检测互联网连接。", ToneInfo);
                     MarkStage("认证成功");
@@ -141,22 +139,21 @@ internal static partial class Program
                 }
                 else if (token == "auth_failed")
                 {
-                    runSawProgress = true; authFailureSeen = true; retryEligible = false;
+                    recovery.Progress(); recovery.Fail(ConnectionStates.FailureKind.Authentication);
                     state.Failure = ConnectionStates.FailureKind.Authentication;
                     state.SetNetwork(ConnectionStates.NetworkState.Unknown);
                     SetAuthState(ConnectionStates.AuthState.Failed, "认证失败（原因未知），请检查网络及账号状态。", ToneFail);
                 }
                 else if (token == "wait_network")
                 {
-                    runSawProgress = true; state.SetNetwork(ConnectionStates.NetworkState.Unknown);
+                    recovery.Progress(); state.SetNetwork(ConnectionStates.NetworkState.Unknown);
                     SetAuthState(ConnectionStates.AuthState.WaitingForNetwork, "正在等待接入校园网……请确认电脑已连上校园网的 Wi-Fi 或网线。", ToneBusy, true);
                 }
                 else if (token == "online")
                 {
                     StartCounting();
                     if (measureFirstOnline) { MarkStage("首次可达"); measureFirstOnline = false; }
-                    lastNetworkEvidence = receivedAt;
-                    runSawProgress = true; connect.Text = "运行中…";
+                    recovery.Progress(); connect.Text = "运行中…";
                     state.SetNetwork(ConnectionStates.NetworkState.InternetAvailable);
                     UpdateConnectionPill();
                     if (state.Auth == ConnectionStates.AuthState.Authenticated)
@@ -177,7 +174,7 @@ internal static partial class Program
             timer.Stop(); stopping = false; connect.Text = "立即连接";
             int code = -1;
             try { code = started.ExitCode; } catch { }
-            bool crashed = code != 0 && !authFailureSeen && !userStopped;
+            bool crashed = code != 0 && !recovery.AuthenticationFailed && !userStopped;
             state.SetCore(crashed ? ConnectionStates.CoreState.Crashed : ConnectionStates.CoreState.Exited);
             state.SetNetwork(ConnectionStates.NetworkState.Unknown);
             if (userStopped)
@@ -186,15 +183,15 @@ internal static partial class Program
                 SetAuthState(ConnectionStates.AuthState.Idle, "认证已停止。服务器会话状态待确认。", ToneInfo);
                 activeTask = null;
             }
-            else if (authFailureSeen)
+            else if (recovery.AuthenticationFailed)
             {
                 SetAuthState(ConnectionStates.AuthState.Failed, "认证失败，进程已退出；服务器会话状态未知。", ToneFail);
                 activeTask = null;
             }
             else if (crashed || (!userStopped && code == 0))
             {
-                state.Failure = retryEligible ? ConnectionStates.FailureKind.Network : ConnectionStates.FailureKind.Runtime;
-                SetAuthState(ConnectionStates.AuthState.Failed, (retryEligible ? "网络探测失败" : "认证核心运行中断") + "（退出码 " + code + "），服务器会话状态未知。", ToneFail);
+                state.Failure = recovery.NetworkFailed ? ConnectionStates.FailureKind.Network : ConnectionStates.FailureKind.Runtime;
+                SetAuthState(ConnectionStates.AuthState.Failed, (recovery.NetworkFailed ? "网络探测失败" : "认证核心运行中断") + "（退出码 " + code + "），服务器会话状态未知。", ToneFail);
                 ScheduleAutoRetry();
             }
             else
