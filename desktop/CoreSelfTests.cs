@@ -641,9 +641,9 @@ internal static partial class Program
 
     internal static int StubTestChild()
     {
-        // RequestStop writes ASCII bytes. A redirected CI console may use a
-        // different input code page, so read the pipe without console decoding.
-        using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII, false))
+        // Process.StandardInput may have written a UTF-8 preamble before
+        // RequestStop writes the ASCII command directly to BaseStream.
+        using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8, true))
         {
             string line;
             while ((line=input.ReadLine())!=null) if (line=="STOP") return 0;

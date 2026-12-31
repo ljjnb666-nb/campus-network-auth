@@ -11,6 +11,8 @@ param(
     [Parameter(Mandatory,ParameterSetName='Retire')][switch]$Retire
 )
 $ErrorActionPreference = 'Stop'
+# A PowerShell 7 parent can pass a module search path that omits Windows PowerShell.
+Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
 $root = Get-Item -LiteralPath $Parent -Force
 if (!$root.PSIsContainer -or $root.PSProvider.Name -ne 'FileSystem' -or $root.FullName -notmatch '^[A-Za-z]:\\' -or
     [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root.FullName)).DriveType -ne [IO.DriveType]::Fixed) {
