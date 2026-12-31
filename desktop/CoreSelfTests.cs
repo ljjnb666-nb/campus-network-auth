@@ -536,11 +536,27 @@ internal static partial class Program
 
     private static int UiTests()
     {
+        // DoEvents alone can restore a plain SynchronizationContext between
+        // windows. Run async continuations and WinForms timers on the UI thread.
+        Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+        int result = 1;
+        EventHandler run = null;
+        run = delegate {
+            Application.Idle -= run;
+            try { result = RunUiTests(); }
+            finally { Application.ExitThread(); }
+        };
+        Application.Idle += run;
+        Application.Run();
+        return result;
+    }
+
+    private static int RunUiTests()
+    {
         string dir = Path.Combine(Path.GetFullPath(Path.GetTempPath()), "ChezhiUiTest-" + Guid.NewGuid().ToString("N"));
         var store = new CredentialStore(dir);
         try
         {
-            Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             using (var first = new MainWindow(dir, true))
             {
                 first.Show(); Application.DoEvents();

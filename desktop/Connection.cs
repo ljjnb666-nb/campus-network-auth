@@ -454,10 +454,16 @@ internal static partial class Program
                     ;
                 // Only the UI thread reads the live authorization and operation state.
                 // Recheck immediately before CreateProcess and before releasing credentials.
-                var early = new List<Action>();
+                // A status update may pump WinForms messages. Keep the exit
+                // callback behind all earlier events even during reentrancy.
+                var pending = new Queue<Action>();
+                bool ready = false, dispatching = false;
                 Action<Action> dispatch = apply => {
-                    if (early != null) early.Add(apply);
-                    else apply();
+                    pending.Enqueue(apply);
+                    if (!ready || dispatching) return;
+                    dispatching = true;
+                    try { while (pending.Count != 0) pending.Dequeue()(); }
+                    finally { dispatching = false; }
                 };
                 running = await LaunchWorkerAsync(admit => LaunchCore(mode, snapshot.Username, snapshot.Password,
                     snapshot.Channel, (process, token) => PostCoreStatus(process, token, dispatch),
@@ -477,15 +483,19 @@ internal static partial class Program
                         bool drained = false;
                         try { started.WaitForExit(); drained = DrainCoreReaders(started, 5000); } catch { }
                         if (!IsDisposed && IsHandleCreated) try {
-                            BeginInvoke((Action)delegate { if (!Object.ReferenceEquals(running, started) || Object.ReferenceEquals(completedProcess, started)) return; lastCoreReadersDrained = drained; if (!drained) recovery.IncompleteOutput(); OnCoreExit(started); });
+                            BeginInvoke((Action)(() => dispatch(delegate {
+                                if (!Object.ReferenceEquals(running, started) || Object.ReferenceEquals(completedProcess, started)) return;
+                                lastCoreReadersDrained = drained;
+                                if (!drained) recovery.IncompleteOutput();
+                                OnCoreExit(started);
+                            })));
                         } catch (InvalidOperationException) { }
                     });
                 };
                 started.Exited += delegate { complete(); };
                 if (started.HasExited) complete();
-                var buffered = early;
-                early = null;
-                foreach (var apply in buffered) apply();
+                ready = true;
+                dispatch(delegate { });
                 return true;
             }
             catch (Exception ex)

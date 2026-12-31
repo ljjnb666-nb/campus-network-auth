@@ -258,7 +258,18 @@ internal static partial class Program
                 Func<int,int> px=n=>(int)Math.Ceiling(n*g.DpiX/96f);
                 var layout = new ResponsiveLayout.Navigation(ClientSize.Width, ClientSize.Height, g.DpiX, navigation.Length);
                 bool compact = layout.Compact, horizontal = layout.Horizontal;
-                rail.Dock=horizontal ? DockStyle.Top : DockStyle.Left;
+                var dock = horizontal ? DockStyle.Top : DockStyle.Left;
+                if (rail.Dock != dock)
+                {
+                    rail.Dock = dock;
+                    // A native resize can change docking while the parent is
+                    // laying out its children. Finish that pass before reflow.
+                    if (IsHandleCreated) BeginInvoke((Action)delegate {
+                        if (IsDisposed || Disposing || iconic || resourcesDisposed) return;
+                        PerformLayout();
+                        ArrangeRestoredPage();
+                    });
+                }
                 if(horizontal)
                 {
                     foreach(var label in railSections) label.Visible=false;
