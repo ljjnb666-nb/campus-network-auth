@@ -127,6 +127,9 @@ internal static class DesktopExperienceSmoke
             Console.WriteLine(DesktopUpdateHealth.StartupDisplay ?? "none");
             return 0;
         }
+        // Framework Process.StandardInput uses Console.InputEncoding. The
+        // updater sends a byte-exact command without a UTF-8 preamble.
+        Console.InputEncoding=new System.Text.UTF8Encoding(false);
         if (!CheckReceipt("installed", "abort", "none") ||
             !CheckReceipt(null, "commit", "confirmed") ||
             !CheckReceipt("restored", "commit", "restored") ||
