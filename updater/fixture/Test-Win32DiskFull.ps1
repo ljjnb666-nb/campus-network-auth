@@ -37,6 +37,23 @@ try {
         throw 'The allocated partition does not belong to the disposable disk'
     }
     Format-Volume -Partition $partition -FileSystem NTFS -NewFileSystemLabel 'CheZhiM10BTest' -Confirm:$false | Out-Null
+    # A fresh NTFS data volume can grant modification to Authenticated Users.
+    # Model the private install tree before copying any executable to the VHD.
+    $target = Get-Partition -DriveLetter $partition.DriveLetter
+    if ($target.DiskNumber -ne $disk.Number -or $target.PartitionNumber -ne $partition.PartitionNumber -or
+        ($target | Get-Volume).FileSystemLabel -ne 'CheZhiM10BTest') {
+        throw 'Disposable volume identity changed after formatting'
+    }
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl.SetOwner($owner)
+    foreach ($sid in @($owner, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+        [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+    }
+    Set-Acl -LiteralPath "$($partition.DriveLetter):\" -AclObject $acl
     $env:CHEZHI_TEST_DISK_FULL_VOLUME = "$($partition.DriveLetter):\"
     $env:CHEZHI_TEST_DISK_FULL_PACKAGE = $PackageA
     $env:CHEZHI_TEST_TRANSACTION_FIXTURE = $FixtureRoot
