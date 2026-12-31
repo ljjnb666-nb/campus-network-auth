@@ -30,7 +30,7 @@ import (
 func TestMain(m *testing.M) {
 	// This branch is compiled exclusively into disposable go test binaries.
 	if mode := os.Getenv("CHEZHI_TEST_UI_WORKER"); mode != "" && len(os.Args) >= 2 &&
-		(os.Args[1] == "check" || os.Args[1] == "stage" || os.Args[1] == "install") {
+		(os.Args[1] == "check" || os.Args[1] == "stage" || os.Args[1] == "stage-desktop" || os.Args[1] == "install") {
 		if err := fixtureUpdateCommand(mode); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -49,7 +49,7 @@ func fixtureUpdateCommand(mode string) error {
 	var desktopPID uint64
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "check":
-	case len(os.Args) == 3 && os.Args[1] == "stage":
+	case len(os.Args) == 3 && (os.Args[1] == "stage" || os.Args[1] == "stage-desktop"):
 		approved = os.Args[2]
 	case len(os.Args) == 4 && os.Args[1] == "install":
 		approved = os.Args[2]
@@ -157,10 +157,28 @@ func fixtureUpdateCommand(mode string) error {
 		return tx.receipt.Wait(5 * time.Second)
 	}
 	operation := os.Args[1]
+	ctx := context.Background()
+	var report func(transferEvent)
+	if operation == "stage-desktop" {
+		// Match the desktop helper's cancellation pipe, progress stream and
+		// canonical stage outcome while keeping the isolated catalog and keys.
+		operation = "stage"
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			var signal [1]byte
+			if n, readErr := os.Stdin.Read(signal[:]); n != 0 || readErr != nil {
+				cancel()
+			}
+		}()
+		encoder := json.NewEncoder(os.Stderr)
+		report = func(event transferEvent) { _ = encoder.Encode(event) }
+	}
 	var recordErr error
-	err = executeUpdate(operation, approved, root, client, refresh, install, func(outcome string) {
+	err = executeUpdateWithProgress(ctx, operation, approved, root, client, refresh, install, func(outcome string) {
 		recordErr = nextOutcome(root, channel, operation, outcome, time.Now())
-	})
+	}, report)
 	if err := errors.Join(err, recordErr); err != nil {
 		return err
 	}
