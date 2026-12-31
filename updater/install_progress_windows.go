@@ -65,8 +65,13 @@ func installWindowProc(background, track, blue, recovery uintptr, step, pulse *i
 		progressGDI.NewProc("SetBkColor").Call(wParam, surface)
 		return brush
 	case 0x2b: // WM_DRAWITEM for the indeterminate track.
-		item := (*installDrawItem)(unsafe.Pointer(lParam))
-		if item.id != installMarquee {
+		// Copy the temporary DRAWITEMSTRUCT while the message is active.
+		// Never turn an arbitrary LPARAM into a Go pointer.
+		var item installDrawItem
+		var copied uintptr
+		if wParam != installMarquee || lParam == 0 ||
+			windows.ReadProcessMemory(windows.CurrentProcess(), lParam, (*byte)(unsafe.Pointer(&item)), unsafe.Sizeof(item), &copied) != nil ||
+			copied != unsafe.Sizeof(item) || item.id != installMarquee {
 			break
 		}
 		fill := progressUser.NewProc("FillRect")
