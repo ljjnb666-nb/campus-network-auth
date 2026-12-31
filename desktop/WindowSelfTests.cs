@@ -1279,7 +1279,9 @@ internal static partial class Program
                 if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000) || !operations.ServiceBusy) return false;
                 Task<bool> conflicting = RunServiceAction(false);
                 if (!PumpTaskForTest(conflicting, 3000) || conflicting.Result) return false;
-                if (!RequestStop(stub) || !stub.WaitForExit(5000)) return false;
+                if (!RequestStop(stub)) { Console.WriteLine("SERVICE_STUB_STOP_WRITE_FAIL"); return false; }
+                if (!stub.WaitForExit(5000)) { Console.WriteLine("SERVICE_STUB_STOP_TIMEOUT"); return false; }
+                if (stub.ExitCode!=0) { Console.WriteLine("SERVICE_STUB_STOP_EXIT "+stub.ExitCode); return false; }
                 if (!PumpTaskForTest(PollTimedOutServiceAsync(), 3000) || !operations.ServiceBusy || !ServiceJournal.Load(path).HasPending) return false;
                 readServiceState = delegate { return "Stopped"; };
                 using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -1428,11 +1430,12 @@ internal static partial class Program
             connection.AttachForTest(new AuthTask("dummy-user", "dummy-pass", 1, false));
             operations.BeginConnection();
             bool offlineDenied = false;
-            try { StartAuthProcess(); }
+            try { await StartAuthProcess(); }
             catch (InvalidOperationException ex) { offlineDenied = ex.Message == "Offline test cannot authenticate."; }
             RequireFixture(offlineDenied && running == null && corePath == null,
                 "positive authorization did not reach offline safety boundary");
-            if (!operations.TryBeginCheck(operations.Generation)) return false;
+            RequireFixture(operations.TryBeginCheck(operations.Generation),
+                "main window could not begin cancellation check");
             RefreshOperationPermissions();
             RequireFixture(stop.Enabled, "cancel not available");
             BeginStop();
@@ -1443,7 +1446,7 @@ internal static partial class Program
             connection.AttachForTest(new AuthTask("dummy-user", "dummy-pass", 1, false));
             operations.BeginConnection();
             bool denied = false;
-            try { StartAuthProcess(); }
+            try { await StartAuthProcess(); }
             catch (InvalidOperationException ex) { denied = ex.Message == LicenseRequiredMessage; }
             RequireFixture(denied && running == null && corePath == null,
                 "invalidated main window admission");

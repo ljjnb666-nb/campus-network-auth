@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: ljjnb666-nb/chezhi-license
-          ref: d2164df2e2c42beabfceb150ed20710990a3a9ea
+          ref: c59e75ef3cc9e87f9aea3372e654c180caff9309
           path: server-contract
           persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
@@ -26,6 +26,8 @@ jobs:
       - name: Compare protocol sources
         shell: bash
         run: |
+          git diff --no-index --ignore-cr-at-eol updater/updatefeed/channel.go server-contract/updatefeed/channel.go
+          git diff --no-index --ignore-cr-at-eol updater/updatefeed/channel_test.go server-contract/updatefeed/channel_test.go
           git diff --no-index --ignore-cr-at-eol updater/updatefeed/feed.go server-contract/updatefeed/feed.go
           git diff --no-index --ignore-cr-at-eol updater/updatefeed/package_signing.go server-contract/updatefeed/package_signing.go
           git diff --no-index --ignore-cr-at-eol updater/updatefeed/recovery.go server-contract/updatefeed/recovery.go

@@ -639,11 +639,16 @@ internal static partial class Program
         }
     }
 
-    private static int StubTestChild()
+    internal static int StubTestChild()
     {
-        string line;
-        while ((line = Console.ReadLine()) != null) if (line == "STOP") return 0;
-        return 0;
+        // RequestStop writes ASCII bytes. A redirected CI console may use a
+        // different input code page, so read the pipe without console decoding.
+        using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII, false))
+        {
+            string line;
+            while ((line=input.ReadLine())!=null) if (line=="STOP") return 0;
+            return 1;
+        }
     }
 
     private static int NativeNetTests()

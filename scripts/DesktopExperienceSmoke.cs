@@ -71,9 +71,7 @@ internal static class DesktopExperienceSmoke
     {
         if (args.Length == 1 && args[0] == "--self-test-stub")
         {
-            string line;
-            while ((line = Console.ReadLine()) != null && line != "STOP") { }
-            return 0;
+            return Program.StubTestChild();
         }
         if (args.Length == 2 && args[1] == "--ui-stress-fixture")
         {
