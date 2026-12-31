@@ -107,17 +107,42 @@ internal static class ManualInstallerProcess
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
 
-    internal static uint Run(string setup, string installRoot = null)
+    private static string JobName(string id)
     {
-        return RunBounded(setup, installRoot, SetupTimeoutMilliseconds);
+        Guid value;
+        if (!Guid.TryParseExact(id, "N", out value)) throw new SetupStopUnconfirmedException();
+        return @"Global\CheZhiCampusPublic-Setup-" + value.ToString("N");
     }
 
-    internal static uint RunBounded(string setup, string installRoot, uint timeout)
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle OpenJobObject(uint access, bool inherit, string name);
+
+    // After a parent crash the primary image alone cannot attest to descendant exit.
+    internal static void RequireStoppedJob(string id)
+    {
+        using (var job = OpenJobObject(4 /* JOB_OBJECT_QUERY */, false, JobName(id)))
+        {
+            int error = Marshal.GetLastWin32Error();
+            if (job.IsInvalid && error == 2) return; // job no longer exists
+            JobAccountingInfo info;
+            if (job.IsInvalid || !QueryInformationJobObject(job, JobBasicAccounting, out info,
+                (uint)Marshal.SizeOf(typeof(JobAccountingInfo)), IntPtr.Zero) || info.ActiveProcesses != 0)
+                throw new SetupStopUnconfirmedException();
+        }
+    }
+
+    internal static uint Run(string setup, string installRoot = null, string jobId = null)
+    {
+        return RunBounded(setup, installRoot, SetupTimeoutMilliseconds, jobId);
+    }
+
+    internal static uint RunBounded(string setup, string installRoot, uint timeout, string jobId = null)
     {
         if (timeout == 0 || timeout > SetupTimeoutMilliseconds) throw new ArgumentOutOfRangeException("timeout");
-        using (var job = CreateJobObject(IntPtr.Zero, null))
+        using (var job = CreateJobObject(IntPtr.Zero, jobId == null ? null : JobName(jobId)))
         {
-            if (job.IsInvalid) throw new Win32Exception();
+            int error = Marshal.GetLastWin32Error();
+            if (job.IsInvalid || (jobId != null && error == 183)) throw new Win32Exception(error);
             var limits = new JobExtendedLimitInfo();
             limits.Basic.Flags = KillOnJobClose;
             if (!SetInformationJobObject(job, JobExtendedLimits, ref limits, (uint)Marshal.SizeOf(typeof(JobExtendedLimitInfo))))

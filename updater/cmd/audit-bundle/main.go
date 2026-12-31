@@ -18,7 +18,7 @@ func digest(r io.Reader) ([32]byte, error) {
 	return sum, err
 }
 
-func verify(setupPath, packagePath, version string) error {
+func verify(setupPath, packagePath, version, product string) error {
 	setup, err := os.Open(setupPath)
 	if err != nil {
 		return err
@@ -34,7 +34,7 @@ func verify(setupPath, packagePath, version string) error {
 		return err
 	}
 	want := velopackbundle.Identity{
-		ID: "CheZhiCampus", Version: version, MainExe: "CheZhi-LicensedCandidate.exe",
+		ID: product, Version: version, MainExe: "CheZhi-LicensedCandidate.exe",
 	}
 	if err := velopackbundle.ValidateArchive(payload, payload.Size(), want); err != nil {
 		return err
@@ -81,11 +81,16 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) != 4 {
-		fmt.Fprintln(os.Stderr, "usage: audit-bundle SETUP FULL_PACKAGE VERSION")
+	args := os.Args[1:]
+	product := "CheZhiCampus"
+	if len(args) == 4 && args[0] == "--public-first-install" {
+		product, args = "CheZhiCampusPublic", args[1:]
+	}
+	if len(args) != 3 {
+		fmt.Fprintln(os.Stderr, "usage: audit-bundle [--public-first-install] SETUP FULL_PACKAGE VERSION")
 		os.Exit(2)
 	}
-	if err := verify(os.Args[1], os.Args[2], os.Args[3]); err != nil {
+	if err := verify(args[0], args[1], args[2], product); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

@@ -85,7 +85,9 @@ try {
         $generated = Join-Path $dir 'Program.generated.cs'
         [IO.File]::WriteAllText($generated, $program, [Text.UTF8Encoding]::new($true))
         $sources = @($generated)
-        foreach ($sourceName in @('CredentialStore.cs','ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs','chezhi.ico','app.manifest','Licenses.txt')) {
+        $shared=(Import-PowerShellDataFile (Join-Path $root 'desktop/Sources.psd1')).Shared
+        [void](New-Item -ItemType Directory -Path (Join-Path $dir 'desktop'))
+        foreach ($sourceName in ($shared + @('chezhi.ico','app.manifest','Licenses.txt'))) {
             Copy-Item -LiteralPath (Join-Path $root $sourceName) -Destination (Join-Path $dir $sourceName)
             if ($sourceName.EndsWith('.cs')) { $sources += (Join-Path $dir $sourceName) }
         }

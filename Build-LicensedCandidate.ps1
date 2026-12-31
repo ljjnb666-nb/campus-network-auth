@@ -22,9 +22,27 @@ param(
     [string]$ManagedSdkCheckout,
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedNativeSdkSource,
     [ValidatePattern('\A[0-9a-f]{40}\z')][string]$ReviewedManagedSdkSource,
-    [switch]$EnableSignedDecision
+    [switch]$EnableSignedDecision,
+    [switch]$AuthorizationOnlyTrial,
+    [switch]$LocalPortableV1,
+    [switch]$PublicFirstInstall,
+    [string]$PublicNativeSourceArchive,
+    [string]$PublicUpdateConfiguration
 )
 $ErrorActionPreference='Stop'
+if ($PublicFirstInstall -and (!$UseDeploymentScopedStorage -or !$EnableSignedDecision -or !$UpdateVersion -or
+    $UpdateHelperPath -or $UpdateHelperSha256 -or !$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath -or
+    $AuthorizationOnlyTrial -or $HostedSourceFixture)) {
+    throw 'Public installation requires a source-built helper and scoped signed licensing'
+}
+if ($PublicUpdateConfiguration -and !$PublicFirstInstall) { throw 'Public distribution configuration requires public product packaging' }
+if ($PublicFirstInstall) { $EnableUpdateInstall = $true }
+if ($LocalPortableV1 -and !$AuthorizationOnlyTrial) { throw 'Local portable v1 requires the scoped portable build' }
+if ($AuthorizationOnlyTrial -and (!$UseDeploymentScopedStorage -or !$EnableSignedDecision -or
+    $HostedSourceFixture -or $UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion -or
+    $VelopackAssemblyPath -or $NewtonsoftAssemblyPath -or $EnableUpdateInstall)) {
+    throw 'Authorization-only trial requires scoped signed authorization and a portable build without an updater'
+}
 function Resolve-CleanCandidateSource {
     $root = & git -C $PSScriptRoot rev-parse --show-toplevel
     if ($LASTEXITCODE -ne 0 -or !$root -or (Resolve-Path -LiteralPath $root).Path -ne $PSScriptRoot) {
@@ -74,6 +92,16 @@ if ($nativeSdkDigest -ine $SdkSha256) { throw 'SDK hash mismatch' }
 # Auditor-reviewed native build input, independent of the vendored managed files.
 $approvedNativeSdkSource = '0ddc002026dc411f44924fa60a410fdfb2059240'
 $approvedNativeSdkDigest = 'b0fd90e4c758ff78f2cb8a05bd5f392db9b5d65f28e68de4f4ecd79747b3dcce'
+$publicSdk = $null
+if ($PublicFirstInstall) {
+    if (!$PublicNativeSourceArchive -or !$ReviewedNativeSdkSource) { throw 'Public SDK source registration and archive are required' }
+    $publicSdk = & (Join-Path $PSScriptRoot 'scripts/Assert-PublicFirstInstallSdk.ps1') -NativeSourceArchive $PublicNativeSourceArchive -NativeDll $sdk -DesktopSource $actualSource -Version $UpdateVersion
+    if ($ReviewedManagedSdkSource -cne $publicSdk.managedSdkCommit) { throw 'Public managed SDK registration mismatch' }
+    $approvedNativeSdkSource = $publicSdk.nativeSdkCommit
+    $approvedNativeSdkDigest = $publicSdk.nativeDllSha256
+} elseif ($PublicNativeSourceArchive) {
+    throw 'Public SDK archive is only supported for the independent public installer'
+}
 $nativeSdkSourceVerified = $nativeSdkDigest -ieq $approvedNativeSdkDigest
 if ($ReviewedNativeSdkSource -and
     ($ReviewedNativeSdkSource -cne $approvedNativeSdkSource -or !$nativeSdkSourceVerified)) {
@@ -122,10 +150,12 @@ try {
     $decision=if ($EnableSignedDecision) {'true'} else {'false'}
     $scopedStorage=if ($UseDeploymentScopedStorage) {'true'} else {'false'}
     $trust=Join-Path $out 'CandidateTrust.cs'
+    $registeredMetadata = if ($publicSdk) { "[assembly: System.Reflection.AssemblyMetadata(""PublicSdkRegistrySHA256"", ""$($publicSdk.registrySha256)"")]" } else { "" }
     $origin64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Origin))
     @"
 using System;
 using System.Text;
+$registeredMetadata
 internal static class CandidateTrust {
     internal static readonly string Origin=Encoding.UTF8.GetString(Convert.FromBase64String("$origin64"));
     internal static readonly byte[] DllHash=Convert.FromBase64String("$(HexBase64 $SdkSha256)");
@@ -146,7 +176,8 @@ internal static class CandidateTrust {
     $exe=Join-Path $out 'CheZhi-LicensedCandidate.exe'
     $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.ServiceProcess.dll','/r:System.Management.dll','/r:System.Security.dll')
-    $sources=@('Program.cs','CredentialStore.cs','ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs','licensing/AuthorizationState.cs','licensing/WindowsDeviceKey.cs','licensing/DeviceEnrollment.cs','licensing/NativeLicenseClient.cs','licensing/LicenseCoordinator.cs','licensing/DesktopLicenseGate.cs','licensing/LicenseCardStore.cs','licensing/LicenseRenewalSchedule.cs','licensing/LicenseCardInput.cs','licensing/OfflineLicenseStore.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $_)).Path }
+    $inputsManifest=Import-PowerShellDataFile (Join-Path $PSScriptRoot 'desktop/Sources.psd1')
+    $sources=(@('Program.cs') + $inputsManifest.Shared + $inputsManifest.Licensed) | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $_)).Path }
     if ($coreHash -ne $pin.Value) {
         $candidateProgram=Join-Path $out 'Program.cs'
         $generated=$raw.Remove($pin.Index,$pin.Length).Insert($pin.Index,$coreHash)
@@ -155,7 +186,61 @@ internal static class CandidateTrust {
     }
     $arguments=@('/nologo','/target:winexe','/platform:x64','/optimize+',"/out:$exe",('/win32icon:'+(Join-Path $PSScriptRoot 'chezhi.ico')),('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),("/resource:$coreCopy"+',Chezhi.AuthCore'),('/resource:'+(Join-Path $PSScriptRoot 'Licenses.txt')+',Chezhi.Licenses'))
     $defines=@('CHEZHI_LICENSED')
+    if ($AuthorizationOnlyTrial) { $defines += 'CHEZHI_AUTHORIZATION_ONLY_TRIAL' }
+    if ($LocalPortableV1) { $defines += 'CHEZHI_LOCAL_PORTABLE_V1' }
+    if ($PublicFirstInstall) { $defines += 'CHEZHI_PUBLIC_FIRST_INSTALL' }
     $updateStamp=$null
+    $publicUpdatesConfigured = $false
+    $publicUpdateConfigHash = $null
+    if ($PublicFirstInstall) {
+        $UpdateHelperPath = Join-Path $out 'public-helper-source-build.exe'
+        $linker = @('-X main.channel=public-stable', '-X main.installProduct=CheZhiCampusPublic',
+            "-X main.currentVersion=$UpdateVersion", '-X main.updateTrustScope=chezhi.windows-update.self-signed.v1')
+        if ($PublicUpdateConfiguration) {
+            $configurationBytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $PublicUpdateConfiguration).Path)
+            $configuration = [Text.UTF8Encoding]::new($false, $true).GetString($configurationBytes) | ConvertFrom-Json
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $publicUpdateConfigHash = [BitConverter]::ToString($sha.ComputeHash($configurationBytes)).Replace('-', '') }
+            finally { $sha.Dispose() }
+            if ($configuration.hostname -cnotmatch '\A(?=.{1,253}\z)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z' -or
+                $configuration.hostname -ceq 'update.082515.online' -or
+                $configuration.hostname -match '\A[0-9.]+\z' -or
+                $configuration.minimumSequence.ToString() -cnotmatch '\A[1-9][0-9]{0,9}\z' -or
+                [long]$configuration.minimumSequence -gt [uint32]::MaxValue) { throw 'Invalid public distribution hostname or sequence floor' }
+            $roles = @($configuration.catalogPublic, $configuration.setupPublic, $configuration.recoveryPublic)
+            if (@($roles | Where-Object { $_ -cnotmatch '\A[0-9a-f]{64}\z' -or $_ -match '\A0+\z' }).Count -ne 0 -or
+                @($roles | Select-Object -Unique).Count -ne 3) { throw 'Expected three separate public verification roles' }
+            $linker += @("-X main.publicUpdateHost=$($configuration.hostname)", "-X main.minimumSequence=$($configuration.minimumSequence)",
+                "-X main.trustedKeys=$($roles[0])", "-X main.trustedPackageKeys=$($roles[1])", "-X main.recoveryAuthority=$($roles[2])")
+            if ($configuration.recoveryGrantHex -or $configuration.recoverySignatureHex) {
+                if ($configuration.recoveryGrantHex -cnotmatch '\A(?:[0-9a-f]{2}){1,1024}\z' -or
+                    $configuration.recoverySignatureHex -cnotmatch '\A[0-9a-f]{128}\z') {
+                    throw 'Expected an exact canonical recovery grant and detached signature in hexadecimal'
+                }
+                $linker += @("-X main.recoveryGrant=$($configuration.recoveryGrantHex)",
+                    "-X main.recoverySignature=$($configuration.recoverySignatureHex)")
+            }
+            $publicUpdatesConfigured = $true
+        }
+        Push-Location -LiteralPath (Join-Path $PSScriptRoot 'updater')
+        try {
+            $savedGoArch = $env:GOARCH
+            $savedCgo = $env:CGO_ENABLED
+            $env:GOARCH = 'amd64'
+            $env:CGO_ENABLED = '0'
+            & go build -trimpath -buildvcs=false -ldflags ($linker -join ' ') -o $UpdateHelperPath .
+            if ($LASTEXITCODE -ne 0) { throw 'Public update helper build failed' }
+            if ($publicUpdatesConfigured) {
+                & $UpdateHelperPath validate-public-config
+                if ($LASTEXITCODE -ne 0) { throw 'Public updater trust configuration did not validate offline' }
+            }
+        } finally {
+            $env:GOARCH = $savedGoArch
+            $env:CGO_ENABLED = $savedCgo
+            Pop-Location
+        }
+        $UpdateHelperSha256 = (Get-FileHash -LiteralPath $UpdateHelperPath).Hash
+    }
     if ($UpdateHelperPath -or $UpdateHelperSha256 -or $UpdateVersion) {
         if (!$UpdateHelperPath -or !$UpdateHelperSha256 -or !$UpdateVersion) { throw 'Update preview requires helper, trusted digest and version together' }
         $helperSource=Get-Item -LiteralPath $UpdateHelperPath
@@ -164,11 +249,13 @@ internal static class CandidateTrust {
         Copy-Item -LiteralPath $helperSource.FullName -Destination $helperTarget
         if ((Get-FileHash -LiteralPath $helperTarget -Algorithm SHA256).Hash -ne $UpdateHelperSha256) { throw 'Unknown update helper digest' }
         Assert-X64UpdateHelper $helperTarget
+        if ($PublicFirstInstall) { Remove-Item -LiteralPath $UpdateHelperPath -Force }
         $updateStamp=Join-Path $out 'UpdateBuildInfo.cs'
-        "[assembly: System.Reflection.AssemblyMetadata(""SourceCommit"", ""$actualSource"")] internal static class UpdateBuildInfo { internal const string Version = ""$UpdateVersion""; internal const string HelperHash = ""$UpdateHelperSha256""; }" |
+        "[assembly: System.Reflection.AssemblyMetadata(""SourceCommit"", ""$actualSource"")] internal static class UpdateBuildInfo { internal const string Version = ""$UpdateVersion""; internal const string HelperHash = ""$UpdateHelperSha256""; internal const bool PublicUpdatesConfigured = $($publicUpdatesConfigured.ToString().ToLowerInvariant()); }" |
             Set-Content -LiteralPath $updateStamp -Encoding UTF8
         $defines += 'CHEZHI_UPDATE_PREVIEW'
-        $sources += @((Join-Path $PSScriptRoot 'updater/desktop/UpdatePanel.cs'), $updateStamp)
+        $sources += $inputsManifest.Updater | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $_)).Path }
+        $sources += $updateStamp
     }
     if ($VelopackAssemblyPath -or $NewtonsoftAssemblyPath) {
         if (!$VelopackAssemblyPath -or !$NewtonsoftAssemblyPath -or !$updateStamp) { throw 'Velopack requires both pinned assemblies and the signed updater configuration' }
@@ -197,7 +284,21 @@ internal static class CandidateTrust {
     if ($UpdateHelperPath) { $manifest.updateHelperSha256=$UpdateHelperSha256; $manifest.updateVersion=$UpdateVersion }
     if ($VelopackAssemblyPath) { $manifest.velopackVersion='1.2.161' }
     if ($EnableUpdateInstall) { $manifest.updateInstall=$true }
+    if ($publicSdk) {
+        $manifest.publicFirstInstallProduct = $publicSdk.product
+        $manifest.publicUpdateChannel = 'public-stable'
+        $manifest.publicUpdatesConfigured = $publicUpdatesConfigured
+        $manifest.publicUpdateConfigurationSha256 = $publicUpdateConfigHash
+        $manifest.publicSdkRegistrySha256 = $publicSdk.registrySha256
+        $manifest.nativeSdkTree = $publicSdk.nativeSdkTree
+        $manifest.nativeSourceArchiveSha256 = $publicSdk.nativeSourceArchiveSha256
+    }
     if ($EnableSignedDecision) { $manifest.signedDecision=$true }
+    if ($LocalPortableV1) { $manifest.localPortableVersion='1.0.0' }
+    if ($AuthorizationOnlyTrial) {
+        $manifest.authorizationOnlyTrialArgument='--authorization-only'
+        $manifest.fullWindowTrialArgument='--skip-startup-auto-connect'
+    }
     if ($UseDeploymentScopedStorage) {
         & (Join-Path $PSScriptRoot 'scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $ManagedSdkCheckout -ExpectedSource $ReviewedManagedSdkSource
         $manifest.deploymentScopedStorage=$true

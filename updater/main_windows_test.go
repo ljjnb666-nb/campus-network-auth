@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,14 @@ import (
 	"chezhi.local/windowsupdater/internal/wintransaction"
 	"chezhi.local/windowsupdater/updatefeed"
 )
+
+func TestUpdateDisplayTextRemovesAddresses(t *testing.T) {
+	for _, note := range []string{"Fix transfer https://example.invalid/releases", "Fix transfer example.invalid:4080/releases"} {
+		if got := updateDisplayText(note); got != "Fix transfer" {
+			t.Fatalf("unexpected visible update text %q", got)
+		}
+	}
+}
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
@@ -157,11 +166,53 @@ func TestFetchCatalogRejectsFirstInstallBelowFloor(t *testing.T) {
 	})}
 	keys := []ed25519.PublicKey{key}
 	empty := updatefeed.Checkpoint{}
-	if _, state, err := fetchCatalog(client, keys, "internal", empty, 13, now); err == nil || state != empty {
+	clock := func() time.Time { return now }
+	if _, state, err := fetchCatalog(client, keys, "internal", empty, 13, clock); err == nil || state != empty {
 		t.Fatalf("below-floor response accepted: %+v, %v", state, err)
 	}
-	if _, state, err := fetchCatalog(client, keys, "internal", empty, 12, now); err != nil || state.Sequence != 12 {
+	if _, state, err := fetchCatalog(client, keys, "internal", empty, 12, clock); err != nil || state.Sequence != 12 {
 		t.Fatalf("at-floor response rejected: %+v, %v", state, err)
+	}
+}
+
+type expiresOnEOF struct {
+	io.Reader
+	expire func()
+}
+
+func (body expiresOnEOF) Read(p []byte) (int, error) {
+	n, err := body.Reader.Read(p)
+	if err == io.EOF {
+		body.expire()
+	}
+	return n, err
+}
+
+func TestFetchCatalogRejectsExpiryWhileReceivingBody(t *testing.T) {
+	key, secret, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	expires := issued.Add(time.Hour)
+	now := expires.Add(-time.Second)
+	catalog := updatefeed.Catalog{Schema: updatefeed.Schema, Channel: "internal", Sequence: 12, Issued: issued, Expires: expires}
+	raw, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(map[string][]byte{"catalog": raw, "signature": ed25519.Sign(secret, raw)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		body := expiresOnEOF{Reader: bytes.NewReader(envelope), expire: func() { now = expires }}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(body)}, nil
+	})}
+	checkpoint := updatefeed.Checkpoint{}
+	_, next, err := fetchCatalog(client, []ed25519.PublicKey{key}, "internal", checkpoint, 12, func() time.Time { return now })
+	if !errors.Is(err, errCatalogVerification) || err.Error() != "catalog outside validity window" || next != checkpoint {
+		t.Fatalf("catalog expired during receive: checkpoint %+v, error %v", next, err)
 	}
 }
 

@@ -49,7 +49,11 @@ internal sealed class CredentialStore
     {
         string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (String.IsNullOrEmpty(root)) throw new IOException("Windows user profile is unavailable.");
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        return Path.Combine(root, "CheZhiTech", "CampusNetworkPublic");
+#else
         return Path.Combine(root, "CheZhiTech", "CampusNetwork");
+#endif
     }
 
     internal string FilePath { get { return filePath; } }

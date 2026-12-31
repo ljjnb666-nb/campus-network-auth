@@ -239,9 +239,8 @@ try {
                 (Join-Path $PSScriptRoot 'LicenseUpgradeProbe.cs'),
                 (Join-Path $PSScriptRoot 'CredentialStoreUpgradeProbe.cs'),
                 (Join-Path $repo 'CredentialStore.cs'))
-            $args += @('AuthorizationState.cs','WindowsDeviceKey.cs','DeviceEnrollment.cs','NativeLicenseClient.cs',
-                'LicenseCoordinator.cs','DesktopLicenseGate.cs','LicenseCardStore.cs','LicenseRenewalSchedule.cs','LicenseCardInput.cs','OfflineLicenseStore.cs') |
-                ForEach-Object { Join-Path $repo ('licensing/'+$_) }
+            $licensedSources=(Import-PowerShellDataFile (Join-Path $repo 'desktop/Sources.psd1')).Licensed
+            $args += $licensedSources | ForEach-Object { Join-Path $repo $_ }
             Copy-Item -LiteralPath $sdkDll -Destination $build
         }
         Copy-Item -LiteralPath $VelopackAssembly, $JsonAssembly -Destination $build
@@ -280,12 +279,14 @@ try {
                 "internal static class UpdateBuildInfo { internal const string Version = ""$version""; internal const string HelperHash = ""$helperPin""; }" |
                     Set-Content -LiteralPath $uiStamp -Encoding UTF8
                 $ui = Join-Path $build 'UpdatePanelFixture.exe'
-                $panelSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\UpdatePanel.cs')).Path
+                $sourceRoot=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+                $panelSources=(Import-PowerShellDataFile (Join-Path $sourceRoot 'desktop/Sources.psd1')).Updater |
+                    ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $sourceRoot $_)).Path }
                 $handoffSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\DesktopInstallHandoff.cs')).Path
                 $leaseSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\desktop\DesktopUpdateLease.cs')).Path
-                Invoke-Cli $csc @('/nologo', '/platform:x64', '/target:winexe', '/define:CHEZHI_DESKTOP_HANDOFF',
+                Invoke-Cli $csc (@('/nologo', '/platform:x64', '/target:winexe', '/define:CHEZHI_DESKTOP_HANDOFF',
                     "/out:$ui", '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll',
-                    $panelSource, $handoffSource, $leaseSource, (Join-Path $PSScriptRoot 'UpdatePanelFixture.cs'), $uiStamp)
+                    $handoffSource, $leaseSource, (Join-Path $PSScriptRoot 'UpdatePanelFixture.cs'), $uiStamp) + $panelSources)
             }
         }
         if ($NativeCore) {
@@ -297,8 +298,10 @@ try {
                 'CHEZHI_UPDATE_NATIVE_PROBE', 'NATIVE_CORE_UPGRADE_FIXTURE')
             $args += @('/main:VelopackFixture', '/r:System.ServiceProcess.dll', '/r:System.Management.dll',
                 "/resource:$NativeCore,Chezhi.AuthCore", $generatedProgram, $stamp)
-            $args += @('ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs',
-                'updater/desktop/UpdatePanel.cs','updater/desktop/DesktopInstallHandoff.cs') |
+            $shared=(Import-PowerShellDataFile (Join-Path $repo 'desktop/Sources.psd1')).Shared
+            # CredentialStore is already part of the upgrade probe.
+            $args += ($shared | Where-Object { $_ -ne 'CredentialStore.cs' } | ForEach-Object { Join-Path $repo $_ })
+            $args += ((Import-PowerShellDataFile (Join-Path $repo 'desktop/Sources.psd1')).Updater + @('updater/desktop/DesktopInstallHandoff.cs')) |
                 ForEach-Object { Join-Path $repo $_ }
         }
         if ($defines.Count) { $args += ('/define:' + ($defines -join ',')) }

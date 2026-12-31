@@ -4,9 +4,12 @@
 param(
     [string]$VelopackAssemblyPath,
     [string]$NewtonsoftAssemblyPath,
-    [switch]$HostedSourceCoreProbe
+    [switch]$HostedSourceCoreProbe,
+    [string]$UpdateSurfaceEvidence,
+    [string]$ManualRollbackBaseline
 )
 $ErrorActionPreference='Stop'
+if ($ManualRollbackBaseline -and !$UpdateSurfaceEvidence) { throw 'Manual rollback baseline requires the isolated update surface fixture.' }
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('chezhi-license-compile-'+[Guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $temp)
@@ -49,7 +52,110 @@ internal static class CandidateTrust {
 '@ | Set-Content -LiteralPath $trust -Encoding UTF8
     $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.ServiceProcess.dll','/r:System.Management.dll','/r:System.Security.dll')
-    $sources=@('Program.cs','CredentialStore.cs','ConnectionStates.cs','ServiceIdentity.cs','ServiceJournal.cs','licensing/AuthorizationState.cs','licensing/WindowsDeviceKey.cs','licensing/DeviceEnrollment.cs','licensing/NativeLicenseClient.cs','licensing/LicenseCoordinator.cs','licensing/DesktopLicenseGate.cs','licensing/LicenseCardStore.cs','licensing/LicenseRenewalSchedule.cs','licensing/LicenseCardInput.cs','licensing/OfflineLicenseStore.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    $inputsManifest=Import-PowerShellDataFile (Join-Path $root 'desktop/Sources.psd1')
+    # A newly split file must be listed explicitly, never globbed into a build.
+    $listed=@($inputsManifest.Shared + $inputsManifest.Licensed + $inputsManifest.ManualInstaller + $inputsManifest.Updater)
+    if (($listed | Sort-Object -Unique).Count -ne $listed.Count) { throw 'Duplicate compiler input in desktop/Sources.psd1' }
+    foreach ($folder in @('desktop','licensing','updater/desktop')) {
+        $expected=@($listed | Where-Object { $_ -like "$folder/*" })
+        $actual=@(Get-ChildItem -LiteralPath (Join-Path $root $folder) -Filter '*.cs' -File |
+            Where-Object { $folder -eq 'desktop' -or $_.Name -notlike '*Smoke.cs' } |
+            ForEach-Object { "$folder/$($_.Name)" })
+        if ($folder -eq 'updater/desktop') {
+            # Handoff and health files depend on the packaging mode.
+            $expected += @('updater/desktop/DesktopInstallHandoff.cs','updater/desktop/DesktopUpdateLease.cs',
+                'updater/desktop/DesktopUpdateHealth.cs')
+        }
+        $mismatch=Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive
+        if ($mismatch) { throw "Compiler inputs differ from desktop/Sources.psd1 in $folder ($($mismatch.InputObject -join ', '))" }
+    }
+    $uxProbe=Join-Path $temp 'DesktopExperienceSmoke.exe'
+    $uxSources=(@('Program.cs') + $inputsManifest.Shared + @('scripts/DesktopExperienceSmoke.cs','updater/desktop/DesktopUpdateHealth.cs')) |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:exe /platform:x64 /main:DesktopExperienceSmoke "/out:$uxProbe" $refs $uxSources
+    if ($LASTEXITCODE) { throw 'Desktop experience probe compilation failed' }
+    & $uxProbe (Join-Path $temp 'isolated-empty-account') --service-recovery-fixture
+    if ($LASTEXITCODE) { throw "Service recovery fixture failed ($LASTEXITCODE)" }
+    & $uxProbe (Join-Path $temp 'isolated-empty-account') --ui-stress-fixture
+    if ($LASTEXITCODE) { throw "UI resource stress fixture failed ($LASTEXITCODE)" }
+    & $uxProbe (Join-Path $temp 'isolated-empty-account')
+    if ($LASTEXITCODE) { throw "Desktop experience probe failed ($LASTEXITCODE)" }
+
+    $sources=(@('Program.cs') + $inputsManifest.Shared + $inputsManifest.Licensed) | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    # The reusable UI must compile without Program, the license gate or the updater.
+    $uiFiles=@('ThemeManager','WindowThemePalette','DesktopTheme','ControlDrawing','ButtonLayout','ResponsiveLayout','Controls',
+        'WorkspaceControls','ThroughputGraph','PageControls','DialogUI','DesktopPreferences','PreferencesPage') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root ("desktop/$_.cs"))).Path }
+    $uiLibrary=Join-Path $temp 'desktop-ui.dll'
+    & $csc /nologo /target:library /r:System.Drawing.dll /r:System.Windows.Forms.dll "/out:$uiLibrary" $uiFiles
+    if ($LASTEXITCODE) { throw 'Standalone desktop controls compile failed' }
+    Write-Host 'PASS independent desktop controls and preferences page compile'
+    $layoutProbe=Join-Path $temp 'layout.exe'
+    & $csc /nologo /target:exe /r:System.Drawing.dll "/out:$layoutProbe" (Join-Path $root 'desktop/ResponsiveLayout.cs') (Join-Path $root 'desktop/DesktopTheme.cs') (Join-Path $PSScriptRoot 'DesktopLayoutSmoke.cs')
+    if ($LASTEXITCODE) { throw 'Layout test compile failed' }
+    & $layoutProbe
+    if ($LASTEXITCODE) { throw 'Desktop layout regression' }
+    $policyProbe=Join-Path $temp 'desktop-policy.exe'
+    $policyFiles=@('ConnectionStates.cs','desktop/ConnectionRecovery.cs','desktop/NetworkEvidence.cs','desktop/NetworkSampler.cs',
+        'desktop/NetworkChangeMonitor.cs',
+        'desktop/NetworkReport.cs',
+        'desktop/WindowsNetworkProbe.cs','desktop/NetworkDiagnostics.cs',
+        'desktop/IdleEnvironmentMonitor.cs','desktop/LicenseReview.cs','licensing/AuthorizationState.cs','licensing/LicenseRenewalSchedule.cs',
+        'scripts/DesktopPolicySmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:exe /define:CHEZHI_LICENSED "/out:$policyProbe" $policyFiles
+    if ($LASTEXITCODE) { throw 'Independent desktop policies failed to compile' }
+    & $policyProbe
+    if ($LASTEXITCODE) { throw 'Desktop policy regression' }
+    $endurance=Join-Path $temp 'endurance.exe'
+    $enduranceFiles=@('ConnectionStates.cs','desktop/OperationCoordinator.cs','desktop/ConnectionRecovery.cs',
+        'desktop/SessionDiagnostics.cs','desktop/DiagnosticReport.cs','desktop/DesktopPreferences.cs','desktop/NotificationCenter.cs','desktop/ConnectionController.cs','desktop/InstallCoordinator.cs','scripts/DesktopEnduranceSmoke.cs') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:exe "/out:$endurance" $enduranceFiles
+    if ($LASTEXITCODE) { throw 'Desktop endurance probe failed to compile' }
+    & $endurance
+    if ($LASTEXITCODE) { throw 'Desktop endurance regression' }
+    $workflowProbe=Join-Path $temp 'desktop-workflow.exe'
+    $workflowFiles=@('ConnectionStates.cs','desktop/IdleEnvironmentMonitor.cs','desktop/ConnectionPreflight.cs',
+        'desktop/LicenseManagement.cs','desktop/ServiceProcessMonitor.cs','desktop/ServiceTransactionController.cs',
+        'desktop/OperationCoordinator.cs','ServiceJournal.cs','CredentialStore.cs','scripts/DesktopWorkflowSmoke.cs') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:exe /r:System.Security.dll /r:System.Web.Extensions.dll /define:CHEZHI_LICENSED,CHEZHI_UPDATE_INSTALL "/out:$workflowProbe" $workflowFiles
+    if ($LASTEXITCODE) { throw 'Independent desktop workflows failed to compile' }
+    & $workflowProbe
+    if ($LASTEXITCODE) { throw 'Desktop workflow regression' }
+    $panelProbe=Join-Path $temp 'retention.exe'
+    $panelFiles=@('updater/desktop/UpdateProtocol.cs','updater/desktop/UpdatePanel.cs','scripts/UpdateRetentionSmoke.cs') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    & $csc /nologo /target:exe /define:CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL "/out:$panelProbe" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll $panelFiles
+    if ($LASTEXITCODE) { throw 'Update retention fixture compile failed' }
+    & $panelProbe
+    if ($LASTEXITCODE) { throw 'Update retention regression' }
+    $themedPanel=Join-Path $temp 'retention-themed.exe'
+    & $csc /nologo /target:exe /define:CHEZHI_LICENSED,CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL "/out:$themedPanel" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll $panelFiles $uiFiles
+    if ($LASTEXITCODE) { throw 'Themed update panel fixture compile failed' }
+    & $themedPanel
+    if ($LASTEXITCODE) { throw 'Themed update panel regression' }
+    Write-Host 'UPDATE_DIALOG_LAYOUT_PASS'
+    $settingsFiles=@('ConnectionStates.cs','desktop/DesktopPreferences.cs','desktop/SettingsController.cs','desktop/PreferenceStore.cs',
+        'desktop/TrafficCounters.cs','desktop/OperationView.cs','desktop/WindowLifetime.cs',
+        'scripts/DesktopSettingsSmoke.cs') | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    foreach ($flavor in @('STANDARD','CHEZHI_PUBLIC_FIRST_INSTALL')) {
+        $settingsProbe=Join-Path $temp ("settings-$flavor.exe")
+        & $csc /nologo /target:exe "/define:$flavor" "/out:$settingsProbe" $settingsFiles
+        if ($LASTEXITCODE) { throw "Settings policy compile failed ($flavor)" }
+        & $settingsProbe
+        if ($LASTEXITCODE) { throw "Settings policy regression ($flavor)" }
+    }
+    $registryProbe=Join-Path $temp 'settings-registry.exe'
+    & $csc /nologo /target:exe /main:DesktopRegistrySmoke "/out:$registryProbe" $settingsFiles (Join-Path $PSScriptRoot 'DesktopRegistrySmoke.cs')
+    if ($LASTEXITCODE) { throw 'Settings registry fixture compile failed' }
+    & $registryProbe
+    if ($LASTEXITCODE) { throw 'Settings crash recovery regression' }
+    $trafficProbe=Join-Path $temp 'traffic.exe'
+    & $csc /nologo /target:exe "/out:$trafficProbe" (Join-Path $root 'desktop/TrafficCounters.cs') (Join-Path $PSScriptRoot 'TrafficCountersSmoke.cs')
+    if ($LASTEXITCODE) { throw 'Traffic policy test compile failed' }
+    & $trafficProbe
+    if ($LASTEXITCODE) { throw 'Traffic policy regression' }
     $exe=Join-Path $temp 'compile-only.exe'
     & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED "/out:$exe" $refs $sources $trust
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'Licensed candidate source compile failed' }
@@ -64,10 +170,24 @@ internal static class CandidateTrust {
     'internal static class UpdateBuildInfo { internal const string Version = "1.2.0"; internal static readonly string HelperHash = new string(''0'',64); }' |
         Set-Content -LiteralPath $previewTrust -Encoding UTF8
     $preview=Join-Path $temp 'update-preview-compile-only.exe'
-    $updateSource=Join-Path $root 'updater/desktop/UpdatePanel.cs'
+    $updateSource=$inputsManifest.Updater | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
     & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW "/out:$preview" $refs $sources $trust $updateSource $previewTrust
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $preview)) { throw 'Licensed update preview compile failed' }
     Write-Host 'PASS .NET Framework licensed WinForms update preview compile'
+    # Keep protocol, helper and release decisions independent of the WinForms host.
+    $handoffFixture=@('updater/desktop/DesktopUpdateLease.cs','updater/desktop/DesktopInstallHandoff.cs') |
+        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    $releaseSmoke=Join-Path $temp 'release-smoke.exe'
+    $releaseSources=@('licensing/AuthorizationState.cs','licensing/LicenseDisplay.cs',
+        'updater/desktop/ManualInstallPolicy.cs','updater/desktop/ManualTransaction.cs',
+        'desktop/WindowLifetime.cs','desktop/UpdateCoordinator.cs','desktop/InstallCoordinator.cs','desktop/UpdateHistory.cs','desktop/SettingsController.cs','desktop/PreferenceStore.cs','desktop/DesktopPreferences.cs','desktop/TrafficCounters.cs',
+        'scripts/DesktopReleaseSmoke.cs') |
+        ForEach-Object { Join-Path $root $_ }
+    $updateCore=$updateSource | Where-Object { (Split-Path $_ -Leaf) -ne 'UpdatePanel.cs' }
+    & $csc /nologo /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF "/out:$releaseSmoke" /r:System.Web.Extensions.dll $releaseSources $updateCore $previewTrust $handoffFixture
+    if ($LASTEXITCODE) { throw 'Independent release modules failed to compile' }
+    & $releaseSmoke
+    if ($LASTEXITCODE) { throw 'Release module regression' }
     $policySmoke=Join-Path $temp 'update-policy-smoke.exe'
     $policySource=Join-Path $root 'updater/desktop/UpdatePolicySmoke.cs'
     & $csc /nologo /target:exe /platform:x64 "/out:$policySmoke" $refs $updateSource $previewTrust $policySource
@@ -119,8 +239,13 @@ internal static class CandidateTrust {
         Write-Host 'PASS licensed candidate Velopack lifecycle hooks and CLI boundary'
     }
     $fixture=Join-Path $temp 'negative-ui-fixture.exe'
-    $handoffFixture=@('updater/desktop/DesktopUpdateLease.cs','updater/desktop/DesktopInstallHandoff.cs') |
-        ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $root $_)).Path }
+    $publicCompileTrust = Join-Path $temp 'PublicCompileTrust.cs'
+    'internal static class UpdateBuildInfo { internal const string Version = "1.2.0"; internal static readonly string HelperHash = new string(''0'',64); internal static readonly bool PublicUpdatesConfigured = true; }' |
+        Set-Content -LiteralPath $publicCompileTrust -Encoding UTF8
+    $publicCompile = Join-Path $temp 'public-compile-only.exe'
+    & $csc /nologo /target:winexe /platform:x64 /define:CHEZHI_LICENSED,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL "/out:$publicCompile" $refs $sources $trust $updateSource $publicCompileTrust $handoffFixture
+    if ($LASTEXITCODE) { throw 'Public desktop compile failed' }
+    Write-Host 'PASS public desktop update UI compile (synthetic trust)'
     $fixtureSources = $sources
     $fixtureDefines = 'CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF'
     $fixtureResources = @()
@@ -171,4 +296,31 @@ internal static class CandidateTrust {
         if ($p.ExitCode -ne 0) { throw "Journal process fixture failed: $($p.ExitCode)" }
     } finally { $p.Dispose() }
     Write-Host 'PASS isolated cross-process journal regression'
+    $helper = Join-Path $temp 'CheZhi.Update.exe'
+    $updateFixture = Join-Path $root 'updater/fixture'
+    & $csc /nologo /platform:x64 "/out:$helper" (Join-Path $updateFixture 'PublicManualStub.cs')
+    if ($LASTEXITCODE) { throw 'Isolated transfer helper compile failed.' }
+    $pin = (Get-FileHash -LiteralPath $helper).Hash
+    $publicTrust = Join-Path $temp 'PublicUpdateTrust.cs'
+    "internal static class UpdateBuildInfo { internal const string Version = ""1.0.8"", HelperHash = ""$pin""; internal const bool PublicUpdatesConfigured = true; }" |
+        Set-Content -LiteralPath $publicTrust -Encoding utf8
+    $surface = Join-Path $temp 'update-surfaces.exe'
+    $manualSources=$inputsManifest.ManualInstaller |
+        ForEach-Object { (Join-Path $root $_) }
+    & $csc /nologo /platform:x64 /main:UpdateSurfaceFixture /define:CHEZHI_LICENSED,CHEZHI_LICENSED_TEST,CHEZHI_UPDATE_PREVIEW,CHEZHI_DESKTOP_HANDOFF,CHEZHI_PUBLIC_FIRST_INSTALL `
+        "/out:$surface" "/win32manifest:$(Join-Path $root 'app.manifest')" "/win32icon:$(Join-Path $root 'chezhi.ico')" /r:System.Xml.dll $refs $sources $trust `
+        $updateSource $handoffFixture $manualSources $publicTrust (Join-Path $updateFixture 'UpdateSurfaceFixture.cs')
+    if ($LASTEXITCODE) { throw 'Update and installer surface compile failed.' }
+    Write-Host 'PASS public installer and rollback surface compile (synthetic trust)'
+    if ($UpdateSurfaceEvidence) {
+        $evidence = (Resolve-Path -LiteralPath $UpdateSurfaceEvidence).ProviderPath
+        if (Get-ChildItem -LiteralPath $evidence -Force) { throw 'Update surface evidence directory must be empty.' }
+        $surfaceArguments = @($evidence)
+        if ($ManualRollbackBaseline) { $surfaceArguments += (Resolve-Path -LiteralPath $ManualRollbackBaseline).ProviderPath }
+        Push-Location -LiteralPath $temp
+        try {
+            & $surface @surfaceArguments
+            if ($LASTEXITCODE) { throw 'Update and installer surface fixture failed.' }
+        } finally { Pop-Location }
+    }
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }

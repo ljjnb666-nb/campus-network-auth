@@ -1,0 +1,11 @@
+{
+  "reviewReceipt": "msg_a5f139954fed",
+  "product": "CheZhiCampusPublic",
+  "version": "1.0.6",
+  "reviewedDesktopBase": "f50d1495da4ed89eb1b7f6917aa86670b03af261",
+  "nativeSdkCommit": "244b0e7555c6f1e2e1f112f48437291ab14b5852",
+  "nativeSdkTree": "92327821c3a539e6ee0372e0682d342410f216c7",
+  "nativeSourceArchiveSha256": "7CE4DA935B7528BE0518F28988FBCC43AAB4A478274BF32432457C057862231E",
+  "nativeDllSha256": "2AA42930FAB6503EF077CAC1DA45D34E10517E28AB5ECA7D0FB58224F4BF8ADD",
+  "managedSdkCommit": "ff153ecd7c773a60b75024621a32d7965ae5d63a"
+}

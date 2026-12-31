@@ -1,5 +1,25 @@
 # 测试说明（TESTING.md）
 
+## Windows 客户端隔离回归
+
+在仓库根目录运行 `powershell.exe -NoProfile -File scripts/Test-LicensedCandidateCompile.ps1`。默认使用隔离测试目录、合成信任配置和模拟进程，不需要真实校园网账号。以下检查已接入默认入口，任一失败都会使脚本返回非零退出码。
+
+- `AUTH_CANCEL_PASS` 在首次授权和启动前复核阶段分别模拟迟到成功及异常。取消后 500 毫秒内应结束前台连接等待，后台任务仍由原请求持有。
+- `ADMIN_LAUNCH_RECOVERY_PASS` 使用隔离文件和无操作子进程，覆盖启动前异常、超时后取得子进程、拒绝重复启动、管理员拒绝后的写入失败、状态不稳定、启动结果未知及延迟补偿异常。不发起 UAC 请求。
+- `SERVICE_RACES_PASS` 检查首笔写入期间拒绝重复提交、关闭后的单次补偿、补偿失败可见、迟到查询不会提交结果，以及进程对象释放。另循环执行 1,000 次模拟写入，其中 100 次抛出 I/O 异常，每次结束后检查底层写入槽已释放。上层是否恢复权限仍取决于服务事务核对结果。
+- `UI_SCROLL_PASS` 和 `UI_STRESS_PASS` 在独立的隐藏 WinForms 进程中预热 10 轮并测量 100 轮，包含 1,045 次控件滚动可达性检查和 22 次托盘恢复。GDI、USER 和进程句柄相对预热基线的峰值增量上限分别为 32、32 和 64。
+- `DESKTOP_ENDURANCE_PASS` 模拟 10,000 轮认证、停止、重试和更新交接等状态变化。两个主题的布局检查还应分别输出 `DESKTOP_EXPERIENCE_PASS`。若出现 `UI_LAYOUT_FAIL`，按其后记录的页面或区域定位。
+- `NETWORK_SAMPLER_PASS` 用阻塞夹具检查同类查询共享、超时、跨网络隔离和迟到异常恢复。`SAMPLE_EXPIRY_PASS` 检查过期速率与热点状态清除。超时仅结束界面等待，系统调用返回前同类查询不会重复启动。
+- `LINK_WAIT_POLICY_PASS` 覆盖退避后断网等待的默认 1 分钟和可选 5 分钟上限。`RECOVERY_DIAGNOSTICS_PASS` 验证恢复记录。更新交接测试覆盖空闲 50 秒、停止认证 125 秒的倒计时边界。以上均为隔离验证，不代表真实断网或安装验收。
+
+- `SETTINGS_CRASH_RECOVERY_PASS` 在当前用户注册表的 `Software\CheZhiTransactionTest-<GUID>` 临时子树中模拟偏好、同意记录和启动项，检查子进程未提交退出、主动取消、成功提交。父进程在 finally 中删除本次临时子树，不操作实际启动项或应用设置。
+- `ADAPTIVE_DETAILS_PASS` 检查未保存设置的三个选项和默认继续编辑、弹窗换色及窄栏长按钮文字伸缩。`UPDATE_DIALOG_LAYOUT_PASS` 使用授权版界面与模拟更新助手，检查更新说明、长短提示及主题切换。
+
+- `DIAGNOSTIC_LIFETIME_PASS` 使用模拟探针验证网络及连接代次、认证与联网状态、休眠、过期边界和迟到结果，检查报告排除原始路由标识。
+- `DIAGNOSTIC_EXPORT_PASS` 检查有无有效检测结果两种报告。`JOURNAL_DIAGNOSTIC_ISOLATION_PASS` 阻塞模拟导出读取，同时验证正常读取仍可返回、重复导出被拒绝、更新门禁保持不变。独立编译不引用主窗口或 WinForms。
+
+这些结果只说明有限轮次的隔离回归情况。真实认证、系统服务变更、长时间实机运行及正式更新安装仍需单独验收。
+
 ## 冻结基线的离线自测范围
 
 以下入口均不执行真实校园网认证、真实服务切换或真实网络访问。Roslyn 候选测试在 CI #443 的同 runner 环境中逐项执行，11/11 退出码为 0 并匹配指定成功标记。

@@ -118,7 +118,7 @@ func TestSignedVelopackInstallHandoff(t *testing.T) {
 	root := t.TempDir()
 	var checkpoint updatefeed.Checkpoint
 	refresh := func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalogForScope(client, []ed25519.PublicKey{key}, schema, "internal", checkpoint, 51, time.Now())
+		catalog, next, err := fetchCatalogForScope(client, []ed25519.PublicKey{key}, schema, "internal", checkpoint, 51, time.Now)
 		if err == nil {
 			checkpoint = next
 		}
@@ -359,7 +359,7 @@ func TestActualInstalledCandidateUpgrade(t *testing.T) {
 		t.Fatal("actual product rollback requires the disposable Windows runner")
 	}
 	local := os.Getenv("LOCALAPPDATA")
-	root := filepath.Join(local, desktopProduct)
+	root := filepath.Join(local, legacyDesktopProduct)
 	program := filepath.Join(root, "current", desktopExe)
 	before, err := imageSHA(program)
 	if err != nil {
@@ -369,7 +369,7 @@ func TestActualInstalledCandidateUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := velopackbundle.Identity{ID: desktopProduct, MainExe: desktopExe, Version: "1.0.0"}
+	old := velopackbundle.Identity{ID: legacyDesktopProduct, MainExe: desktopExe, Version: "1.0.0"}
 	next := old
 	next.Version = "1.1.0"
 	body, err := os.ReadFile(setup)

@@ -1,10 +1,10 @@
 name: M10-B Windows Velopack installation fixture
 on:
   pull_request:
-    paths: ['updater/**', 'licensing/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
+    paths: ['updater/**', 'licensing/**', 'desktop/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
   push:
     branches: [codex/m10b-client-updates]
-    paths: ['updater/**', 'licensing/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
+    paths: ['updater/**', 'licensing/**', 'desktop/**', 'Program.cs', 'Build-LicensedCandidate.ps1', 'scripts/Test-LicensedCandidateCompile.ps1', '.github/workflows/m10b-velopack-fixture.yml']
 permissions:
   contents: read
 jobs:
@@ -284,7 +284,9 @@ jobs:
           [xml] $config = Get-Content -LiteralPath "$entryRoot/DotnetToolSettings.xml" -Raw
           $entry = $config.DotNetCliTool.Commands.Command.EntryPoint
           if ($entry -notmatch '^[A-Za-z0-9_.-]+\.dll$') { throw 'Unexpected Vpk entrypoint' }
-          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-fixture"
+          # The shared runner work volume allows modification by other users.
+          # Use the installer's normal per-user trust boundary for the fixture.
+          $evidence = New-Item -ItemType Directory "$env:LOCALAPPDATA/m10b-fixture"
           $driver = "$tools/VelopackFixtureDriver.exe"
           $handoff = "$tools/SignedHandoffFixture.exe"
           Push-Location updater
@@ -324,7 +326,7 @@ jobs:
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Replay trust is limited to a disposable runner' }
           $art = "$env:RUNNER_TEMP/m10b-windows-audit-export"
           $zip = "$env:RUNNER_TEMP/m10b-replay-input.zip"
-          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/m10b-replay"
+          $evidence = New-Item -ItemType Directory "$env:LOCALAPPDATA/m10b-replay"
           Compress-Archive -Path "$art/*" -DestinationPath $zip
           $certPath = Join-Path $art 'fixture-publisher.cer'
           $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certPath)
@@ -343,7 +345,7 @@ jobs:
         if: matrix.trust == 'authenticode'
         shell: pwsh
         run: |
-          $fixtures = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/m10b-fixture" -Directory)
+          $fixtures = @(Get-ChildItem -LiteralPath "$env:LOCALAPPDATA/m10b-fixture" -Directory)
           if ($fixtures.Count -ne 1) { throw 'Expected one isolated installation fixture' }
           & ./updater/fixture/Test-Win32DiskFull.ps1 -TestBinary "$env:RUNNER_TEMP/m10b-tools/SignedHandoffFixture.exe" -FixtureRoot $fixtures[0].FullName -PackageA "$env:RUNNER_TEMP/m10b-windows-audit-export/Full-A.nupkg"
       - name: Upload isolated test builds and provenance

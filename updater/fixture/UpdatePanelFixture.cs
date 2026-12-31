@@ -38,9 +38,9 @@ internal static class UpdatePanelFixture
         string workerRoot = Path.Combine(root, "CheZhi.Update.Transactions");
         var clock = Stopwatch.StartNew();
         using (var lease = DesktopUpdateLease.TryAcquire(workerRoot))
-        using (var panel = new UpdatePanel(null, null, async delegate(UpdatePanel.Offer offer) {
+        using (var panel = new UpdatePanel(null, null, async delegate(UpdateOffer offer) {
             accepted++;
-            succeeded = state == 5 && accepted == 1 && offer.version == "1.1.0" && offer.offer_sha256 == expected;
+            succeeded = state == 6 && accepted == 1 && offer.version == "1.1.0" && offer.offer_sha256 == expected;
             if (!succeeded) return false;
             try {
                 handoff = await DesktopInstallHandoff.PrepareInWorkerDirectoryAsync(
@@ -60,7 +60,9 @@ internal static class UpdatePanelFixture
                 var dialog = Confirmation();
                 if (clock.Elapsed > TimeSpan.FromSeconds(80))
                 {
+                    Console.Error.WriteLine("Update interaction timed out at step " + state);
                     if (dialog != IntPtr.Zero) Answer(dialog, 7);
+                    else if (Application.OpenForms.Count>1) Application.OpenForms[Application.OpenForms.Count-1].Close();
                     else { timer.Stop(); panel.Close(); }
                     return;
                 }
@@ -77,24 +79,41 @@ internal static class UpdatePanelFixture
                         }
                         break;
                     case 1:
-                        if (install != null && install.Enabled)
+                        // Download now runs in its own modal window. Return to
+                        // the offer only once signature verification succeeded.
+                        foreach (Form transfer in Application.OpenForms)
                         {
-                            state = 2;
-                            install.PerformClick();
+                            if (transfer == panel || !transfer.Modal) continue;
+                            var later = FindButton(transfer, "稍后安装");
+                            var now = FindButton(transfer, "安装更新");
+                            if (later != null && later.Visible && later.Enabled &&
+                                now != null && now.Visible && now.Enabled)
+                            {
+                                state = 2;
+                                later.PerformClick();
+                                return;
+                            }
                         }
                         break;
                     case 2:
-                        if (dialog != IntPtr.Zero && Answer(dialog, 7)) state = 3;
-                        break;
-                    case 3:
-                        if (dialog == IntPtr.Zero && accepted == 0 && install != null && install.Enabled)
+                        if (install != null && install.Enabled)
                         {
-                            state = 4;
+                            state = 3;
                             install.PerformClick();
                         }
                         break;
+                    case 3:
+                        if (dialog != IntPtr.Zero && Answer(dialog, 7)) state = 4;
+                        break;
                     case 4:
-                        if (dialog != IntPtr.Zero && Answer(dialog, 6)) state = 5;
+                        if (dialog == IntPtr.Zero && accepted == 0 && install != null && install.Enabled)
+                        {
+                            state = 5;
+                            install.PerformClick();
+                        }
+                        break;
+                    case 5:
+                        if (dialog != IntPtr.Zero && Answer(dialog, 6)) state = 6;
                         break;
                 }
             };

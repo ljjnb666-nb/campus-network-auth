@@ -9,7 +9,11 @@ using Microsoft.Win32.SafeHandles;
 
 internal static class DesktopUpdateLease
 {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+    internal const string RootName = "CheZhiCampusPublic.Update.Transactions";
+#else
     internal const string RootName = "CheZhi.Update.Transactions";
+#endif
     private const string LockName = "desktop-install.lock";
     internal const string ManualDirectory = "manual-install";
     internal const string ManualPending = "pending";

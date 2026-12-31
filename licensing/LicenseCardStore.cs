@@ -13,7 +13,11 @@ namespace Chezhi.Licensing
 {
     internal sealed class LicenseCardStore
     {
+#if CHEZHI_PUBLIC_FIRST_INSTALL
+        private const string DefaultPath=@"Software\CheZhiTech\CampusPublic\CampusLicenseCard\v1";
+#else
         private const string DefaultPath=@"Software\CheZhiTech\CampusLicenseCard\v1";
+#endif
         private const string Value="Card";
         private readonly string path,mutexName;
         private readonly SecurityIdentifier user;

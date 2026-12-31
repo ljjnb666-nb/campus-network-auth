@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -31,10 +32,26 @@ import (
 
 const origin = "https://update.082515.online"
 
+// Public distribution is an independent, binary-pinned HTTPS hostname.
+var publicUpdateHost string
+
+func distributionOrigin() string {
+	if channel == updatefeed.PublicStable {
+		return "https://" + publicUpdateHost
+	}
+	return origin
+}
+
 var trustedKeys string // Release tooling must pin distinct Ed25519 public keys.
 var currentVersion string
 var minimumSequence string // Linker-pinned initial replay protection.
 var channel = "stable"
+
+var visibleUpdateLinks = regexp.MustCompile(`(?i)(?:(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>\x{3000}-\x{9fff}]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?(?:/[^\s<>\x{3000}-\x{9fff}]*)?)`)
+
+func updateDisplayText(value string) string {
+	return strings.TrimSpace(visibleUpdateLinks.ReplaceAllString(value, ""))
+}
 
 func readLimited(reader io.Reader, max int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(reader, max+1))
@@ -44,16 +61,32 @@ func readLimited(reader io.Reader, max int64) ([]byte, error) {
 	return data, err
 }
 
-func get(client *http.Client, path string, max int64) ([]byte, error) {
-	res, err := distributionResponse(client, origin+path, 0)
+func get(ctx context.Context, client *http.Client, path string, max int64) ([]byte, error) {
+	res, err := requestDistribution(ctx, client, distributionOrigin()+path, 0, "")
 	if err != nil {
-		return nil, errDistributionInterrupted
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, distributionError(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return nil, errors.New("unexpected distribution response")
+		if temporaryHTTP(res.StatusCode) {
+			return nil, errDistributionInterrupted
+		}
+		return nil, fmt.Errorf("%w: unexpected catalog HTTP %d", errPackageResponse, res.StatusCode)
 	}
-	return readLimited(res.Body, max)
+	body, err := io.ReadAll(io.LimitReader(res.Body, max+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errDistributionInterrupted
+	}
+	if int64(len(body)) > max {
+		return nil, errors.New("size limit exceeded")
+	}
+	return body, nil
 }
 
 func mutex() (func(), error) {
@@ -91,31 +124,47 @@ func saveCheckpoint(path string, state any) error {
 }
 
 type downloadProgress struct {
-	downloaded, total, transferred int64
-	started, reported              time.Time
+	downloaded, total int64
+	reported          time.Time
+	report            func(transferEvent)
 }
 
 func (p *downloadProgress) Write(b []byte) (int, error) {
 	n := len(b)
 	p.downloaded += int64(n)
-	p.transferred += int64(n)
 	now := time.Now()
-	if now.Sub(p.reported) >= time.Second || p.downloaded == p.total {
-		seconds := now.Sub(p.started).Seconds()
-		var speed int64
-		if seconds > 0 {
-			speed = int64(float64(p.transferred) / seconds)
-		}
-		_ = json.NewEncoder(os.Stderr).Encode(map[string]int64{"downloaded": p.downloaded, "remaining": p.total - p.downloaded, "bytes_per_second": speed})
+	if p.report != nil && (now.Sub(p.reported) >= 200*time.Millisecond || p.downloaded == p.total) {
+		p.report(transferEvent{"downloading", p.downloaded, p.total, 0})
 		p.reported = now
 	}
 	return n, nil
 }
 
 func stage(client *http.Client, root string, release updatefeed.Release) error {
+	return stageWithProgress(context.Background(), client, root, release, nil)
+}
+
+var errPackageIntegrity = errors.New("package failed verification")
+var errCatalogVerification = errors.New("catalog failed verification")
+
+type catalogVerificationError struct{ error }
+
+func (err catalogVerificationError) Unwrap() error        { return err.error }
+func (err catalogVerificationError) Is(target error) bool { return target == errCatalogVerification }
+
+func stageWithProgress(ctx context.Context, client *http.Client, root string, release updatefeed.Release, report func(transferEvent)) error {
+	verifyProgress := func() {
+		if report != nil {
+			report(transferEvent{"verifying", release.Bytes, release.Bytes, 0})
+		}
+	}
 	verified := filepath.Join(root, release.PackageSHA256+".verified.exe")
 	if _, err := os.Lstat(verified); err == nil {
-		return verifyQuarantinedPackage(verified, release)
+		verifyProgress()
+		if err := verifyQuarantinedPackage(verified, release); err != nil {
+			return errors.Join(errPackageIntegrity, err)
+		}
+		return nil
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -125,9 +174,12 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 		return err
 	}
 	defer partial.Close()
-	if err := downloadPackage(client, partial, release, packageMirrorHost); err != nil {
+	packageClient := *client
+	packageClient.Timeout = 0 // Each transfer has a bounded inactivity deadline.
+	if err := downloadWithRetry(ctx, &packageClient, partial, release, packageMirrorHost, report); err != nil {
 		return err
 	}
+	verifyProgress()
 	if _, err := partial.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -135,10 +187,15 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 	closeErr := partial.Close()
 	if err != nil {
 		_ = os.Remove(part)
-		return err
+		_ = os.Remove(part + ".resume")
+		return errors.Join(errPackageIntegrity, err)
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	_ = os.Remove(part + ".resume")
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	// The system verifier needs the real extension. This file is never executed here.
 	quarantine := filepath.Join(root, release.PackageSHA256+".unverified.exe")
@@ -151,7 +208,7 @@ func stage(client *http.Client, root string, release updatefeed.Release) error {
 		return err
 	}
 	if err := verifyQuarantinedPackage(quarantine, release); err != nil {
-		return err
+		return errors.Join(errPackageIntegrity, err)
 	}
 	return os.Rename(quarantine, verified)
 }
@@ -206,18 +263,22 @@ func publisher(path, expected string) error {
 	return nil
 }
 
-func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
+func fetchCatalog(client *http.Client, keys []ed25519.PublicKey, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now func() time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
 	return fetchCatalogForScope(client, keys, updatefeed.Schema, channel, checkpoint, floor, now)
 }
 
-func fetchCatalogForScope(client *http.Client, keys []ed25519.PublicKey, scope, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
+func fetchCatalogForScope(client *http.Client, keys []ed25519.PublicKey, scope, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now func() time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
+	return fetchCatalogWithContext(context.Background(), client, keys, scope, channel, checkpoint, floor, now)
+}
+
+func fetchCatalogWithContext(ctx context.Context, client *http.Client, keys []ed25519.PublicKey, scope, channel string, checkpoint updatefeed.Checkpoint, floor uint64, now func() time.Time) (updatefeed.Catalog, updatefeed.Checkpoint, error) {
 	path := "/" + channel + "/catalog-envelope.json"
 	if scope == updatefeed.SelfSignedSchema {
 		path = "/self-signed" + path
 	} else if scope != updatefeed.Schema {
 		return updatefeed.Catalog{}, checkpoint, errors.New("invalid updater build scope")
 	}
-	body, err := get(client, path, 48*1024)
+	body, err := get(ctx, client, path, 48*1024)
 	if err != nil {
 		return updatefeed.Catalog{}, checkpoint, err
 	}
@@ -226,14 +287,14 @@ func fetchCatalogForScope(client *http.Client, keys []ed25519.PublicKey, scope, 
 		Signature []byte `json:"signature"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return updatefeed.Catalog{}, checkpoint, errors.New("invalid catalog envelope")
+		return updatefeed.Catalog{}, checkpoint, catalogVerificationError{errors.New("invalid catalog envelope")}
 	}
-	catalog, next, err := updatefeed.AcceptForSchema(envelope.Catalog, envelope.Signature, keys, scope, channel, checkpoint, now)
+	catalog, next, err := updatefeed.AcceptForSchema(envelope.Catalog, envelope.Signature, keys, scope, channel, checkpoint, now())
 	if err != nil {
-		return updatefeed.Catalog{}, checkpoint, err
+		return updatefeed.Catalog{}, checkpoint, catalogVerificationError{err}
 	}
 	if catalog.Sequence < floor {
-		return updatefeed.Catalog{}, checkpoint, errors.New("catalog below trusted sequence floor")
+		return updatefeed.Catalog{}, checkpoint, catalogVerificationError{errors.New("catalog below trusted sequence floor")}
 	}
 	return catalog, next, nil
 }
@@ -251,13 +312,17 @@ func matchesOffer(release *updatefeed.Release, approved string) bool {
 var errOfferChanged = errors.New("selected offer changed")
 
 func stageSelected(client *http.Client, root string, release *updatefeed.Release, approved string, refresh func() (updatefeed.Catalog, error)) error {
+	return stageSelectedWithProgress(context.Background(), client, root, release, approved, refresh, nil)
+}
+
+func stageSelectedWithProgress(ctx context.Context, client *http.Client, root string, release *updatefeed.Release, approved string, refresh func() (updatefeed.Catalog, error), report func(transferEvent)) error {
 	if !matchesOffer(release, approved) {
 		return errOfferChanged
 	}
-	if err := stage(client, root, *release); err != nil {
+	if err := stageWithProgress(ctx, client, root, *release, report); err != nil {
 		return err
 	}
-	latest, err := refresh()
+	latest, err := refreshForTransfer(ctx, refresh, release.Bytes, report)
 	if err != nil {
 		return err
 	}
@@ -265,6 +330,22 @@ func stageSelected(client *http.Client, root string, release *updatefeed.Release
 		return errOfferChanged
 	}
 	return nil
+}
+
+func refreshForTransfer(ctx context.Context, refresh func() (updatefeed.Catalog, error), downloaded int64, report func(transferEvent)) (updatefeed.Catalog, error) {
+	var budget transferBudget
+	for delay := time.Second; ; delay = nextTransferDelay(delay) {
+		if err := ctx.Err(); err != nil {
+			return updatefeed.Catalog{}, err
+		}
+		catalog, err := refresh()
+		if !errors.Is(err, errDistributionInterrupted) || !budget.retry(downloaded) {
+			return catalog, err
+		}
+		if err := waitTransferRetry(ctx, delay, downloaded, downloaded, report); err != nil {
+			return updatefeed.Catalog{}, err
+		}
+	}
 }
 
 func localCohort(root string) ([32]byte, error) {
@@ -306,7 +387,42 @@ func evaluateLocalOffer(catalog updatefeed.Catalog, root, installed string) (upd
 	return updatefeed.EvaluateOffer(catalog, installed, cohort)
 }
 
+func validatePublicDistribution() error {
+	if channel != updatefeed.PublicStable || updateTrustScope != updatefeed.SelfSignedSchema ||
+		installProduct != desktopProduct() || !validDistributionHost(publicUpdateHost) ||
+		distributionOrigin() == origin || packageMirrorHost != "" {
+		return errors.New("public update distribution is not configured")
+	}
+	return nil
+}
+
 func run(operation, approved string, desktopPID uint32) error {
+	stopSession := operation == "install-stop"
+	if stopSession {
+		operation = "install"
+	}
+	desktopStage := operation == "stage-desktop"
+	if desktopStage {
+		operation = "stage"
+	}
+	if operation == "validate-public-config" {
+		if approved != "" || desktopPID != 0 {
+			return errors.New("configuration validation takes no arguments")
+		}
+		if err := validatePublicDistribution(); err != nil {
+			return err
+		}
+		floor, keys, err := releaseTrust()
+		if err != nil {
+			return err
+		}
+		packages, err := configuredPackageKeys(keys)
+		if err != nil {
+			return err
+		}
+		_, _, err = recoveryTrustForScope(updateTrustScope, channel, floor, keys, packages)
+		return err
+	}
 	switch operation {
 	case "check", "stats":
 		if approved != "" {
@@ -317,13 +433,13 @@ func run(operation, approved string, desktopPID uint32) error {
 			approved != strings.ToLower(approved) {
 			return errors.New("operation requires the selected offer digest")
 		}
-		if operation == "install" && (installProduct != desktopProduct || desktopPID == 0) {
+		if operation == "install" && (installProduct != desktopProduct() || desktopPID == 0) {
 			return errors.New("this build does not enable desktop installation")
 		}
 	default:
 		return errors.New("use check, stats, stage <offer_sha256>, or install <offer_sha256>")
 	}
-	if channel != "stable" && channel != "internal" {
+	if !updatefeed.SupportedChannel(channel) {
 		return errors.New("unsupported update channel")
 	}
 	var floor uint64
@@ -341,6 +457,11 @@ func run(operation, approved string, desktopPID uint32) error {
 		cachePrefix = "CheZhi.Update.SelfSigned."
 	default:
 		return errors.New("invalid updater build scope")
+	}
+	if channel == updatefeed.PublicStable {
+		if err := validatePublicDistribution(); err != nil {
+			return err
+		}
 	}
 	if operation != "stats" {
 		var err error
@@ -385,21 +506,53 @@ func run(operation, approved string, desktopPID uint32) error {
 	if operation == "stats" {
 		return exportOutcomes(root, channel, os.Stdout)
 	}
-	client := &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	refresh, err := catalogSessionForScope(root, client, keys, channel, floor, scope, publishers, packages)
+	timeout := 4 * time.Minute
+	if operation == "install" || operation == "stage" || operation == "check" && channel == updatefeed.PublicStable {
+		timeout = 10 * time.Second
+	}
+	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	refresh, err := catalogSessionWithContext(ctx, root, client, keys, channel, floor, scope, publishers, packages)
 	if err != nil {
 		return err
 	}
-	install := func(release updatefeed.Release) error { return installStaged(root, release, refresh, desktopPID) }
-	return executeUpdate(operation, approved, root, client, refresh, install, func(result string) {
+	if operation == "install" {
+		query := refresh
+		refresh = func() (updatefeed.Catalog, error) {
+			catalog, err := query()
+			if err != nil {
+				return catalog, errors.Join(errInstallReview, err)
+			}
+			return catalog, nil
+		}
+	}
+	install := func(release updatefeed.Release) error {
+		return installStaged(root, release, refresh, desktopPID, stopSession)
+	}
+	var report func(transferEvent)
+	if operation == "stage" {
+		// The desktop owns the redirected stdin writer for this download.
+		// Losing it must release the stage lock even if the UI could not send
+		// its cancel byte. A standalone stage may have no stdin.
+		go func() {
+			var signal [1]byte
+			if n, err := os.Stdin.Read(signal[:]); n != 0 || desktopStage && err != nil {
+				cancel()
+			}
+		}()
+		encoder := json.NewEncoder(os.Stderr)
+		report = func(event transferEvent) { _ = encoder.Encode(event) }
+	}
+	return executeUpdateWithProgress(ctx, operation, approved, root, client, refresh, install, func(result string) {
 		// Local audit persistence is best effort and never changes the actual
 		// update verdict or reports unconfirmed attempts as successful.
 		_ = nextOutcome(root, channel, operation, result, time.Now())
-	})
+	}, report)
 }
 
 func releaseTrust() (uint64, []ed25519.PublicKey, error) {
-	if channel != "stable" && channel != "internal" {
+	if !updatefeed.SupportedChannel(channel) {
 		return 0, nil, errors.New("unsupported update channel")
 	}
 	if _, err := updatefeed.IsNewer(currentVersion, currentVersion); err != nil {
@@ -421,6 +574,10 @@ func releaseTrust() (uint64, []ed25519.PublicKey, error) {
 }
 
 func executeUpdate(operation, approved, root string, client *http.Client, refresh func() (updatefeed.Catalog, error), install func(updatefeed.Release) error, observe func(string)) (err error) {
+	return executeUpdateWithProgress(context.Background(), operation, approved, root, client, refresh, install, observe, nil)
+}
+
+func executeUpdateWithProgress(ctx context.Context, operation, approved, root string, client *http.Client, refresh func() (updatefeed.Catalog, error), install func(updatefeed.Release) error, observe func(string), report func(transferEvent)) (err error) {
 	outcome := "other"
 	defer func() {
 		if observe != nil {
@@ -430,12 +587,20 @@ func executeUpdate(operation, approved, root string, client *http.Client, refres
 			observe(outcome)
 		}
 	}()
-	catalog, err := refresh()
+	var catalog updatefeed.Catalog
+	if operation == "stage" {
+		catalog, err = refreshForTransfer(ctx, refresh, 0, report)
+	} else {
+		catalog, err = refresh()
+	}
 	if err != nil {
 		return err
 	}
 	if operation != "check" && !matchesOffer(catalog.Release, approved) {
 		outcome = "state_changed"
+		if operation == "install" {
+			return errOfferChanged
+		}
 		fmt.Println("offer-changed")
 		return nil
 	}
@@ -444,13 +609,28 @@ func executeUpdate(operation, approved, root string, client *http.Client, refres
 		fmt.Println("no-release")
 		return nil
 	}
+	if operation == "check" && channel == updatefeed.PublicStable && catalog.Release.Version == currentVersion {
+		outcome = "no_offer"
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			Result  string `json:"result"`
+			Version string `json:"version"`
+			Notes   string `json:"notes"`
+		}{"current-release", catalog.Release.Version, updateDisplayText(catalog.Release.Notes)})
+	}
 	policy, err := evaluateLocalOffer(catalog, root, currentVersion)
 	if err != nil {
 		return err
 	}
 	if !policy.Eligible {
+		if operation == "install" {
+			return errOfferChanged
+		}
 		outcome = "no_offer"
-		fmt.Println("up-to-date")
+		if operation == "check" && channel == updatefeed.PublicStable {
+			fmt.Println("no-applicable-update")
+		} else {
+			fmt.Println("up-to-date")
+		}
 		return nil
 	}
 	if operation == "install" {
@@ -463,7 +643,7 @@ func executeUpdate(operation, approved, root string, client *http.Client, refres
 	outcome = "offer"
 	if operation == "stage" {
 		outcome = "ready"
-		if err := stageSelected(client, root, catalog.Release, approved, refresh); errors.Is(err, errOfferChanged) {
+		if err := stageSelectedWithProgress(ctx, client, root, catalog.Release, approved, refresh, report); errors.Is(err, errOfferChanged) {
 			outcome = "state_changed"
 			fmt.Println("offer-changed")
 			return nil
@@ -471,12 +651,34 @@ func executeUpdate(operation, approved, root string, client *http.Client, refres
 			return err
 		}
 	}
+	visibleRelease := *catalog.Release
+	visibleRelease.Notes = updateDisplayText(visibleRelease.Notes)
 	return json.NewEncoder(os.Stdout).Encode(struct {
 		*updatefeed.Release
 		OfferSHA256      string `json:"offer_sha256"`
 		Required         bool   `json:"required"`
 		PolicyValidUntil int64  `json:"policy_valid_until"`
-	}{catalog.Release, offerDigest(*catalog.Release), policy.Required, catalog.Expires.Unix()})
+	}{&visibleRelease, offerDigest(*catalog.Release), policy.Required, catalog.Expires.Unix()})
+}
+
+var errInstallReview = errors.New("installation publication review failed")
+
+func installReply(err error) string {
+	switch {
+	case errors.Is(err, wintransaction.ErrInsufficientSpace):
+		return "SPACE"
+	case errors.Is(err, wintransaction.ErrUnsafeInstallACL):
+		return "ACLNO"
+	case errors.Is(err, errShortWindow):
+		return "SHORT"
+	case errors.Is(err, errOfferChanged):
+		return "STALE"
+	case errors.Is(err, errPackageIntegrity):
+		return "BADPK"
+	case errors.Is(err, errInstallReview), errors.Is(err, errCatalogVerification), errors.Is(err, errUntrustedPublisher):
+		return "CHECK"
+	}
+	return "ERROR"
 }
 
 func main() {
@@ -497,12 +699,15 @@ func main() {
 			err = recoverInstalled(uint32(pid))
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			if desktopPID := pid; desktopPID != 0 && errors.Is(err, wintransaction.ErrUnsafeInstallACL) {
+				fmt.Fprintln(os.Stdout, "ACLNO")
+			}
+			fmt.Fprintln(os.Stderr, updateDisplayText(err.Error()))
 			os.Exit(1)
 		}
 		return
 	}
-	if len(os.Args) < 2 || len(os.Args) > 4 || (os.Args[1] == "install") != (len(os.Args) == 4) {
+	if len(os.Args) < 2 || len(os.Args) > 4 || (os.Args[1] == "install" || os.Args[1] == "install-stop") != (len(os.Args) == 4) {
 		fmt.Fprintln(os.Stderr, "use check, stats, stage <offer_sha256>, or the desktop install handoff")
 		os.Exit(2)
 	}
@@ -521,10 +726,28 @@ func main() {
 		desktopPID = uint32(pid)
 	}
 	if err := run(os.Args[1], approved, desktopPID); err != nil {
-		if os.Args[1] == "install" && errors.Is(err, wintransaction.ErrInsufficientSpace) {
-			fmt.Fprintln(os.Stdout, "SPACE")
+		if os.Args[1] == "install" || os.Args[1] == "install-stop" {
+			fmt.Fprintln(os.Stdout, installReply(err))
 		}
-		fmt.Fprintln(os.Stderr, err)
+		if os.Args[1] == "stage" || os.Args[1] == "stage-desktop" {
+			code := "stage-failed"
+			switch {
+			case errors.Is(err, errDistributionInterrupted):
+				code = "stage-paused"
+			case errors.Is(err, errPackageIntegrity), errors.Is(err, errUntrustedPublisher):
+				code = "stage-integrity"
+			case errors.Is(err, errCatalogVerification):
+				code = "stage-catalog"
+			case errors.Is(err, errPackageResponse):
+				code = "stage-response"
+			case errors.Is(err, wintransaction.ErrInsufficientSpace), errors.Is(err, syscall.Errno(112)), errors.Is(err, syscall.Errno(39)):
+				code = "stage-space"
+			case errors.Is(err, os.ErrPermission):
+				code = "stage-cache"
+			}
+			fmt.Fprintln(os.Stdout, code)
+		}
+		fmt.Fprintln(os.Stderr, updateDisplayText(err.Error()))
 		os.Exit(1)
 	}
 }

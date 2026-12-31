@@ -59,6 +59,25 @@ func TestInterruptedRestoreIsRetried(t *testing.T) {
 	}
 }
 
+func TestRollbackWhenCommitWasNeverDelivered(t *testing.T) {
+	root := t.TempDir()
+	f := &fixture{}
+	if err := Install(root, f); err != nil {
+		t.Fatal(err)
+	}
+	f.calls = nil
+	reason := errors.New("candidate changed before commit")
+	if err := RollbackUnstarted(root, f, reason); !errors.Is(err, ErrRecovered) || !errors.Is(err, reason) {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(f.calls, []string{"restore", "verifyOld"}) {
+		t.Fatal(f.calls)
+	}
+	if state, err := load(root); state != restored || err != nil {
+		t.Fatal(state, err)
+	}
+}
+
 func TestRejectPreflightAndCorruptState(t *testing.T) {
 	root := t.TempDir()
 	f := &fixture{fail: "preflight"}

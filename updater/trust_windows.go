@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
@@ -124,6 +125,11 @@ func catalogSession(root string, client *http.Client, keys []ed25519.PublicKey, 
 
 func catalogSessionForScope(root string, client *http.Client, keys []ed25519.PublicKey, name string, floor uint64,
 	scope string, publishers []string, packages []ed25519.PublicKey) (func() (updatefeed.Catalog, error), error) {
+	return catalogSessionWithContext(context.Background(), root, client, keys, name, floor, scope, publishers, packages)
+}
+
+func catalogSessionWithContext(ctx context.Context, root string, client *http.Client, keys []ed25519.PublicKey, name string, floor uint64,
+	scope string, publishers []string, packages []ed25519.PublicKey) (func() (updatefeed.Catalog, error), error) {
 	if scope == updatefeed.Schema && (len(publishers) == 0 || len(packages) != 0) ||
 		scope == updatefeed.SelfSignedSchema && (len(publishers) != 0 || len(packages) == 0) ||
 		(scope != updatefeed.Schema && scope != updatefeed.SelfSignedSchema) {
@@ -159,18 +165,22 @@ func catalogSessionForScope(root string, client *http.Client, keys []ed25519.Pub
 		}
 	}
 	return func() (updatefeed.Catalog, error) {
-		catalog, next, err := fetchCatalogForScope(client, keys, scope, name, checkpoint, floor, time.Now())
+		catalog, next, err := fetchCatalogWithContext(ctx, client, keys, scope, name, checkpoint, floor, time.Now)
 		if err != nil {
 			return updatefeed.Catalog{}, err
 		}
 		if catalog.Release != nil {
 			if scope == updatefeed.SelfSignedSchema {
 				if err := updatefeed.VerifyPackageClaim(name, *catalog.Release, packages); err != nil {
-					return updatefeed.Catalog{}, err
+					return updatefeed.Catalog{}, errors.Join(errPackageIntegrity, err)
 				}
 			} else if !slices.Contains(publishers, catalog.Release.PublisherSHA256) {
 				return updatefeed.Catalog{}, errUntrustedPublisher
 			}
+		}
+		// The same verified sequence and digest are already durable.
+		if next == checkpoint {
+			return catalog, nil
 		}
 		if epoch == 1 {
 			err = saveCheckpoint(legacyPath, next)

@@ -9,7 +9,7 @@ internal static class UpdatePolicySmoke
         const long now = 1000;
         long start = Stopwatch.Frequency;
         if (lease.RequiredVersion(now, start) != null) return 1;
-        var offer = new UpdatePanel.Offer { version = "1.3.0", required = true, policy_valid_until = now + 1000 };
+        var offer = new UpdateOffer { version = "1.3.0", required = true, policy_valid_until = now + 1000 };
         lease.Observe(offer, now, start);
         if (lease.RequiredVersion(now + 30, start + 30 * Stopwatch.Frequency) != "1.3.0") return 2;
         // The distribution service disappeared and no new evidence arrived.

@@ -8,12 +8,19 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory, ParameterSetName='Upgrade')][string]$PreviousPackageManifest,
     [Parameter(Mandatory, ParameterSetName='Initial')][switch]$InitialInstall,
+    [Parameter(Mandatory, ParameterSetName='PublicInitial')][switch]$PublicFirstInstall,
+    [Parameter(Mandatory, ParameterSetName='PublicInitial')][string]$PublicNativeSourceArchive,
+    [Parameter(Mandatory, ParameterSetName='PublicInitial')][string]$PublicManagedSdkCheckout,
     [switch]$HostedSourceFixture,
     [switch]$IncludeManualInstaller
 )
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $main = 'CheZhi-LicensedCandidate.exe'
-$product = 'CheZhiCampus'
+$product = if ($PublicFirstInstall) { 'CheZhiCampusPublic' } else { 'CheZhiCampus' }
+if ($PublicFirstInstall -and ($HostedSourceFixture -or !$IncludeManualInstaller)) {
+    throw 'Public first-install requires the tracked, guarded manual installer'
+}
 $source = Get-Item -LiteralPath $CandidateDirectory
 if (!$source.PSIsContainer -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'Expected the licensed build directory.'
@@ -29,8 +36,17 @@ function Get-VerifiedFile([string]$Path, [string]$Digest) {
 }
 $manifest = Get-Content -LiteralPath (Join-Path $source.FullName 'candidate-manifest.json') -Raw | ConvertFrom-Json
 $version = $manifest.updateVersion
-if ($manifest.status -cne 'NON_RELEASE_CANDIDATE' -or $manifest.updateInstall -isnot [bool] -or
-    !$manifest.updateInstall -or $manifest.velopackVersion -cne '1.2.161' -or
+if ($PublicFirstInstall) {
+    if ($manifest.publicFirstInstallProduct -cne $product -or $manifest.updateInstall -ne $true -or
+        $manifest.publicUpdateChannel -cne 'public-stable' -or $manifest.publicUpdatesConfigured -isnot [bool] -or
+        ($manifest.publicUpdatesConfigured -and $manifest.publicUpdateConfigurationSha256 -cnotmatch '\A[0-9A-F]{64}\z') -or
+        $manifest.signedDecision -ne $true -or $manifest.deploymentScopedStorage -ne $true) {
+        throw 'Expected an isolated public installation candidate with its own updater'
+    }
+} elseif ($manifest.publicFirstInstallProduct -or $manifest.updateInstall -isnot [bool] -or !$manifest.updateInstall) {
+    throw 'Expected an installation-enabled historical product candidate'
+}
+if ($manifest.status -cne 'NON_RELEASE_CANDIDATE' -or $manifest.velopackVersion -cne '1.2.161' -or
     $version -notmatch '\A(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z' -or
     $manifest.sourceCommit -cnotmatch '\A[0-9a-f]{40}\z') {
     throw 'Expected an installation-enabled licensed candidate built with Velopack 1.2.161.'
@@ -47,6 +63,18 @@ if ($HostedSourceFixture) {
     }
     $changes = & git --no-optional-locks -C $PSScriptRoot status --porcelain=v1 --untracked-files=no
     if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Packaging checkout contains tracked changes.' }
+}
+$publicSdk = $null
+if ($PublicFirstInstall) {
+    $publicSdk = & (Join-Path $PSScriptRoot '../scripts/Assert-PublicFirstInstallSdk.ps1') -NativeSourceArchive $PublicNativeSourceArchive -NativeDll (Join-Path $source.FullName 'chezhi_license_sdk.dll') -DesktopSource $checkout -Version $version
+    & (Join-Path $PSScriptRoot '../scripts/Assert-ManagedLicenseSdk.ps1') -SdkCheckout $PublicManagedSdkCheckout -ExpectedSource $publicSdk.managedSdkCommit
+    if ($manifest.nativeSdkSourceVerified -ne $true -or $manifest.managedSdkSourceVerified -ne $true -or
+        $manifest.nativeSdkSource -cne $publicSdk.nativeSdkCommit -or $manifest.nativeSdkTree -cne $publicSdk.nativeSdkTree -or
+        $manifest.sdkSha256 -ine $publicSdk.nativeDllSha256 -or $manifest.managedSdkSource -cne $publicSdk.managedSdkCommit -or
+        $manifest.nativeSourceArchiveSha256 -cne $publicSdk.nativeSourceArchiveSha256 -or
+        $manifest.publicSdkRegistrySha256 -cne $publicSdk.registrySha256) {
+        throw 'Candidate does not bind the registered public SDK sources'
+    }
 }
 $previousRecord = $null
 if ($PSCmdlet.ParameterSetName -eq 'Upgrade') {
@@ -73,7 +101,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Upgrade') {
         if ($LASTEXITCODE -ne 0) { throw 'Previous full package did not match its declared identity.' }
     } finally { Pop-Location }
     $previousRecord = [ordered]@{ version = $previous.version; sha256 = $previousPackage[0].sha256 }
-} elseif (!$InitialInstall) {
+} elseif (!$InitialInstall -and !$PublicFirstInstall) {
     throw 'First-time packaging requires explicit -InitialInstall.'
 }
 $config = Join-Path $PSScriptRoot '../app.config'
@@ -84,6 +112,9 @@ $files = [ordered]@{
     'CheZhi.Update.exe' = $manifest.updateHelperSha256
     'Velopack.dll' = '56CE5247B40CA20F6EBFFA7CB388FB847BD666BA778D85B7494FD8F10F263E17'
     'Newtonsoft.Json.dll' = 'E0C40CFC6AA59C6DCA061D5054FAA9DD6EC8C8F1E626E34B713C157A9EB202B3'
+}
+if ($publicSdk -and $DotnetSha256 -ine '64A0B49BE5CCE1C90C1D980FC195EB851BE503FC6C66A314DF5CCFD06308B0CD') {
+    throw 'Public first-install runtime host digest is not the approved .NET 10.0.16 Windows x64 host'
 }
 $runtime = Get-VerifiedFile $Dotnet $DotnetSha256
 $vpkDigest = '2b56ce117f803fc70c103cb423bd040e395e40370f6ff6e10818e9ff9c26a323'
@@ -101,6 +132,22 @@ try {
         $staged = Join-Path $stage $name
         [IO.File]::Copy($inputFile, $staged)
         $null = Get-VerifiedFile $staged $files[$name]
+    }
+    if ($publicSdk) {
+        $app = [Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes((Join-Path $stage $main)))
+        $metadata = @($app.GetCustomAttributesData() | Where-Object { $_.AttributeType.FullName -ceq 'System.Reflection.AssemblyMetadataAttribute' })
+        foreach ($entry in @{
+            SourceCommit = $checkout
+            PublicSdkRegistrySHA256 = $publicSdk.registrySha256
+        }.GetEnumerator()) {
+            $matches = @($metadata | Where-Object {
+                $_.ConstructorArguments[0].Value -ceq $entry.Key -and $_.ConstructorArguments[1].Value -ceq $entry.Value
+            })
+            if ($matches.Count -ne 1) { throw "Executable does not bind $($entry.Key)" }
+        }
+        if ((Get-FileHash -LiteralPath (Join-Path $stage 'chezhi_license_sdk.dll')).Hash -cne $publicSdk.nativeDllSha256) {
+            throw 'Staged public DLL digest mismatch'
+        }
     }
     $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $stage $main))
     if ($versionInfo.FileVersion -cne "$version.0" -or $versionInfo.ProductVersion -cne $version) {
@@ -121,7 +168,8 @@ try {
     if ($setups.Count -ne 1 -or $packages.Count -ne 1) { throw 'Expected one full package and one installer.' }
     Push-Location -LiteralPath $PSScriptRoot
     try {
-        go run ./cmd/audit-bundle $setups[0].FullName $packages[0].FullName $version
+        [string[]]$auditOptions = @(if ($PublicFirstInstall) { '--public-first-install' })
+        go run ./cmd/audit-bundle @auditOptions $setups[0].FullName $packages[0].FullName $version
         if ($LASTEXITCODE -ne 0) { throw 'Setup and full package verification failed.' }
     } finally { Pop-Location }
     $packagedFiles = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
@@ -141,9 +189,14 @@ try {
         }
     } finally { $zip.Dispose() }
     $manual = $null
+    $innerSetup = $null
     if ($IncludeManualInstaller) {
-        $manual = Join-Path $temp 'CheZhiCampus-Manual-Setup.exe'
+        $manual = Join-Path $temp "$product-Manual-Setup.exe"
         $settings = Join-Path $temp 'ManualInstallerBuild.cs'
+        $setupLength = $setups[0].Length
+        if ($setupLength -le 0 -or $setupLength -gt 512MB) { throw 'The inner Setup is outside the supported size range.' }
+        $setupSHA256 = (Get-FileHash -LiteralPath $setups[0].FullName -Algorithm SHA256).Hash
+        $innerSetup = [ordered]@{ bytes = $setupLength; sha256 = $setupSHA256 }
         $expectedFiles = foreach ($entry in $files.GetEnumerator()) {
             '        {{ "{0}", "{1}" }},' -f $entry.Key, $entry.Value.ToUpperInvariant()
         }
@@ -151,17 +204,31 @@ try {
 using System.Collections.Generic;
 internal static class ManualInstallerBuild {
     internal const string Version = "$version";
+    internal const long SetupBytes = $($setupLength)L;
+    internal const string SetupSHA256 = "$setupSHA256";
     internal static readonly Dictionary<string,string> ExpectedFiles = new Dictionary<string,string> {
 $($expectedFiles -join [Environment]::NewLine)
     };
 }
 "@ | Set-Content -LiteralPath $settings -Encoding utf8
         $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-        & $csc /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Xml.dll "/out:$manual" `
+        [string[]]$manualDefines = @(if ($PublicFirstInstall) { '/define:CHEZHI_PUBLIC_FIRST_INSTALL' })
+        $setupLease = [IO.File]::Open($setups[0].FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        try {
+        if ($setupLease.Length -ne $setupLength -or (Get-FileHash -InputStream $setupLease -Algorithm SHA256).Hash -cne $setupSHA256) {
+            throw 'The inner Setup changed before packaging.'
+        }
+        $sourceRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+        $manualSources = (Import-PowerShellDataFile (Join-Path $sourceRoot 'desktop/Sources.psd1')).ManualInstaller |
+            ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $sourceRoot $_)).Path }
+        & $csc @manualDefines /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll "/out:$manual" `
+            "/win32manifest:$(Join-Path $PSScriptRoot '../app.manifest')" `
+            "/win32icon:$(Join-Path $PSScriptRoot '../chezhi.ico')" `
             "/resource:$($setups[0].FullName),VelopackSetup" $settings `
-            (Join-Path $PSScriptRoot 'desktop/ManualInstaller.cs') (Join-Path $PSScriptRoot 'desktop/ManualInstallerProcess.cs') `
+            $manualSources `
             (Join-Path $PSScriptRoot 'desktop/DesktopUpdateLease.cs')
         if ($LASTEXITCODE -ne 0) { throw 'Guarded manual installer build failed.' }
+        } finally { $setupLease.Dispose() }
     }
     # Build the complete output beside the destination. Directory.Move is
     # same-volume and refuses to replace an existing destination.
@@ -179,9 +246,9 @@ $($expectedFiles -join [Environment]::NewLine)
         version = $version
         sourceCommit = $manifest.sourceCommit
         sourceKind = $manifest.sourceKind
-        # Packaging checks bytes and does not independently verify SDK sources.
-        managedSdkSourceVerified = $false
-        nativeSdkSourceVerified = $false
+        # Public packaging rechecks registered source inputs. The historical path retains its existing checks.
+        managedSdkSourceVerified = [bool]$publicSdk
+        nativeSdkSourceVerified = [bool]$publicSdk
         previousPackage = $previousRecord
         runtime = 'win-x64'
         mainExe = $main
@@ -195,7 +262,15 @@ $($expectedFiles -join [Environment]::NewLine)
             [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
         })
     }
-    $record | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $targetStage 'package-manifest.json') -Encoding utf8
+    if ($publicSdk) {
+        $record.publicSdkRegistration = $publicSdk
+        $record.publicUpdateChannel = $manifest.publicUpdateChannel
+        $record.publicUpdatesConfigured = $manifest.publicUpdatesConfigured
+        $record.publicUpdateConfigurationSha256 = $manifest.publicUpdateConfigurationSha256
+        $record.publicUpdatesDefaultEnabled = $false
+    }
+    if ($innerSetup) { $record['manualInnerSetup'] = $innerSetup }
+    $record | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $targetStage 'package-manifest.json') -Encoding utf8
     [IO.Directory]::Move($targetStage, $destination)
     $targetStage = $null
     Write-Output $destination
