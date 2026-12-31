@@ -497,6 +497,8 @@ internal static partial class Program
             if (!operations.TryBeginCheck(operations.Generation)) return false;
             check(false, true, false, "取消连接");
             if (!operations.TryBeginService(operations.Checking)) return false;
+            check(false, true, false, "取消连接");
+            if (!operations.BeginMutation(operations.Generation)) return false;
             check(false, false, false, "停止认证");
             operations.FinishService(false); operations.Cancel();
             check(false, false, false, "停止认证");

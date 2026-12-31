@@ -176,6 +176,14 @@ internal static class DesktopExperienceSmoke
                 page.Reload(saved);
                 if (page.Changed(saved, false, true)) return 10;
             }
+            using (var projection = new Program.MainWindow(args[0], true))
+            {
+                projection.ShowInTaskbar=false;
+                projection.Opacity=0;
+                projection.Show();
+                Application.DoEvents();
+                if (!projection.CheckRecoveryProjection()) return 31;
+            }
             using (var window = new Program.MainWindow(args[0], true))
             {
                 window.ShowInTaskbar = false;
@@ -211,6 +219,7 @@ internal static class DesktopExperienceSmoke
                 if (!window.CheckNetworkMetricsForTest()) return 2;
                 if (!window.CheckHandoffCancellationForTest()) return 13;
                 if (!window.CheckHandoffCancellationForTest(true)) return 14;
+                if (!window.CheckOperationProjectionForTest()) return 32;
                 Console.WriteLine("DESKTOP_EXPERIENCE_PASS dark=" + dark);
             }
         }

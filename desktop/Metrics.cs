@@ -131,7 +131,7 @@ internal static partial class Program
                     if (state.Auth != ConnectionStates.AuthState.Authenticated || !status.Text.Contains("互联网可达"))
                     { Console.WriteLine("RECOVERY_LOST_AUTH"); return false; }
                     send("network_required"); send("network_online");
-                    const string expectedSession = "网络连接正常，已自动沿用现有校园网会话。";
+                    const string expectedSession = "正在沿用已有校园网会话，本次未重新验证账号密码。";
                     if (state.Auth != ConnectionStates.AuthState.AuthenticatedBySession ||
                         state.PillText != "已联网" || status.Text != expectedSession) return false;
                     ExpireNetworkEvidence(networkEvidence.LastReceived + NetworkEvidence.LifetimeMs);
